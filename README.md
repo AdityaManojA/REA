@@ -8,6 +8,7 @@ findings.
 
 | Path | What it is |
 |---|---|
+| `FIGMA/` | The Rust editor workspace (`rf`): see its README for build and run steps |
 | `docs/rea-figma-findings-and-rust-architecture.md` | Findings from analysing the Figma desktop shell (126.10.10), the Rust architecture, roadmap and open questions |
 | `docs/rea-figma-rust-prompt.md` | The prompt that produced the report |
 | `docs/rea-context-and-instructions.md` | How to set up and prompt REA, with known issues |
@@ -15,4 +16,4 @@ findings.
 ## Status
 
 - Research: desktop shell analysed. The editor engine was not observable from the installed app.
-- Build: phase 1 of 7 (render-only canvas) is in progress and not yet in this repository.
+- Build: phase 1 of 7 (render-only canvas) is in `FIGMA/`. Its tests pass on Linux; it has not yet been run on screen or compiled on Windows.

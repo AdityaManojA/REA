@@ -1,0 +1,332 @@
+//! GPU setup and presentation: wgpu device, vello renderer, window surface.
+
+use std::fmt;
+use std::sync::Arc;
+
+use vello::peniko::Color;
+use vello::wgpu::{self, rwh};
+use vello::{AaConfig, AaSupport, RenderParams, RendererOptions, Scene};
+
+/// Which graphics API wgpu may use. `Auto` lets wgpu pick the best available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackendChoice {
+    #[default]
+    Auto,
+    Vulkan,
+    Dx12,
+    Gl,
+}
+
+impl BackendChoice {
+    /// Parses `auto`, `vulkan`, `dx12` or `gl` (case-insensitive).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "vulkan" | "vk" => Some(Self::Vulkan),
+            "dx12" | "d3d12" => Some(Self::Dx12),
+            "gl" | "opengl" | "gles" => Some(Self::Gl),
+            _ => None,
+        }
+    }
+
+    pub fn backends(self) -> wgpu::Backends {
+        match self {
+            Self::Auto => wgpu::Backends::all(),
+            Self::Vulkan => wgpu::Backends::VULKAN,
+            Self::Dx12 => wgpu::Backends::DX12,
+            Self::Gl => wgpu::Backends::GL,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum RenderError {
+    NoAdapter(BackendChoice),
+    Device(String),
+    Surface(String),
+    Vello(String),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoAdapter(b) => write!(
+                f,
+                "no GPU adapter found for backend {b:?}. Update your graphics driver, \
+                 or try another backend with --backend dx12|vulkan|gl"
+            ),
+            Self::Device(e) => write!(f, "could not open the GPU device: {e}"),
+            Self::Surface(e) => write!(f, "window surface error: {e}"),
+            Self::Vello(e) => write!(f, "vello renderer error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+/// Anything wgpu can draw into: in practice a `winit::window::Window`.
+pub trait SurfaceWindow:
+    rwh::HasWindowHandle + rwh::HasDisplayHandle + fmt::Debug + Send + Sync + 'static
+{
+}
+impl<T: rwh::HasWindowHandle + rwh::HasDisplayHandle + fmt::Debug + Send + Sync + 'static>
+    SurfaceWindow for T
+{
+}
+
+struct Gpu {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    vello: vello::Renderer,
+}
+
+impl Gpu {
+    fn new(
+        instance: &wgpu::Instance,
+        backend: BackendChoice,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self, RenderError> {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: surface,
+            ..Default::default()
+        }))
+        .map_err(|_| RenderError::NoAdapter(backend))?;
+        let wanted = wgpu::Features::CLEAR_TEXTURE | wgpu::Features::PIPELINE_CACHE;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("rf"),
+            required_features: adapter.features() & wanted,
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .map_err(|e| RenderError::Device(e.to_string()))?;
+        let vello = vello::Renderer::new(
+            &device,
+            RendererOptions {
+                use_cpu: false,
+                antialiasing_support: AaSupport::area_only(),
+                num_init_threads: None,
+                pipeline_cache: None,
+            },
+        )
+        .map_err(|e| RenderError::Vello(e.to_string()))?;
+        Ok(Self { adapter, device, queue, vello })
+    }
+
+    /// Storage texture vello renders into (it cannot write to most surface textures directly).
+    fn target(&self, width: u32, height: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rf target"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | usage,
+            view_formats: &[],
+        })
+    }
+
+    fn render(
+        &mut self,
+        scene: &Scene,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        background: Color,
+    ) -> Result<(), RenderError> {
+        let params = RenderParams {
+            base_color: background,
+            width,
+            height,
+            antialiasing_method: AaConfig::Area,
+        };
+        self.vello
+            .render_to_texture(&self.device, &self.queue, scene, view, &params)
+            .map_err(|e| RenderError::Vello(e.to_string()))
+    }
+}
+
+fn instance(backend: BackendChoice, window: Option<Arc<dyn SurfaceWindow>>) -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = backend.backends();
+    // The GL backend on Linux needs the display; other backends ignore it.
+    desc.display = window.map(|w| Box::new(w) as _);
+    wgpu::Instance::new(desc)
+}
+
+/// Owns the GPU device, the vello renderer and the window surface.
+pub struct Renderer {
+    window: Arc<dyn SurfaceWindow>,
+    instance: wgpu::Instance,
+    gpu: Gpu,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    target: wgpu::Texture,
+    target_view: wgpu::TextureView,
+    blitter: wgpu::util::TextureBlitter,
+}
+
+impl Renderer {
+    /// `width`/`height` are the window's physical size in pixels.
+    pub fn new(
+        window: Arc<dyn SurfaceWindow>,
+        width: u32,
+        height: u32,
+        backend: BackendChoice,
+    ) -> Result<Self, RenderError> {
+        let instance = instance(backend, Some(window.clone()));
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| RenderError::Surface(e.to_string()))?;
+        let gpu = Gpu::new(&instance, backend, Some(&surface))?;
+        let caps = surface.get_capabilities(&gpu.adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| matches!(f, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm))
+            .ok_or_else(|| {
+                RenderError::Surface(format!("no supported 8-bit RGBA surface format in {:?}", caps.formats))
+            })?;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        let target = gpu.target(config.width, config.height, wgpu::TextureUsages::TEXTURE_BINDING);
+        let target_view = target.create_view(&Default::default());
+        let blitter = wgpu::util::TextureBlitter::new(&gpu.device, format);
+        surface.configure(&gpu.device, &config);
+        Ok(Self { window, instance, gpu, surface, config, target, target_view, blitter })
+    }
+
+    /// Human-readable adapter description, e.g. for a startup log line.
+    pub fn adapter_info(&self) -> String {
+        let i = self.gpu.adapter.get_info();
+        format!("{} ({:?})", i.name, i.backend)
+    }
+
+    /// Call on window resize. A zero size (minimised window) is ignored.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 || (width, height) == (self.config.width, self.config.height) {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.target = self.gpu.target(width, height, wgpu::TextureUsages::TEXTURE_BINDING);
+        self.target_view = self.target.create_view(&Default::default());
+        self.surface.configure(&self.gpu.device, &self.config);
+    }
+
+    /// Recreates the surface from the window, for when the old one was lost.
+    fn recreate_surface(&mut self) -> Result<(), RenderError> {
+        self.surface = self
+            .instance
+            .create_surface(self.window.clone())
+            .map_err(|e| RenderError::Surface(e.to_string()))?;
+        self.surface.configure(&self.gpu.device, &self.config);
+        Ok(())
+    }
+
+    fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>, RenderError> {
+        use wgpu::CurrentSurfaceTexture as T;
+        for _ in 0..2 {
+            match self.surface.get_current_texture() {
+                T::Success(frame) => return Ok(Some(frame)),
+                T::Suboptimal(frame) => {
+                    // Usable this frame; reconfigure so the next one matches.
+                    drop(frame);
+                    self.surface.configure(&self.gpu.device, &self.config);
+                }
+                T::Timeout | T::Occluded => return Ok(None),
+                T::Outdated => self.surface.configure(&self.gpu.device, &self.config),
+                T::Lost => self.recreate_surface()?,
+                T::Validation => {
+                    return Err(RenderError::Surface("validation error acquiring the next frame".into()))
+                }
+            }
+        }
+        Err(RenderError::Surface("surface stayed outdated after reconfiguring".into()))
+    }
+
+    /// Renders `scene` to the window. Skips silently when the window is occluded.
+    pub fn render(&mut self, scene: &Scene, background: Color) -> Result<(), RenderError> {
+        let Some(frame) = self.acquire()? else {
+            return Ok(());
+        };
+        let (w, h) = (self.config.width, self.config.height);
+        self.gpu.render(scene, &self.target_view, w, h, background)?;
+        let surface_view = frame.texture.create_view(&Default::default());
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.blitter.copy(&self.gpu.device, &mut encoder, &self.target_view, &surface_view);
+        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.queue.present(frame);
+        Ok(())
+    }
+}
+
+/// Renders `scene` without a window and returns tightly packed RGBA8 rows.
+pub fn render_offscreen(
+    backend: BackendChoice,
+    scene: &Scene,
+    width: u32,
+    height: u32,
+    background: Color,
+) -> Result<Vec<u8>, RenderError> {
+    let instance = instance(backend, None);
+    let mut gpu = Gpu::new(&instance, backend, None)?;
+    let target = gpu.target(width, height, wgpu::TextureUsages::COPY_SRC);
+    let view = target.create_view(&Default::default());
+    gpu.render(scene, &view, width, height, background)?;
+
+    let row = width * 4;
+    let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rf readback"),
+        size: u64::from(padded * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+        let _ = tx.send(r);
+    });
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| RenderError::Device(e.to_string()))?;
+    rx.recv()
+        .map_err(|e| RenderError::Device(e.to_string()))?
+        .map_err(|e| RenderError::Device(e.to_string()))?;
+    let data = buffer
+        .get_mapped_range(..)
+        .map_err(|e| RenderError::Device(e.to_string()))?;
+    let mut out = Vec::with_capacity((row * height) as usize);
+    for y in 0..height as usize {
+        let start = y * padded as usize;
+        out.extend_from_slice(&data[start..start + row as usize]);
+    }
+    Ok(out)
+}

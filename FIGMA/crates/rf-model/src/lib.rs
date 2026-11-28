@@ -1,0 +1,504 @@
+//! Pure document data model: node tree, props, and outline geometry.
+
+use kurbo::{Affine, BezPath, Ellipse, Point, RoundedRect, RoundedRectRadii, Shape, Size};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::f64::consts::{FRAC_PI_2, PI};
+use std::fmt;
+
+const PATH_TOLERANCE: f64 = 0.1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct NodeId {
+    pub session: u32,
+    pub seq: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NodeKind {
+    Frame,
+    Image,
+    Text,
+    Group,
+    RoundedRectangle,
+    Instance,
+    Symbol,
+    Vector,
+    Star,
+    Line,
+    Ellipse,
+    RegularPolygon,
+}
+
+/// Straight (non-premultiplied) alpha, each channel 0..=1.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Paint {
+    Solid(Color),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stroke {
+    pub paint: Paint,
+    pub width: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum NodeProps {
+    None,
+    /// Corner radii: tl, tr, br, bl.
+    RoundedRect { radii: [f64; 4] },
+    Ellipse,
+    Star { points: u32, inner_ratio: f64 },
+    RegularPolygon { sides: u32 },
+    /// From (0,0) to (size.width, size.height).
+    Line,
+    /// In local coordinates.
+    Vector { path: BezPath },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub id: NodeId,
+    pub kind: NodeKind,
+    pub name: String,
+    pub parent: Option<NodeId>,
+    /// Z-order, back to front.
+    pub children: Vec<NodeId>,
+    /// Local to parent.
+    pub transform: Affine,
+    pub size: Size,
+    pub props: NodeProps,
+    pub fills: Vec<Paint>,
+    pub strokes: Vec<Stroke>,
+    pub visible: bool,
+    pub locked: bool,
+}
+
+/// Caller-supplied fields of a node; the document assigns id, parent and children.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewNode {
+    pub kind: NodeKind,
+    pub name: String,
+    pub transform: Affine,
+    pub size: Size,
+    pub props: NodeProps,
+    pub fills: Vec<Paint>,
+    pub strokes: Vec<Stroke>,
+}
+
+impl NewNode {
+    /// Identity transform, no paints, default props for the kind.
+    pub fn new(kind: NodeKind, name: impl Into<String>, size: Size) -> Self {
+        let props = match kind {
+            NodeKind::RoundedRectangle => NodeProps::RoundedRect { radii: [0.0; 4] },
+            NodeKind::Ellipse => NodeProps::Ellipse,
+            NodeKind::Star => NodeProps::Star {
+                points: 5,
+                inner_ratio: 0.5,
+            },
+            NodeKind::RegularPolygon => NodeProps::RegularPolygon { sides: 3 },
+            NodeKind::Line => NodeProps::Line,
+            NodeKind::Vector => NodeProps::Vector {
+                path: BezPath::new(),
+            },
+            NodeKind::Frame
+            | NodeKind::Image
+            | NodeKind::Text
+            | NodeKind::Group
+            | NodeKind::Instance
+            | NodeKind::Symbol => NodeProps::None,
+        };
+        NewNode {
+            kind,
+            name: name.into(),
+            transform: Affine::IDENTITY,
+            size,
+            props,
+            fills: Vec::new(),
+            strokes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelError {
+    UnknownNode,
+    IndexOutOfBounds,
+    WouldCreateCycle,
+    CannotRemoveRoot,
+}
+
+impl fmt::Display for ModelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ModelError::UnknownNode => "unknown node",
+            ModelError::IndexOutOfBounds => "child index out of bounds",
+            ModelError::WouldCreateCycle => "operation would create a cycle",
+            ModelError::CannotRemoveRoot => "the root node cannot be removed or moved",
+        })
+    }
+}
+
+impl std::error::Error for ModelError {}
+
+/// Serialized form: a flat node list (JSON object keys must be strings).
+#[derive(Serialize, Deserialize)]
+struct DocumentRepr {
+    root: NodeId,
+    nodes: Vec<Node>,
+    next_seq: u32,
+    session: u32,
+}
+
+impl From<Document> for DocumentRepr {
+    fn from(d: Document) -> Self {
+        let mut nodes: Vec<Node> = d.nodes.into_values().collect();
+        nodes.sort_by_key(|n| n.id);
+        DocumentRepr {
+            root: d.root,
+            nodes,
+            next_seq: d.next_seq,
+            session: d.session,
+        }
+    }
+}
+
+impl From<DocumentRepr> for Document {
+    fn from(r: DocumentRepr) -> Self {
+        Document {
+            root: r.root,
+            nodes: r.nodes.into_iter().map(|n| (n.id, n)).collect(),
+            next_seq: r.next_seq,
+            session: r.session,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "DocumentRepr", into = "DocumentRepr")]
+pub struct Document {
+    root: NodeId,
+    nodes: HashMap<NodeId, Node>,
+    next_seq: u32,
+    session: u32,
+}
+
+impl Document {
+    /// Creates a document holding only an invisible-geometry root Group.
+    pub fn new(session: u32) -> Self {
+        let root = NodeId { session, seq: 0 };
+        let mut node = Self::build(root, NewNode::new(NodeKind::Group, "root", Size::ZERO), None);
+        node.locked = true;
+        let mut nodes = HashMap::new();
+        nodes.insert(root, node);
+        Document {
+            root,
+            nodes,
+            next_seq: 1,
+            session,
+        }
+    }
+
+    fn build(id: NodeId, n: NewNode, parent: Option<NodeId>) -> Node {
+        Node {
+            id,
+            kind: n.kind,
+            name: n.name,
+            parent,
+            children: Vec::new(),
+            transform: n.transform,
+            size: n.size,
+            props: n.props,
+            fills: n.fills,
+            strokes: n.strokes,
+            visible: true,
+            locked: false,
+        }
+    }
+
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    pub fn get(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes.get_mut(&id)
+    }
+
+    /// Inserts `node` as child `index` of `parent` (index may equal the child count to append).
+    pub fn insert(
+        &mut self,
+        parent: NodeId,
+        index: usize,
+        node: NewNode,
+    ) -> Result<NodeId, ModelError> {
+        let p = self.nodes.get(&parent).ok_or(ModelError::UnknownNode)?;
+        if index > p.children.len() {
+            return Err(ModelError::IndexOutOfBounds);
+        }
+        let id = NodeId {
+            session: self.session,
+            seq: self.next_seq,
+        };
+        self.next_seq += 1;
+        self.nodes.insert(id, Self::build(id, node, Some(parent)));
+        if let Some(p) = self.nodes.get_mut(&parent) {
+            p.children.insert(index, id);
+        }
+        Ok(id)
+    }
+
+    /// Removes `id` and its whole subtree; returns the removed nodes (`id` first).
+    pub fn remove(&mut self, id: NodeId) -> Result<Vec<Node>, ModelError> {
+        if id == self.root {
+            return Err(ModelError::CannotRemoveRoot);
+        }
+        let parent = self.nodes.get(&id).ok_or(ModelError::UnknownNode)?.parent;
+        if let Some(p) = parent.and_then(|p| self.nodes.get_mut(&p)) {
+            p.children.retain(|c| *c != id);
+        }
+        let mut removed = Vec::new();
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            if let Some(n) = self.nodes.remove(&cur) {
+                stack.extend(n.children.iter().rev());
+                removed.push(n);
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Moves `id` under `new_parent`. `index` is the position among the new parent's
+    /// children after `id` has been detached from them.
+    pub fn reparent(
+        &mut self,
+        id: NodeId,
+        new_parent: NodeId,
+        index: usize,
+    ) -> Result<(), ModelError> {
+        let node = self.nodes.get(&id).ok_or(ModelError::UnknownNode)?;
+        let target = self.nodes.get(&new_parent).ok_or(ModelError::UnknownNode)?;
+        if id == self.root {
+            return Err(ModelError::CannotRemoveRoot);
+        }
+        // Cycle: new_parent is id itself or inside id's subtree.
+        let mut cur = Some(new_parent);
+        while let Some(c) = cur {
+            if c == id {
+                return Err(ModelError::WouldCreateCycle);
+            }
+            cur = self.nodes.get(&c).and_then(|n| n.parent);
+        }
+        let old_parent = node.parent;
+        let mut len = target.children.len();
+        if old_parent == Some(new_parent) {
+            len -= 1;
+        }
+        if index > len {
+            return Err(ModelError::IndexOutOfBounds);
+        }
+        if let Some(p) = old_parent.and_then(|p| self.nodes.get_mut(&p)) {
+            p.children.retain(|c| *c != id);
+        }
+        if let Some(p) = self.nodes.get_mut(&new_parent) {
+            p.children.insert(index, id);
+        }
+        if let Some(n) = self.nodes.get_mut(&id) {
+            n.parent = Some(new_parent);
+        }
+        Ok(())
+    }
+
+    /// Children of `id` back to front; empty for unknown ids.
+    pub fn children(&self, id: NodeId) -> &[NodeId] {
+        self.nodes.get(&id).map_or(&[], |n| &n.children)
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
+/// The node's outline in local coordinates. Used for both rendering and hit-testing.
+pub fn local_path(node: &Node) -> BezPath {
+    let w = node.size.width;
+    let h = node.size.height;
+    let rect = kurbo::Rect::new(0.0, 0.0, w, h);
+    match &node.props {
+        NodeProps::None => rect.to_path(PATH_TOLERANCE),
+        NodeProps::RoundedRect { radii } => {
+            let r = RoundedRectRadii::new(radii[0], radii[1], radii[2], radii[3]);
+            RoundedRect::from_rect(rect, r).to_path(PATH_TOLERANCE)
+        }
+        NodeProps::Ellipse => {
+            Ellipse::new((w / 2.0, h / 2.0), (w / 2.0, h / 2.0), 0.0).to_path(PATH_TOLERANCE)
+        }
+        NodeProps::Star {
+            points,
+            inner_ratio,
+        } => {
+            let n = (*points).max(3) as usize;
+            let ratio = if inner_ratio.is_finite() {
+                inner_ratio.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            polygon(w, h, 2 * n, |i| if i % 2 == 0 { 1.0 } else { ratio })
+        }
+        NodeProps::RegularPolygon { sides } => polygon(w, h, (*sides).max(3) as usize, |_| 1.0),
+        NodeProps::Line => {
+            let mut p = BezPath::new();
+            p.move_to((0.0, 0.0));
+            p.line_to((w, h));
+            p
+        }
+        NodeProps::Vector { path } => path.clone(),
+    }
+}
+
+/// Closed polygon with `n` vertices inscribed in the size's ellipse, first vertex at the top.
+fn polygon(w: f64, h: f64, n: usize, radius: impl Fn(usize) -> f64) -> BezPath {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let mut p = BezPath::new();
+    for i in 0..n {
+        let a = -FRAC_PI_2 + 2.0 * PI * i as f64 / n as f64;
+        let r = radius(i);
+        let pt = Point::new(cx + cx * r * a.cos(), cy + cy * r * a.sin());
+        if i == 0 {
+            p.move_to(pt);
+        } else {
+            p.line_to(pt);
+        }
+    }
+    p.close_path();
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nn(name: &str) -> NewNode {
+        NewNode::new(NodeKind::Frame, name, Size::new(10.0, 10.0))
+    }
+
+    fn doc3() -> (Document, NodeId, NodeId, NodeId) {
+        let mut d = Document::new(1);
+        let r = d.root();
+        let a = d.insert(r, 0, nn("a")).unwrap();
+        let b = d.insert(a, 0, nn("b")).unwrap();
+        let c = d.insert(b, 0, nn("c")).unwrap();
+        (d, a, b, c)
+    }
+
+    #[test]
+    fn insert_errors_and_order() {
+        let mut d = Document::new(1);
+        let r = d.root();
+        let ghost = NodeId { session: 9, seq: 9 };
+        assert_eq!(d.insert(ghost, 0, nn("x")), Err(ModelError::UnknownNode));
+        assert_eq!(d.insert(r, 1, nn("x")), Err(ModelError::IndexOutOfBounds));
+        assert_eq!(d.len(), 1);
+        let a = d.insert(r, 0, nn("a")).unwrap();
+        let b = d.insert(r, 0, nn("b")).unwrap();
+        assert_eq!(d.children(r), &[b, a]);
+        assert_eq!(d.get(a).unwrap().parent, Some(r));
+    }
+
+    #[test]
+    fn remove_subtree_leaves_no_dangling() {
+        let (mut d, a, b, c) = doc3();
+        let removed = d.remove(b).unwrap();
+        let ids: Vec<_> = removed.iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![b, c]);
+        assert!(d.get(b).is_none() && d.get(c).is_none());
+        assert!(d.children(a).is_empty());
+        assert_eq!(d.len(), 2);
+        assert_eq!(d.remove(b), Err(ModelError::UnknownNode));
+        assert_eq!(d.remove(d.root()), Err(ModelError::CannotRemoveRoot));
+        for id in [d.root(), a] {
+            for ch in d.children(id) {
+                assert!(d.get(*ch).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn reparent_cases() {
+        let (mut d, a, b, c) = doc3();
+        let r = d.root();
+        assert_eq!(d.reparent(a, c, 0), Err(ModelError::WouldCreateCycle));
+        assert_eq!(d.reparent(a, a, 0), Err(ModelError::WouldCreateCycle));
+        assert_eq!(d.reparent(r, a, 0), Err(ModelError::CannotRemoveRoot));
+        let ghost = NodeId { session: 9, seq: 9 };
+        assert_eq!(d.reparent(ghost, r, 0), Err(ModelError::UnknownNode));
+        assert_eq!(d.reparent(c, ghost, 0), Err(ModelError::UnknownNode));
+        assert_eq!(d.reparent(c, r, 5), Err(ModelError::IndexOutOfBounds));
+        // failed ops changed nothing
+        assert_eq!(d.get(c).unwrap().parent, Some(b));
+        assert_eq!(d.children(b), &[c]);
+
+        d.reparent(c, r, 1).unwrap();
+        assert_eq!(d.children(r), &[a, c]);
+        assert!(d.children(b).is_empty());
+        assert_eq!(d.get(c).unwrap().parent, Some(r));
+
+        // same-parent move: index is after detaching
+        d.reparent(a, r, 1).unwrap();
+        assert_eq!(d.children(r), &[c, a]);
+        assert_eq!(d.reparent(a, r, 2), Err(ModelError::IndexOutOfBounds));
+    }
+
+    #[test]
+    fn local_paths() {
+        let mut n = NewNode::new(NodeKind::Line, "l", Size::new(4.0, 2.0));
+        let d = &mut Document::new(1);
+        let id = d.insert(d.root(), 0, n.clone()).unwrap();
+        let bb = local_path(d.get(id).unwrap()).bounding_box();
+        assert_eq!((bb.x1, bb.y1), (4.0, 2.0));
+        n.kind = NodeKind::Star;
+        n.props = NodeProps::Star {
+            points: 5,
+            inner_ratio: 0.5,
+        };
+        let id = d.insert(d.root(), 0, n).unwrap();
+        let p = local_path(d.get(id).unwrap());
+        assert_eq!(p.elements().len(), 11); // 10 vertices + close
+    }
+
+    #[test]
+    fn json_round_trip() {
+        let (mut d, a, _b, c) = doc3();
+        d.get_mut(a).unwrap().transform = Affine::translate((3.0, 4.0));
+        d.get_mut(c).unwrap().fills.push(Paint::Solid(Color {
+            r: 1.0,
+            g: 0.5,
+            b: 0.0,
+            a: 1.0,
+        }));
+        let mut v = NewNode::new(NodeKind::Vector, "v", Size::new(5.0, 5.0));
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.line_to((5.0, 5.0));
+        v.props = NodeProps::Vector { path };
+        d.insert(a, 1, v).unwrap();
+        let json = serde_json::to_string(&d).unwrap();
+        let back: Document = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, d);
+    }
+}

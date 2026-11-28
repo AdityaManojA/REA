@@ -1,0 +1,248 @@
+//! Scene queries over an `rf_model::Document`: transforms, bounds, hit-testing, viewport.
+
+use kurbo::{Affine, ParamCurveNearest, Point, Rect, Shape, Vec2};
+use rf_model::{local_path, Document, NodeId, NodeKind, NodeProps};
+
+const MIN_ZOOM: f64 = 0.02;
+const MAX_ZOOM: f64 = 256.0;
+const NEAREST_ACCURACY: f64 = 1e-3;
+
+/// Product of the local transforms from the root down to `id` (inclusive).
+pub fn world_transform(doc: &Document, id: NodeId) -> Option<Affine> {
+    let mut t = Affine::IDENTITY;
+    let mut cur = doc.get(id)?;
+    loop {
+        t = cur.transform * t;
+        match cur.parent {
+            Some(p) => cur = doc.get(p)?,
+            None => return Some(t),
+        }
+    }
+}
+
+/// Bounding box in world space of the node's own outline (children excluded).
+pub fn world_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
+    let t = world_transform(doc, id)?;
+    Some((t * local_path(doc.get(id)?)).bounding_box())
+}
+
+/// Visible nodes back to front, depth-first, root excluded. Invisible subtrees are skipped.
+pub fn draw_order(doc: &Document) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = doc.children(doc.root()).iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        let Some(n) = doc.get(id) else { continue };
+        if !n.visible {
+            continue;
+        }
+        out.push(id);
+        stack.extend(n.children.iter().rev());
+    }
+    out
+}
+
+/// Front-most visible, unlocked node hit by `world_point`. A node is hit when it has a fill
+/// and its outline contains the point, or when the point is within half a stroke width
+/// plus `tolerance` (world units) of the outline. Lines count as stroked even with no stroke.
+/// The root is never returned.
+pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<NodeId> {
+    let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
+    for id in draw_order(doc).into_iter().rev() {
+        let Some(node) = doc.get(id) else { continue };
+        if node.locked || node.kind == NodeKind::Group && node.fills.is_empty() && node.strokes.is_empty() {
+            continue;
+        }
+        let Some(world) = world_transform(doc, id) else { continue };
+        let det = world.determinant();
+        if !det.is_finite() || det.abs() < 1e-12 {
+            continue;
+        }
+        let p = world.inverse() * world_point;
+        let path = local_path(node);
+        let is_line = matches!(node.props, NodeProps::Line);
+
+        if !is_line && !node.fills.is_empty() && path.contains(p) {
+            return Some(id);
+        }
+        let stroke_w = node.strokes.iter().map(|s| s.width).fold(0.0_f64, f64::max);
+        if stroke_w > 0.0 || is_line || !node.strokes.is_empty() {
+            // Distance is measured in local space; convert the world tolerance to it.
+            let reach = stroke_w / 2.0 + tolerance / det.abs().sqrt();
+            let dist_sq = path
+                .segments()
+                .map(|s| s.nearest(p, NEAREST_ACCURACY).distance_sq)
+                .fold(f64::INFINITY, f64::min);
+            if dist_sq <= reach * reach {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+/// screen = world * zoom + pan
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    pub pan: Vec2,
+    pub zoom: f64,
+}
+
+impl Viewport {
+    pub fn to_affine(&self) -> Affine {
+        Affine::translate(self.pan) * Affine::scale(self.zoom)
+    }
+
+    pub fn screen_to_world(&self, p: Point) -> Point {
+        Point::new((p.x - self.pan.x) / self.zoom, (p.y - self.pan.y) / self.zoom)
+    }
+
+    /// Multiplies zoom by `factor` (result clamped to 0.02..=256), keeping the world point
+    /// under `screen_anchor` fixed. Non-finite or non-positive factors are ignored.
+    pub fn zoom_about(&mut self, screen_anchor: Point, factor: f64) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let world = self.screen_to_world(screen_anchor);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.pan = Vec2::new(
+            screen_anchor.x - world.x * self.zoom,
+            screen_anchor.y - world.y * self.zoom,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rf_model::{Color, NewNode, Paint, Stroke};
+
+    fn fill() -> Paint {
+        Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })
+    }
+
+    fn rect(name: &str, w: f64, h: f64) -> NewNode {
+        let mut n = NewNode::new(NodeKind::Frame, name, kurbo::Size::new(w, h));
+        n.fills.push(fill());
+        n
+    }
+
+    fn close(a: Point, b: Point) -> bool {
+        (a - b).hypot() < 1e-9
+    }
+
+    #[test]
+    fn nested_world_transform() {
+        let mut d = Document::new(1);
+        let mut a = rect("a", 10.0, 10.0);
+        a.transform = Affine::translate((100.0, 0.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+        let a = d.insert(d.root(), 0, a).unwrap();
+        let mut b = rect("b", 10.0, 10.0);
+        b.transform = Affine::translate((10.0, 0.0)) * Affine::scale(2.0);
+        let b = d.insert(a, 0, b).unwrap();
+        // b local (1,0) -> scale/translate (12,0) -> rotate 90deg (0,12) -> translate (100,12)
+        let w = world_transform(&d, b).unwrap() * Point::new(1.0, 0.0);
+        assert!(close(w, Point::new(100.0, 12.0)), "{w:?}");
+        assert!(world_transform(&d, NodeId { session: 5, seq: 5 }).is_none());
+        let wb = world_bounds(&d, b).unwrap();
+        assert!((wb.width() - 20.0).abs() < 1e-9 && (wb.x0 - 80.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hit_rotated_nested_and_z_order() {
+        let mut d = Document::new(1);
+        let mut a = rect("a", 10.0, 10.0);
+        a.transform = Affine::translate((50.0, 50.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+        let a = d.insert(d.root(), 0, a).unwrap();
+        // child spans local x 20..30 (a's coords), y 0..10 -> world x 40..50, y 70..80
+        let mut c = rect("c", 10.0, 10.0);
+        c.transform = Affine::translate((20.0, 0.0));
+        let c = d.insert(a, 0, c).unwrap();
+        assert_eq!(hit_test(&d, Point::new(45.0, 75.0), 0.0), Some(c));
+        assert_eq!(hit_test(&d, Point::new(75.0, 45.0), 0.0), None); // unrotated location misses
+        assert_eq!(hit_test(&d, Point::new(45.0, 55.0), 0.0), Some(a)); // inside parent only
+        assert_eq!(hit_test(&d, Point::new(-5.0, -5.0), 0.0), None);
+
+        // z-order: later sibling is in front
+        let front = d.insert(d.root(), 1, rect("front", 100.0, 100.0)).unwrap();
+        assert_eq!(hit_test(&d, Point::new(45.0, 75.0), 0.0), Some(front));
+        d.get_mut(front).unwrap().locked = true;
+        assert_eq!(hit_test(&d, Point::new(45.0, 75.0), 0.0), Some(c));
+        d.get_mut(front).unwrap().locked = false;
+        d.get_mut(front).unwrap().visible = false;
+        assert_eq!(hit_test(&d, Point::new(45.0, 75.0), 0.0), Some(c));
+        // invisible parent hides its subtree
+        d.get_mut(a).unwrap().visible = false;
+        assert_eq!(hit_test(&d, Point::new(45.0, 75.0), 0.0), None);
+    }
+
+    #[test]
+    fn locked_parent_does_not_block_children() {
+        let mut d = Document::new(1);
+        let a = d.insert(d.root(), 0, rect("a", 10.0, 10.0)).unwrap();
+        let c = d.insert(a, 0, rect("c", 4.0, 4.0)).unwrap();
+        d.get_mut(a).unwrap().locked = true;
+        assert_eq!(hit_test(&d, Point::new(2.0, 2.0), 0.0), Some(c));
+        assert_eq!(hit_test(&d, Point::new(8.0, 8.0), 0.0), None);
+    }
+
+    #[test]
+    fn line_hit_within_tolerance() {
+        let mut d = Document::new(1);
+        let mut l = NewNode::new(NodeKind::Line, "l", kurbo::Size::new(100.0, 0.0));
+        l.transform = Affine::translate((0.0, 10.0));
+        let l = d.insert(d.root(), 0, l).unwrap();
+        assert_eq!(hit_test(&d, Point::new(50.0, 13.0), 4.0), Some(l));
+        assert_eq!(hit_test(&d, Point::new(50.0, 15.0), 4.0), None);
+        assert_eq!(hit_test(&d, Point::new(120.0, 10.0), 4.0), None);
+        // stroke width widens the target
+        d.get_mut(l).unwrap().strokes.push(Stroke { paint: fill(), width: 10.0 });
+        assert_eq!(hit_test(&d, Point::new(50.0, 15.0), 0.0), Some(l));
+    }
+
+    #[test]
+    fn fillless_shapes_and_groups_are_not_hit_inside() {
+        let mut d = Document::new(1);
+        let g = d.insert(d.root(), 0, NewNode::new(NodeKind::Group, "g", kurbo::Size::new(50.0, 50.0))).unwrap();
+        let mut e = NewNode::new(NodeKind::Ellipse, "e", kurbo::Size::new(20.0, 20.0));
+        e.strokes.push(Stroke { paint: fill(), width: 2.0 });
+        let e = d.insert(g, 0, e).unwrap();
+        assert_eq!(hit_test(&d, Point::new(10.0, 10.0), 0.0), None); // hollow center
+        assert_eq!(hit_test(&d, Point::new(0.5, 10.0), 0.0), Some(e)); // on the ring
+    }
+
+    #[test]
+    fn draw_order_back_to_front_skips_invisible() {
+        let mut d = Document::new(1);
+        let a = d.insert(d.root(), 0, rect("a", 1.0, 1.0)).unwrap();
+        let a1 = d.insert(a, 0, rect("a1", 1.0, 1.0)).unwrap();
+        let b = d.insert(d.root(), 1, rect("b", 1.0, 1.0)).unwrap();
+        let b1 = d.insert(b, 0, rect("b1", 1.0, 1.0)).unwrap();
+        assert_eq!(draw_order(&d), vec![a, a1, b, b1]);
+        d.get_mut(a).unwrap().visible = false;
+        assert_eq!(draw_order(&d), vec![b, b1]);
+    }
+
+    #[test]
+    fn zoom_about_keeps_anchor() {
+        let mut v = Viewport { pan: Vec2::new(30.0, -20.0), zoom: 1.5 };
+        let anchor = Point::new(200.0, 120.0);
+        let before = v.screen_to_world(anchor);
+        v.zoom_about(anchor, 2.0);
+        assert!((v.zoom - 3.0).abs() < 1e-12);
+        assert!(close(v.screen_to_world(anchor), before));
+        assert!(close(v.to_affine() * before, anchor));
+        // clamping still keeps the anchor fixed
+        v.zoom_about(anchor, 1e9);
+        assert_eq!(v.zoom, 256.0);
+        assert!(close(v.screen_to_world(anchor), before));
+        v.zoom_about(anchor, 1e-12);
+        assert_eq!(v.zoom, 0.02);
+        assert!(close(v.screen_to_world(anchor), before));
+        // invalid factors are ignored
+        let snap = v;
+        v.zoom_about(anchor, f64::NAN);
+        v.zoom_about(anchor, -1.0);
+        v.zoom_about(anchor, 0.0);
+        assert_eq!(v, snap);
+    }
+}
