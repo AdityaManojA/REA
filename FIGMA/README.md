@@ -2,8 +2,8 @@
 
 An original vector design editor written in Rust. Status: **phase 2: select, move,
 resize, create shapes, delete, undo**. Opens the demo document in a window (vello on wgpu).
-No file I/O, no toolbar or panels yet; the current tool and undo/redo availability are
-shown in the window title.
+No file I/O, no toolbar or panels yet; the current tool, zoom and undo/redo availability
+are shown in the window title.
 
 Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `rf-editor`
 (selection, drags, commands, undo), `rf-render` (document and overlay to vello, GPU),
@@ -21,20 +21,25 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 
 | Input | Action |
 |---|---|
-| `V` / `R` / `O` / `L`, Esc | Select / Rectangle / Ellipse / Line tool; Esc = Select |
-| Click (Shift = add/toggle) | Select node; empty canvas clears |
+| `V` / `R` / `O` / `L`, Esc | Select / Rectangle / Ellipse / Line tool; Esc = Select (and clears the selection when nothing is in progress) |
+| Click (Shift = add/toggle) | Select node; empty canvas or empty artboard area clears |
+| Click an artboard's edge; marquee fully around it | Select the artboard; then drag inside it to move it |
 | Drag node / handle | Move / resize (one undo step); Esc cancels |
-| Drag on empty canvas (Shift = add) | Marquee select |
-| Drag with a shape tool | Create the shape, then back to Select |
+| Drag on empty canvas or artboard (Shift = add) | Marquee select (artboards only when fully enclosed) |
+| Drag with a shape tool | Create the shape (inside the artboard under it), then back to Select |
+| Line tool drag (Shift = 45° steps) | Line from press to release |
 | Delete / Backspace | Delete selection |
+| Ctrl+A; Ctrl+D | Select all shapes (not artboards); duplicate offset by 10,10 |
 | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo |
 | Arrow keys (Shift = ×10) | Nudge 1 world unit |
 | `1`–`6` | Fill: #1A1A1A, #FFFFFF, #E63836, #33A854, #1F78E6, #FAC22E |
-| Middle drag, Space + drag, wheel | Pan (Space takes priority over tools) |
+| Middle drag, Space + drag | Pan (Space takes priority over tools) |
+| Wheel; Shift + wheel; touchpad scroll | Pan vertically; horizontally; both |
 | Ctrl + wheel, pinch | Zoom about the cursor |
 
-Limitations: lines are always created top-left to bottom-right of the dragged box;
-inside the demo artboard a press hits the artboard frame, so marquee starts outside it.
+An artboard is a frame directly under the document root: its empty area acts as canvas.
+Limitations: resizing a rotated shape skews it (lines are rebuilt and stay plain
+segments); shapes are not re-parented when moved in or out of an artboard.
 
 ## Not verified
 

@@ -185,3 +185,115 @@ fn keys_nudge_fill_and_tools() {
     i.key(KeyIn::Escape, NONE);
     assert_eq!(i.tool, Tool::Select);
 }
+
+fn line_ends(i: &Input, id: NodeId) -> (Point, Point) {
+    let t = rf_scene::world_transform(i.editor.doc(), id).unwrap();
+    (t * Point::ORIGIN, t * Point::new(i.editor.doc().get(id).unwrap().size.width, 0.0))
+}
+
+fn near(a: Point, b: Point) -> bool {
+    (a - b).hypot() < 1e-9
+}
+
+#[test]
+fn line_tool_runs_from_press_to_release_any_direction() {
+    for to in [(450.0, 260.0), (650.0, 260.0), (450.0, 400.0), (650.0, 400.0), (700.0, 300.0), (550.0, 500.0)] {
+        let (mut i, _, _) = setup();
+        i.key(KeyIn::Char('l'), NONE);
+        let from = Point::new(550.0, 300.0);
+        i.pointer_down(from, Button::Left, NONE);
+        i.pointer_move(to.into());
+        assert_eq!(i.overlay().draft, Some(Draft::Line(from, to.into())), "preview is the segment");
+        i.pointer_up(to.into(), Button::Left);
+        let id = i.editor.selection()[0];
+        let (a, b) = line_ends(&i, id);
+        assert!(near(a, from) && near(b, to.into()), "{to:?}: {a:?} -> {b:?}");
+        assert_eq!(i.tool, Tool::Select);
+    }
+}
+
+#[test]
+fn shift_snaps_line_to_45_degrees() {
+    let (mut i, _, _) = setup();
+    i.key(KeyIn::Char('l'), NONE);
+    let from = Point::new(500.0, 300.0);
+    i.pointer_down(from, Button::Left, NONE);
+    i.pointer_move((600.0, 290.0).into());
+    i.set_mods(SHIFT); // pressed mid-drag
+    let Some(Draft::Line(_, end)) = i.overlay().draft else { panic!("no line preview") };
+    assert!((end.y - 300.0).abs() < 1e-9, "snapped to horizontal: {end:?}");
+    i.pointer_move((560.0, 235.0).into());
+    i.pointer_up((560.0, 235.0).into(), Button::Left);
+    let (a, b) = line_ends(&i, i.editor.selection()[0]);
+    assert!(near(a, from));
+    let v = b - a;
+    assert!((v.x + v.y).abs() < 1e-9 && v.x > 0.0, "45 degrees up-right: {v:?}");
+}
+
+#[test]
+fn blur_forgets_held_modifiers_and_space() {
+    let (mut i, a, _) = setup();
+    i.set_mods(SHIFT);
+    i.space(true);
+    i.blur();
+    drag(&mut i, (120.0, 120.0), (120.0, 120.0), NONE);
+    assert_eq!(i.editor.selection(), &[a], "Space no longer pans");
+    i.key(KeyIn::Char('l'), NONE);
+    drag(&mut i, (500.0, 300.0), (600.0, 290.0), NONE);
+    let (_, b) = line_ends(&i, i.editor.selection()[0]);
+    assert!(near(b, Point::new(600.0, 290.0)), "Shift no longer snaps: {b:?}");
+}
+
+/// Artboard frame at (0,0) 800x600 containing the two squares of `setup`'s layout.
+fn artboard() -> (Input, NodeId, NodeId) {
+    let (i, a, _) = setup();
+    let mut doc = i.editor.doc().clone();
+    let root = doc.root();
+    let mut f = NewNode::new(NodeKind::Frame, "Artboard", Size::new(800.0, 600.0));
+    f.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+    let f = doc.insert(root, 0, f).unwrap();
+    doc.reparent(a, f, 0).unwrap();
+    (Input::new(Editor::new(doc), i.view), f, a)
+}
+
+#[test]
+fn drag_on_empty_artboard_is_a_marquee_not_a_move() {
+    let (mut i, f, a) = artboard();
+    drag(&mut i, (50.0, 50.0), (200.0, 200.0), NONE);
+    assert_eq!(i.editor.selection(), &[a]);
+    assert!(!i.editor.can_undo(), "nothing moved");
+    assert_eq!(origin(&i, f), Point::ZERO);
+    // Edge click selects the artboard; then dragging inside it moves it; a click inside deselects.
+    drag(&mut i, (400.0, 1.0), (400.0, 1.0), NONE);
+    assert_eq!(i.editor.selection(), &[f]);
+    drag(&mut i, (400.0, 300.0), (420.0, 310.0), NONE);
+    assert_eq!(origin(&i, f), Point::new(20.0, 10.0));
+    drag(&mut i, (400.0, 300.0), (400.0, 300.0), NONE);
+    assert!(i.editor.selection().is_empty());
+    // A rectangle drawn on the artboard goes inside it.
+    i.key(KeyIn::Char('r'), NONE);
+    drag(&mut i, (500.0, 400.0), (560.0, 450.0), NONE);
+    let r = i.editor.selection()[0];
+    assert_eq!(i.editor.doc().get(r).unwrap().parent, Some(f));
+    assert_eq!(world_bounds(i.editor.doc(), r).unwrap(), Rect::new(500.0, 400.0, 560.0, 450.0));
+}
+
+#[test]
+fn escape_clears_selection_select_all_duplicate_and_title_zoom() {
+    let (mut i, f, a) = artboard();
+    let b = i.editor.doc().children(i.editor.doc().root())[1];
+    i.key(KeyIn::Char('a'), CTRL);
+    assert_eq!(i.editor.selection(), &[a, b], "children of artboards and loose nodes, not the artboard");
+    assert!(!i.editor.selection().contains(&f));
+    i.key(KeyIn::Escape, NONE);
+    assert!(i.editor.selection().is_empty());
+    drag(&mut i, (120.0, 120.0), (120.0, 120.0), NONE);
+    i.key(KeyIn::Char('d'), CTRL);
+    let copy = i.editor.selection()[0];
+    assert_eq!(origin(&i, copy), Point::new(110.0, 110.0));
+    i.key(KeyIn::Char('z'), CTRL);
+    assert!(i.editor.doc().get(copy).is_none());
+    assert!(i.title().contains("100%"), "{}", i.title());
+    i.view.zoom = 2.5;
+    assert!(i.title().contains("250%"), "{}", i.title());
+}

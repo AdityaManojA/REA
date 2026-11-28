@@ -53,7 +53,10 @@ pub fn demo_document() -> Document {
     poly.fills = vec![solid(0.20, 0.66, 0.33)];
     add(&mut doc, frame, poly);
 
-    let mut line = node(NodeKind::Line, "Line", 260.0, 250.0, 200.0, 140.0);
+    // Lines are horizontal in local space; direction lives in the transform.
+    let run = kurbo::Vec2::new(200.0, 140.0);
+    let mut line = node(NodeKind::Line, "Line", 260.0, 250.0, run.hypot(), 0.0);
+    line.transform *= Affine::rotate(run.atan2());
     line.strokes = vec![stroke(0.15, 0.15, 0.15, 6.0)];
     add(&mut doc, frame, line);
 

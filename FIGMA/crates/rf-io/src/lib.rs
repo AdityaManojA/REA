@@ -1,0 +1,278 @@
+//! File I/O for rf documents: validated JSON load/save and PNG encoding.
+
+use kurbo::{PathEl, Rect};
+use rf_model::{Document, Node, NodeId, NodeProps};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+pub const FILE_EXTENSION: &str = "rf";
+
+const FORMAT_TAG: &str = "rf";
+const VERSION: u32 = 1;
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum IoError {
+    Io(std::io::Error),
+    Parse(String),
+    UnsupportedVersion(u32),
+    Invalid(String),
+    Encode(String),
+}
+
+impl fmt::Display for IoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IoError::Io(e) => write!(f, "I/O error: {e}"),
+            IoError::Parse(m) => write!(f, "could not parse file: {m}"),
+            IoError::UnsupportedVersion(v) => write!(f, "unsupported file version {v}"),
+            IoError::Invalid(m) => write!(f, "invalid document: {m}"),
+            IoError::Encode(m) => write!(f, "encode error: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for IoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            IoError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for IoError {
+    fn from(e: std::io::Error) -> Self {
+        IoError::Io(e)
+    }
+}
+
+#[derive(Serialize)]
+struct FileRef<'a> {
+    format: &'static str,
+    version: u32,
+    document: &'a Document,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    format: String,
+    version: u32,
+}
+
+#[derive(Deserialize)]
+struct FileOwned {
+    document: Document,
+}
+
+pub fn document_to_string(doc: &Document) -> Result<String, IoError> {
+    validate(doc)?;
+    serde_json::to_string_pretty(&FileRef {
+        format: FORMAT_TAG,
+        version: VERSION,
+        document: doc,
+    })
+    .map_err(|e| IoError::Encode(e.to_string()))
+}
+
+pub fn document_from_str(s: &str) -> Result<Document, IoError> {
+    let value: serde_json::Value = serde_json::from_str(s).map_err(|e| IoError::Parse(e.to_string()))?;
+    let header = Header::deserialize(&value).map_err(|e| IoError::Parse(e.to_string()))?;
+    if header.format != FORMAT_TAG {
+        return Err(IoError::Invalid(format!("wrong format tag {:?}", header.format)));
+    }
+    if header.version != VERSION {
+        return Err(IoError::UnsupportedVersion(header.version));
+    }
+    // Document stores nodes in a map, which silently merges duplicate ids; check the raw list.
+    if let Some(nodes) = value
+        .pointer("/document/nodes")
+        .and_then(serde_json::Value::as_array)
+    {
+        let mut seen = HashSet::new();
+        for n in nodes {
+            if let Some(id) = n.get("id") {
+                if !seen.insert(id.to_string()) {
+                    return Err(IoError::Invalid(format!("duplicate node id {id}")));
+                }
+            }
+        }
+    }
+    let file = FileOwned::deserialize(value).map_err(|e| IoError::Parse(e.to_string()))?;
+    validate(&file.document)?;
+    Ok(file.document)
+}
+
+pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
+    let text = document_to_string(doc)?;
+    atomic_write(path, text.as_bytes())
+}
+
+pub fn load_document(path: &Path) -> Result<Document, IoError> {
+    load_with_limit(path, MAX_FILE_BYTES)
+}
+
+fn load_with_limit(path: &Path, limit: u64) -> Result<Document, IoError> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > limit {
+        return Err(IoError::Invalid(format!("file larger than {limit} bytes")));
+    }
+    // Bounded read in case the file grows or reports a wrong length.
+    let mut buf = Vec::new();
+    file.take(limit + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(IoError::Invalid(format!("file larger than {limit} bytes")));
+    }
+    let text = String::from_utf8(buf).map_err(|e| IoError::Parse(e.to_string()))?;
+    document_from_str(&text)
+}
+
+/// Writes `bytes` to a temp file beside `path`, flushes to disk, then renames over `path`.
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let name = path
+        .file_name()
+        .ok_or_else(|| IoError::Invalid("path has no file name".into()))?;
+    let mut tmp_name = name.to_os_string();
+    tmp_name.push(format!(
+        ".tmp{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp: PathBuf = path.with_file_name(tmp_name);
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.flush()?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(IoError::Io(e));
+    }
+    Ok(())
+}
+
+fn bad(msg: impl Into<String>) -> IoError {
+    IoError::Invalid(msg.into())
+}
+
+fn finite_all(vals: &[f64]) -> bool {
+    vals.iter().all(|v| v.is_finite())
+}
+
+fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
+    let id = n.id;
+    if !finite_all(&n.transform.as_coeffs()) {
+        return Err(bad(format!("node {id:?}: non-finite transform")));
+    }
+    if !finite_all(&[n.size.width, n.size.height]) || n.size.width < 0.0 || n.size.height < 0.0 {
+        return Err(bad(format!("node {id:?}: size must be finite and non-negative")));
+    }
+    for s in &n.strokes {
+        if !s.width.is_finite() || s.width < 0.0 {
+            return Err(bad(format!("node {id:?}: invalid stroke width")));
+        }
+    }
+    match &n.props {
+        NodeProps::RoundedRect { radii } => {
+            if !finite_all(radii) || radii.iter().any(|r| *r < 0.0) {
+                return Err(bad(format!("node {id:?}: invalid corner radii")));
+            }
+        }
+        NodeProps::Star { inner_ratio, .. } => {
+            if !inner_ratio.is_finite() {
+                return Err(bad(format!("node {id:?}: non-finite star ratio")));
+            }
+        }
+        NodeProps::Vector { path } => {
+            let ok = path.elements().iter().all(|el| match *el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => finite_all(&[p.x, p.y]),
+                PathEl::QuadTo(a, b) => finite_all(&[a.x, a.y, b.x, b.y]),
+                PathEl::CurveTo(a, b, c) => finite_all(&[a.x, a.y, b.x, b.y, c.x, c.y]),
+                PathEl::ClosePath => true,
+            });
+            if !ok {
+                return Err(bad(format!("node {id:?}: non-finite path point")));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Checks tree structure and numeric sanity using only the public `Document` API.
+fn validate(doc: &Document) -> Result<(), IoError> {
+    let root = doc.get(doc.root()).ok_or_else(|| bad("root node missing"))?;
+    if root.parent.is_some() {
+        return Err(bad("root has a parent"));
+    }
+    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut stack = vec![root.id];
+    seen.insert(root.id);
+    while let Some(id) = stack.pop() {
+        let node = doc.get(id).ok_or_else(|| bad("dangling node"))?;
+        validate_node_numbers(node)?;
+        for &c in &node.children {
+            let child = doc
+                .get(c)
+                .ok_or_else(|| bad(format!("node {id:?} lists missing child {c:?}")))?;
+            if child.parent != Some(id) {
+                return Err(bad(format!("child {c:?} parent does not match {id:?}")));
+            }
+            if !seen.insert(c) {
+                return Err(bad(format!("node {c:?} listed twice or in a cycle")));
+            }
+            stack.push(c);
+        }
+    }
+    if seen.len() != doc.len() {
+        return Err(bad("document contains nodes unreachable from the root"));
+    }
+    Ok(())
+}
+
+/// Encodes straight-alpha RGBA8 pixels as a PNG file (written atomically).
+pub fn write_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<(), IoError> {
+    if width == 0 || height == 0 {
+        return Err(IoError::Encode("image size must be non-zero".into()));
+    }
+    let expected = u64::from(width) * u64::from(height) * 4;
+    if rgba8.len() as u64 != expected {
+        return Err(IoError::Encode(format!(
+            "buffer length {} does not match {width}x{height} RGBA ({expected} bytes)",
+            rgba8.len()
+        )));
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc
+            .write_header()
+            .map_err(|e| IoError::Encode(e.to_string()))?;
+        w.write_image_data(rgba8)
+            .map_err(|e| IoError::Encode(e.to_string()))?;
+        w.finish().map_err(|e| IoError::Encode(e.to_string()))?;
+    }
+    atomic_write(path, &out)
+}
+
+/// Union of world bounds of all visible nodes (root excluded); `None` if there are none.
+/// Nodes inside an invisible ancestor are skipped.
+pub fn export_bounds(doc: &Document) -> Option<Rect> {
+    rf_scene::draw_order(doc)
+        .into_iter()
+        .filter_map(|id| rf_scene::world_bounds(doc, id))
+        .reduce(|a, b| a.union(b))
+}
+
+#[cfg(test)]
+mod tests;

@@ -5,7 +5,7 @@ use kurbo::{Point, Rect, Vec2};
 use rf_editor::{handle_at, Editor, Handle, ShapeKind};
 use rf_model::Color;
 use rf_render::{Draft, Overlay};
-use rf_scene::{hit_test, Viewport};
+use rf_scene::{hit_test, is_top_level_frame, world_bounds, Viewport};
 
 /// A press that moves less than this (screen pixels) is a click.
 const CLICK_SLOP_PX: f64 = 3.0;
@@ -82,17 +82,20 @@ pub struct Input {
     pub tool: Tool,
     gesture: Gesture,
     space: bool,
+    /// Modifiers currently held (kept live so Shift can snap a line mid-drag).
+    mods: Mods,
     /// Last cursor position, logical pixels.
     cursor: Point,
 }
 
 impl Input {
     pub fn new(editor: Editor, view: Viewport) -> Self {
-        Self { editor, view, tool: Tool::Select, gesture: Gesture::Idle, space: false, cursor: Point::ZERO }
+        let mods = Mods::default();
+        Self { editor, view, tool: Tool::Select, gesture: Gesture::Idle, space: false, mods, cursor: Point::ZERO }
     }
 
     pub fn title(&self) -> String {
-        let mut t = format!("rf — {:?}", self.tool);
+        let mut t = format!("rf — {:?} — {:.0}%", self.tool, self.view.zoom * 100.0);
         if self.editor.can_undo() {
             t.push_str("  · undo");
         }
@@ -110,13 +113,33 @@ impl Input {
                 Press::Marquee => o.marquee = Some(rect),
                 Press::Draw(ShapeKind::Rectangle) => o.draft = Some(Draft::Rectangle(rect)),
                 Press::Draw(ShapeKind::Ellipse) => o.draft = Some(Draft::Ellipse(rect)),
-                // add_shape takes a rect, so the created line always runs top-left to
-                // bottom-right; preview exactly that.
-                Press::Draw(ShapeKind::Line) => o.draft = Some(Draft::Line(rect.origin(), Point::new(rect.x1, rect.y1))),
+                // Exactly the segment pointer_up will create.
+                Press::Draw(ShapeKind::Line) => {
+                    let a = self.world(start);
+                    o.draft = Some(Draft::Line(a, self.line_end(a, self.world(self.cursor))));
+                }
                 _ => {}
             }
         }
         o
+    }
+
+    /// End point of a line drawn from `a` towards `b`; with Shift held, the angle snaps to
+    /// a multiple of 45 degrees (length kept).
+    fn line_end(&self, a: Point, b: Point) -> Point {
+        if !self.mods.shift {
+            return b;
+        }
+        let v = b - a;
+        let step = std::f64::consts::FRAC_PI_4;
+        let angle = (v.atan2() / step).round() * step;
+        a + Vec2::from_angle(angle) * v.hypot()
+    }
+
+    /// Current modifier state; returns true so a line preview can re-snap.
+    pub fn set_mods(&mut self, mods: Mods) -> bool {
+        self.mods = mods;
+        true
     }
 
     /// Last cursor position, logical pixels.
@@ -168,8 +191,17 @@ impl Input {
                 self.editor.click(world, tol, shift);
                 Press::Move { reclick: false }
             }
+            // Inside a selected artboard's empty area: drag moves it, click deselects.
+            None if !shift && self.selected_artboard_at(world) => Press::Move { reclick: true },
             None => Press::Marquee,
         }
+    }
+
+    fn selected_artboard_at(&self, world: Point) -> bool {
+        let doc = self.editor.doc();
+        self.editor.selection().iter().any(|id| {
+            is_top_level_frame(doc, *id) && world_bounds(doc, *id).is_some_and(|b| b.contains(world))
+        })
     }
 
     pub fn pointer_move(&mut self, screen: Point) -> bool {
@@ -212,6 +244,10 @@ impl Input {
                     (Press::Move { reclick: true }, false) => self.editor.click(a, self.px_to_world(HIT_PX), shift),
                     (Press::Marquee, true) => self.editor.select_in_rect(Rect::from_points(a, b), shift),
                     (Press::Marquee, false) if !shift => self.editor.clear_selection(),
+                    (Press::Draw(ShapeKind::Line), true) => {
+                        self.editor.add_line(a, self.line_end(a, b));
+                        self.tool = Tool::Select;
+                    }
                     (Press::Draw(kind), true) => {
                         self.editor.add_shape(kind, Rect::from_points(a, b));
                         self.tool = Tool::Select;
@@ -233,8 +269,10 @@ impl Input {
         self.gesture = Gesture::Idle;
     }
 
+    /// Window lost focus: forget held keys (their releases go to another window).
     pub fn blur(&mut self) {
         self.space = false;
+        self.mods = Mods::default();
         self.cancel();
     }
 
@@ -246,6 +284,9 @@ impl Input {
         let step = if mods.shift { 10.0 } else { 1.0 };
         match key {
             KeyIn::Escape => {
+                if self.gesture == Gesture::Idle {
+                    self.editor.clear_selection();
+                }
                 self.cancel();
                 self.tool = Tool::Select;
             }
@@ -257,6 +298,8 @@ impl Input {
             KeyIn::Char('z') if mods.ctrl && mods.shift => _ = self.editor.redo(),
             KeyIn::Char('z') if mods.ctrl => _ = self.editor.undo(),
             KeyIn::Char('y') if mods.ctrl => _ = self.editor.redo(),
+            KeyIn::Char('a') if mods.ctrl => self.editor.select_all(),
+            KeyIn::Char('d') if mods.ctrl => self.editor.duplicate_selection(),
             KeyIn::Char(_) if mods.ctrl => return false,
             KeyIn::Char(c) => return self.char_key(c),
         }

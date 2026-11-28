@@ -58,7 +58,7 @@ pub enum NodeProps {
     Ellipse,
     Star { points: u32, inner_ratio: f64 },
     RegularPolygon { sides: u32 },
-    /// From (0,0) to (size.width, size.height).
+    /// From (0,0) to (size.width, 0); direction comes from the node's transform.
     Line,
     /// In local coordinates.
     Vector { path: BezPath },
@@ -397,7 +397,7 @@ pub fn local_path(node: &Node) -> BezPath {
         NodeProps::Line => {
             let mut p = BezPath::new();
             p.move_to((0.0, 0.0));
-            p.line_to((w, h));
+            p.line_to((w, 0.0));
             p
         }
         NodeProps::Vector { path } => path.clone(),
@@ -520,11 +520,12 @@ mod tests {
 
     #[test]
     fn local_paths() {
+        // A line is horizontal in local space; any height is ignored.
         let mut n = NewNode::new(NodeKind::Line, "l", Size::new(4.0, 2.0));
         let d = &mut Document::new(1);
         let id = d.insert(d.root(), 0, n.clone()).unwrap();
         let bb = local_path(d.get(id).unwrap()).bounding_box();
-        assert_eq!((bb.x1, bb.y1), (4.0, 2.0));
+        assert_eq!((bb.x0, bb.y0, bb.x1, bb.y1), (0.0, 0.0, 4.0, 0.0));
         n.kind = NodeKind::Star;
         n.props = NodeProps::Star {
             points: 5,
@@ -551,6 +552,9 @@ mod tests {
         path.line_to((5.0, 5.0));
         v.props = NodeProps::Vector { path };
         d.insert(a, 1, v).unwrap();
+        let mut l = NewNode::new(NodeKind::Line, "l", Size::new(50.0, 0.0));
+        l.transform = Affine::translate((7.0, 8.0)) * Affine::rotate(-2.5);
+        d.insert(a, 2, l).unwrap();
         let json = serde_json::to_string(&d).unwrap();
         let back: Document = serde_json::from_str(&json).unwrap();
         assert_eq!(back, d);

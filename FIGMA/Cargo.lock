@@ -1572,6 +1572,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-io"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "png",
+ "rf-model",
+ "rf-scene",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rf-model"
 version = "0.1.0"
 dependencies = [

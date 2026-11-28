@@ -1,0 +1,13 @@
+[package]
+name = "rf-io"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rf-model = { path = "../rf-model" }
+rf-scene = { path = "../rf-scene" }
+kurbo.workspace = true
+serde.workspace = true
+serde_json = { version = "1", features = ["float_roundtrip"] }
+png = "0.18"

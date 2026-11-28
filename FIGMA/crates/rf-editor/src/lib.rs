@@ -4,8 +4,8 @@
 //! is ignored, so the drag always finishes against the state it started from.
 
 use kurbo::{Affine, Point, Rect, Size, Vec2};
-use rf_model::{Color, Document, NewNode, Node, NodeId, NodeKind, Paint, Stroke};
-use rf_scene::{draw_order, hit_test, world_bounds, world_transform};
+use rf_model::{Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke};
+use rf_scene::{draw_order, hit_test, is_top_level_frame, world_bounds, world_transform};
 
 const MIN_SIZE: f64 = 1.0;
 const EPS: f64 = 1e-9;
@@ -227,7 +227,8 @@ impl Editor {
         }
     }
 
-    /// Selects every visible, unlocked node whose world bounds touch `world`.
+    /// Selects every visible, unlocked node whose world bounds touch `world`; a top-level
+    /// frame (artboard) only when `world` fully contains it.
     pub fn select_in_rect(&mut self, world: Rect, additive: bool) {
         if self.drag.is_some() {
             return;
@@ -238,7 +239,11 @@ impl Editor {
             .filter(|id| self.doc.get(*id).is_some_and(|n| !n.locked))
             .filter(|id| {
                 world_bounds(&self.doc, *id).is_some_and(|b| {
-                    b.x0 <= r.x1 && r.x0 <= b.x1 && b.y0 <= r.y1 && r.y0 <= b.y1
+                    if is_top_level_frame(&self.doc, *id) {
+                        r.x0 <= b.x0 && b.x1 <= r.x1 && r.y0 <= b.y0 && b.y1 <= r.y1
+                    } else {
+                        b.x0 <= r.x1 && r.x0 <= b.x1 && b.y0 <= r.y1 && r.y0 <= b.y1
+                    }
                 })
             })
             .collect();
@@ -251,6 +256,25 @@ impl Editor {
         } else {
             self.selection = hits;
         }
+    }
+
+    /// Selects the children of every top-level frame plus root-level nodes that are not
+    /// frames (never the artboards themselves). Skips invisible and locked nodes.
+    pub fn select_all(&mut self) {
+        if self.drag.is_some() {
+            return;
+        }
+        let doc = &self.doc;
+        let usable = |id: &NodeId| doc.get(*id).is_some_and(|n| n.visible && !n.locked);
+        let mut sel = Vec::new();
+        for id in doc.children(doc.root()).iter().filter(|id| usable(id)) {
+            if is_top_level_frame(doc, *id) {
+                sel.extend(doc.children(*id).iter().copied().filter(usable));
+            } else {
+                sel.push(*id);
+            }
+        }
+        self.selection = sel;
     }
 
     pub fn clear_selection(&mut self) {
@@ -326,8 +350,17 @@ impl Editor {
             let (transform, size) = t.orig;
             let world = t.parent_world * transform;
             let to_local = t.parent_world.inverse();
+            let is_line = self.doc.get(t.id).is_some_and(|n| matches!(n.props, NodeProps::Line));
             let geometry = match resize {
                 None => (to_local * Affine::translate(delta) * world, size),
+                Some((s, _, _)) if is_line => {
+                    // Move both ends with the box, then rebuild as translate * rotate so the
+                    // line stays a plain segment (no skew, stroke width unchanged).
+                    let a = to_local * (s * world * Point::ORIGIN);
+                    let b = to_local * (s * world * Point::new(size.width, 0.0));
+                    let v = b - a;
+                    (Affine::translate(a.to_vec2()) * Affine::rotate(v.atan2()), Size::new(v.hypot(), 0.0))
+                }
                 Some((s, sx, sy)) => {
                     let single_node = drag.single
                         && self.doc.get(t.id).is_some_and(|n| n.kind != NodeKind::Vector);
@@ -448,21 +481,94 @@ impl Editor {
         let (node_kind, name) = match kind {
             ShapeKind::Rectangle => (NodeKind::RoundedRectangle, "Rectangle"),
             ShapeKind::Ellipse => (NodeKind::Ellipse, "Ellipse"),
-            ShapeKind::Line => (NodeKind::Line, "Line"),
+            // A line across the box, top-left to bottom-right.
+            ShapeKind::Line => return self.add_line(r.origin(), Point::new(r.x1, r.y1)),
         };
         let mut new = NewNode::new(node_kind, name, Size::new(r.width(), r.height()));
         new.transform = Affine::translate((r.x0, r.y0));
-        let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-        match kind {
-            ShapeKind::Line => new.strokes.push(Stroke { paint: Paint::Solid(black), width: 2.0 }),
-            _ => new.fills.push(Paint::Solid(Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 })),
+        new.fills.push(Paint::Solid(Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }));
+        self.insert_new(r.center(), new)
+    }
+
+    /// Adds a 2-unit black line from `from` to `to` (world space) as one undo step and
+    /// selects it. None when shorter than 1 unit, non-finite, or while dragging.
+    pub fn add_line(&mut self, from: Point, to: Point) -> Option<NodeId> {
+        if self.drag.is_some() {
+            return None;
         }
+        let v = to - from;
+        if !(from.x.is_finite() && from.y.is_finite() && v.hypot().is_finite()) || v.hypot() < MIN_SIZE {
+            return None;
+        }
+        let mut new = NewNode::new(NodeKind::Line, "Line", Size::new(v.hypot(), 0.0));
+        new.transform = Affine::translate(from.to_vec2()) * Affine::rotate(v.atan2());
+        let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        new.strokes.push(Stroke { paint: Paint::Solid(black), width: 2.0 });
+        self.insert_new(from, new)
+    }
+
+    /// Inserts `new` (transform given in world space) on top of the top-most top-level
+    /// frame whose bounds contain `anchor`, else on top of the root; one undo step.
+    fn insert_new(&mut self, anchor: Point, mut new: NewNode) -> Option<NodeId> {
         let root = self.doc.root();
-        let index = self.doc.children(root).len();
-        let id = self.doc.insert(root, index, new).ok()?;
+        let frame = self.doc.children(root).iter().rev().copied().find(|id| {
+            self.doc.get(*id).is_some_and(|n| n.visible)
+                && is_top_level_frame(&self.doc, *id)
+                && world_bounds(&self.doc, *id).is_some_and(|b| b.contains(anchor))
+                && world_transform(&self.doc, *id).is_some_and(invertible)
+        });
+        let parent = frame.unwrap_or(root);
+        let parent_world = world_transform(&self.doc, parent)?;
+        new.transform = parent_world.inverse() * new.transform;
+        let index = self.doc.children(parent).len();
+        let id = self.doc.insert(parent, index, new).ok()?;
         let node = self.doc.get(id)?.clone();
         let before = std::mem::replace(&mut self.selection, vec![id]);
         self.commit(vec![Op::Insert { nodes: vec![node], index }], before, vec![id]);
+        Some(id)
+    }
+
+    /// Copies each selected subtree just above its original, offset by (10,10) in world
+    /// space; one undo step; the copies become the selection.
+    pub fn duplicate_selection(&mut self) {
+        if self.drag.is_some() {
+            return;
+        }
+        let (mut ops, mut copies) = (Vec::new(), Vec::new());
+        for id in self.top_level_selection() {
+            let Some(parent) = self.doc.get(id).and_then(|n| n.parent) else { continue };
+            let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else { continue };
+            let Some(pos) = self.doc.children(parent).iter().position(|c| *c == id) else { continue };
+            let offset = pw.inverse() * Affine::translate((10.0, 10.0)) * pw;
+            let Some(copy) = self.copy_subtree(id, parent, pos + 1, offset) else { continue };
+            let mut nodes = Vec::new();
+            let mut stack = vec![copy];
+            while let Some(cur) = stack.pop() {
+                let Some(n) = self.doc.get(cur) else { continue };
+                stack.extend(n.children.iter().rev());
+                nodes.push(n.clone());
+            }
+            ops.push(Op::Insert { nodes, index: pos + 1 });
+            copies.push(copy);
+        }
+        if copies.is_empty() {
+            return;
+        }
+        let before = std::mem::replace(&mut self.selection, copies.clone());
+        self.commit(ops, before, copies);
+    }
+
+    fn copy_subtree(&mut self, src: NodeId, parent: NodeId, index: usize, pre: Affine) -> Option<NodeId> {
+        let n = self.doc.get(src)?.clone();
+        let mut new = NewNode::new(n.kind, n.name, n.size);
+        (new.transform, new.props, new.fills, new.strokes) = (pre * n.transform, n.props, n.fills, n.strokes);
+        let id = self.doc.insert(parent, index, new).ok()?;
+        if let Some(c) = self.doc.get_mut(id) {
+            (c.visible, c.locked) = (n.visible, n.locked);
+        }
+        for (i, child) in n.children.iter().enumerate() {
+            self.copy_subtree(*child, id, i, Affine::IDENTITY);
+        }
         Some(id)
     }
 

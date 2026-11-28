@@ -90,6 +90,17 @@ impl App {
     }
 }
 
+/// Wheel delta in logical pixels. A notched wheel scrolls `LINE_PX` per notch, vertically,
+/// or horizontally with Shift (Windows does not swap axes itself). Touchpad pixel deltas are
+/// used as they come.
+fn scroll_delta(delta: MouseScrollDelta, scale: f64, shift: bool) -> Vec2 {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) if shift && x == 0.0 => Vec2::new(y as f64, 0.0) * LINE_PX,
+        MouseScrollDelta::LineDelta(x, y) => Vec2::new(x as f64, y as f64) * LINE_PX,
+        MouseScrollDelta::PixelDelta(p) => Vec2::new(p.x, p.y) / scale,
+    }
+}
+
 /// Maps a winit key to the input state machine's key, if it is one we use.
 fn key_in(key: &Key) -> Option<KeyIn> {
     Some(match key {
@@ -153,7 +164,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
-                false
+                self.input.set_mods(self.mods())
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
@@ -168,6 +179,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                // A Ctrl/Shift released in another window must not stay held here (a stuck
+                // Ctrl turns the wheel into zoom).
+                self.modifiers = ModifiersState::empty();
                 self.input.blur();
                 true
             }
@@ -188,10 +202,8 @@ impl ApplicationHandler for App {
                 self.input.pointer_move(p)
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let d = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => Vec2::new(x as f64, y as f64) * LINE_PX,
-                    MouseScrollDelta::PixelDelta(p) => Vec2::new(p.x, p.y) / self.scale,
-                };
+                let shift = self.modifiers.shift_key() && !self.modifiers.control_key();
+                let d = scroll_delta(delta, self.scale, shift);
                 self.input.wheel(d, self.modifiers.control_key())
             }
             WindowEvent::PinchGesture { delta, .. } => self.input.pinch(delta),
@@ -251,5 +263,22 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         None => ExitCode::SUCCESS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn wheel_notch_pans_vertically_shift_horizontally_touchpad_as_is() {
+        let line = MouseScrollDelta::LineDelta(0.0, -1.0);
+        assert_eq!(scroll_delta(line, 2.0, false), Vec2::new(0.0, -LINE_PX));
+        assert_eq!(scroll_delta(line, 2.0, true), Vec2::new(-LINE_PX, 0.0));
+        let tilt = MouseScrollDelta::LineDelta(1.0, 0.0);
+        assert_eq!(scroll_delta(tilt, 1.0, true), Vec2::new(LINE_PX, 0.0));
+        let pad = MouseScrollDelta::PixelDelta(PhysicalPosition::new(6.0, -4.0));
+        assert_eq!(scroll_delta(pad, 2.0, true), Vec2::new(3.0, -2.0));
     }
 }

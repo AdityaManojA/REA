@@ -26,6 +26,11 @@ pub fn world_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     Some((t * local_path(doc.get(id)?)).bounding_box())
 }
 
+/// A `Frame` directly under the root: an artboard. Its interior is canvas, not a target.
+pub fn is_top_level_frame(doc: &Document, id: NodeId) -> bool {
+    doc.get(id).is_some_and(|n| n.kind == NodeKind::Frame && n.parent == Some(doc.root()))
+}
+
 /// Visible nodes back to front, depth-first, root excluded. Invisible subtrees are skipped.
 pub fn draw_order(doc: &Document) -> Vec<NodeId> {
     let mut out = Vec::new();
@@ -44,7 +49,8 @@ pub fn draw_order(doc: &Document) -> Vec<NodeId> {
 /// Front-most visible, unlocked node hit by `world_point`. A node is hit when it has a fill
 /// and its outline contains the point, or when the point is within half a stroke width
 /// plus `tolerance` (world units) of the outline. Lines count as stroked even with no stroke.
-/// The root is never returned.
+/// Top-level frames (artboards) are hit only on their outline, never by their interior, so
+/// pressing on an artboard's empty area reaches the canvas. The root is never returned.
 pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<NodeId> {
     let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
     for id in draw_order(doc).into_iter().rev() {
@@ -60,12 +66,13 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
         let p = world.inverse() * world_point;
         let path = local_path(node);
         let is_line = matches!(node.props, NodeProps::Line);
+        let artboard = is_top_level_frame(doc, id);
 
-        if !is_line && !node.fills.is_empty() && path.contains(p) {
+        if !is_line && !artboard && !node.fills.is_empty() && path.contains(p) {
             return Some(id);
         }
         let stroke_w = node.strokes.iter().map(|s| s.width).fold(0.0_f64, f64::max);
-        if stroke_w > 0.0 || is_line || !node.strokes.is_empty() {
+        if stroke_w > 0.0 || is_line || artboard || !node.strokes.is_empty() {
             // Distance is measured in local space; convert the world tolerance to it.
             let reach = stroke_w / 2.0 + tolerance / det.abs().sqrt();
             let dist_sq = path
@@ -121,7 +128,8 @@ mod tests {
     }
 
     fn rect(name: &str, w: f64, h: f64) -> NewNode {
-        let mut n = NewNode::new(NodeKind::Frame, name, kurbo::Size::new(w, h));
+        // Not a Frame: top-level frames are artboards with edge-only hits.
+        let mut n = NewNode::new(NodeKind::RoundedRectangle, name, kurbo::Size::new(w, h));
         n.fills.push(fill());
         n
     }
@@ -197,6 +205,41 @@ mod tests {
         // stroke width widens the target
         d.get_mut(l).unwrap().strokes.push(Stroke { paint: fill(), width: 10.0 });
         assert_eq!(hit_test(&d, Point::new(50.0, 15.0), 0.0), Some(l));
+    }
+
+    #[test]
+    fn steep_line_hit() {
+        let mut d = Document::new(1);
+        // From (10,10) to (20,110): about 84 degrees.
+        let v = Vec2::new(10.0, 100.0);
+        let mut l = NewNode::new(NodeKind::Line, "l", kurbo::Size::new(v.hypot(), 0.0));
+        l.transform = Affine::translate((10.0, 10.0)) * Affine::rotate(v.atan2());
+        let l = d.insert(d.root(), 0, l).unwrap();
+        assert_eq!(hit_test(&d, Point::new(15.0, 60.0), 2.0), Some(l));
+        assert_eq!(hit_test(&d, Point::new(20.0, 60.0), 2.0), None);
+        assert_eq!(hit_test(&d, Point::new(60.0, 60.0), 2.0), None); // old diagonal reading
+        let wb = world_bounds(&d, l).unwrap();
+        assert!((wb.x1 - 20.0).abs() < 1e-9 && (wb.y1 - 110.0).abs() < 1e-9, "{wb:?}");
+    }
+
+    #[test]
+    fn artboard_interior_is_not_hit_but_children_and_edge_are() {
+        let mut d = Document::new(1);
+        let mut f = NewNode::new(NodeKind::Frame, "artboard", kurbo::Size::new(100.0, 100.0));
+        f.fills.push(fill());
+        let f = d.insert(d.root(), 0, f).unwrap();
+        let c = d.insert(f, 0, rect("c", 10.0, 10.0)).unwrap();
+        let mut nf = NewNode::new(NodeKind::Frame, "nested", kurbo::Size::new(20.0, 20.0));
+        nf.transform = Affine::translate((50.0, 50.0));
+        nf.fills.push(fill());
+        let nf = d.insert(f, 1, nf).unwrap();
+        assert!(is_top_level_frame(&d, f) && !is_top_level_frame(&d, nf) && !is_top_level_frame(&d, c));
+        assert_eq!(hit_test(&d, Point::new(30.0, 30.0), 2.0), None, "empty artboard area");
+        assert_eq!(hit_test(&d, Point::new(5.0, 5.0), 2.0), Some(c));
+        assert_eq!(hit_test(&d, Point::new(60.0, 60.0), 2.0), Some(nf), "nested frame keeps fill hits");
+        assert_eq!(hit_test(&d, Point::new(30.0, 1.0), 2.0), Some(f), "edge within tolerance");
+        assert_eq!(hit_test(&d, Point::new(30.0, -1.5), 2.0), Some(f));
+        assert_eq!(hit_test(&d, Point::new(30.0, 4.0), 2.0), None);
     }
 
     #[test]

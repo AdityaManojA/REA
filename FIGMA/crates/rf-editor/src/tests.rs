@@ -6,7 +6,8 @@ fn grey() -> Color {
 }
 
 fn shape(doc: &mut Document, parent: NodeId, x: f64, y: f64, w: f64, h: f64) -> NodeId {
-    let mut n = NewNode::new(NodeKind::Frame, "n", Size::new(w, h));
+    // Not a Frame: top-level frames are artboards (edge-only hits, full-containment marquee).
+    let mut n = NewNode::new(NodeKind::RoundedRectangle, "n", Size::new(w, h));
     n.transform = Affine::translate((x, y));
     n.fills.push(Paint::Solid(grey()));
     let idx = doc.children(parent).len();
@@ -628,4 +629,149 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
     }
     assert!(!e.redo());
     assert_eq!(snapshot(e.doc()), after);
+}
+
+fn pt_close(a: Point, b: Point) -> bool {
+    (a - b).hypot() < 1e-9
+}
+
+/// World position of a line's start and end.
+fn line_ends(e: &Editor, id: NodeId) -> (Point, Point) {
+    let t = world_transform(e.doc(), id).unwrap();
+    (t * Point::ORIGIN, t * Point::new(e.doc().get(id).unwrap().size.width, 0.0))
+}
+
+#[test]
+fn add_line_ends_at_release_in_every_direction() {
+    let mut e = Editor::new(Document::new(1));
+    let from = Point::new(100.0, 100.0);
+    for to in [(160.0, 140.0), (40.0, 140.0), (40.0, 60.0), (160.0, 60.0), (170.0, 100.0), (100.0, 20.0)] {
+        let to = Point::from(to);
+        let id = e.add_line(from, to).unwrap();
+        let (a, b) = line_ends(&e, id);
+        assert!(pt_close(a, from) && pt_close(b, to), "{to:?}: got {a:?} -> {b:?}");
+        let n = e.doc().get(id).unwrap();
+        assert_eq!((n.kind, n.size.height), (NodeKind::Line, 0.0));
+        assert_eq!(n.strokes, vec![Stroke { paint: Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), width: 2.0 }]);
+        assert_eq!(e.selection(), &[id]);
+        // the line is hit midway along its own direction
+        assert_eq!(hit_test(e.doc(), from.midpoint(to), 1.0), Some(id));
+    }
+    assert_eq!(e.add_line(from, from + Vec2::new(0.5, 0.5)), None);
+    assert_eq!(e.add_line(from, Point::new(f64::NAN, 0.0)), None);
+}
+
+#[test]
+fn add_line_undo_redo_move_delete() {
+    let mut e = Editor::new(Document::new(1));
+    let original = snapshot(e.doc());
+    let l = e.add_line(Point::new(50.0, 80.0), Point::new(10.0, 0.0)).unwrap();
+    let full = snapshot(e.doc());
+    assert!(e.undo());
+    assert_eq!(snapshot(e.doc()), original);
+    assert!(e.selection().is_empty());
+    assert!(e.redo());
+    assert_eq!(snapshot(e.doc()), full);
+    assert_eq!(e.selection(), &[l]);
+    e.nudge(Vec2::new(5.0, -5.0));
+    let (a, b) = line_ends(&e, l);
+    assert!(pt_close(a, Point::new(55.0, 75.0)) && pt_close(b, Point::new(15.0, -5.0)));
+    e.delete_selection();
+    assert!(e.doc().get(l).is_none());
+    assert!(e.undo() && e.undo());
+    assert_eq!(snapshot(e.doc()), full);
+}
+
+#[test]
+fn line_end_handle_lengthens_and_it_stays_a_line() {
+    // Steep line running bottom-left to top-right: (0,100) -> (50,0).
+    let mut e = Editor::new(Document::new(1));
+    let l = e.add_line(Point::new(0.0, 100.0), Point::new(50.0, 0.0)).unwrap();
+    e.begin_resize(Handle::TopRight);
+    e.update_drag(Vec2::new(50.0, -100.0));
+    e.end_drag();
+    let (a, b) = line_ends(&e, l);
+    assert!(pt_close(a, Point::new(0.0, 100.0)) && pt_close(b, Point::new(100.0, -100.0)), "{a:?} {b:?}");
+    let n = e.doc().get(l).unwrap();
+    let c = n.transform.as_coeffs();
+    assert!(close(c[0] * c[0] + c[1] * c[1], 1.0) && close(c[0], c[3]) && close(c[1], -c[2]), "pure rotation: {c:?}");
+    assert_eq!(n.size.height, 0.0);
+    // horizontal line (zero-height box): the left handle lengthens it, the y axis is untouched
+    let h = e.add_line(Point::new(10.0, 300.0), Point::new(60.0, 300.0)).unwrap();
+    e.begin_resize(Handle::Left);
+    e.update_drag(Vec2::new(-20.0, 7.0));
+    e.end_drag();
+    let (a, b) = line_ends(&e, h);
+    assert!(pt_close(a, Point::new(-10.0, 300.0)) && pt_close(b, Point::new(60.0, 300.0)), "{a:?} {b:?}");
+    assert!(e.undo());
+    assert!(pt_close(line_ends(&e, h).0, Point::new(10.0, 300.0)));
+}
+
+/// Root: artboard frame (100,100, 400x300) holding child `c` at local (10,10) 20x20.
+fn artboard() -> (Editor, NodeId, NodeId) {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let mut f = NewNode::new(NodeKind::Frame, "Artboard", Size::new(400.0, 300.0));
+    f.transform = Affine::translate((100.0, 100.0));
+    f.fills.push(Paint::Solid(grey()));
+    let f = d.insert(r, 0, f).unwrap();
+    let c = shape(&mut d, f, 10.0, 10.0, 20.0, 20.0);
+    (Editor::new(d), f, c)
+}
+
+#[test]
+fn artboard_click_marquee_and_select_all() {
+    let (mut e, f, c) = artboard();
+    let root = e.doc.root();
+    let loose = shape(&mut e.doc, root, 600.0, 0.0, 10.0, 10.0);
+    e.click(Point::new(300.0, 250.0), 2.0, false);
+    assert!(e.selection().is_empty(), "empty artboard area selects nothing");
+    e.click(Point::new(300.0, 101.0), 2.0, false);
+    assert_eq!(e.selection(), &[f], "artboard edge selects it");
+    e.select_in_rect(Rect::new(105.0, 105.0, 200.0, 200.0), false);
+    assert_eq!(e.selection(), &[c], "marquee inside an artboard picks its children only");
+    e.select_in_rect(Rect::new(90.0, 90.0, 510.0, 410.0), false);
+    assert_eq!(e.selection(), &[f, c], "full containment selects the artboard");
+    e.select_all();
+    assert_eq!(e.selection(), &[c, loose]);
+}
+
+#[test]
+fn new_shapes_land_inside_the_artboard_where_drawn() {
+    let (mut e, f, _) = artboard();
+    let r = e.add_shape(ShapeKind::Rectangle, Rect::new(150.0, 150.0, 200.0, 180.0)).unwrap();
+    assert_eq!(e.doc().get(r).unwrap().parent, Some(f));
+    assert!(rect_close(bounds(&e, r), Rect::new(150.0, 150.0, 200.0, 180.0)));
+    let l = e.add_line(Point::new(450.0, 350.0), Point::new(700.0, 50.0)).unwrap();
+    assert_eq!(e.doc().get(l).unwrap().parent, Some(f));
+    let (a, b) = line_ends(&e, l);
+    assert!(pt_close(a, Point::new(450.0, 350.0)) && pt_close(b, Point::new(700.0, 50.0)));
+    let out = e.add_shape(ShapeKind::Ellipse, Rect::new(600.0, 0.0, 620.0, 20.0)).unwrap();
+    assert_eq!(e.doc().get(out).unwrap().parent, Some(e.doc().root()));
+    assert!(e.undo() && e.undo() && e.undo());
+    assert_eq!(e.doc().children(f).len(), 1);
+}
+
+#[test]
+fn duplicate_offsets_copies_as_one_step() {
+    let (mut e, f, c) = artboard();
+    let _g = shape(&mut e.doc, c, 2.0, 2.0, 5.0, 5.0);
+    let original = snapshot(e.doc());
+    e.duplicate_selection(); // nothing selected
+    assert!(!e.can_undo());
+    e.click(Point::new(125.0, 125.0), 0.0, false);
+    assert_eq!(e.selection(), &[c]);
+    e.duplicate_selection();
+    let copy = e.selection()[0];
+    assert_ne!(copy, c);
+    assert_eq!(e.doc().children(f), &[c, copy]);
+    assert_eq!(e.doc().children(copy).len(), 1, "subtree copied");
+    assert!(rect_close(bounds(&e, copy), Rect::new(120.0, 120.0, 140.0, 140.0)));
+    let full = snapshot(e.doc());
+    assert!(e.undo());
+    assert_eq!(snapshot(e.doc()), original);
+    assert_eq!(e.selection(), &[c]);
+    assert!(!e.can_undo(), "one step");
+    assert!(e.redo());
+    assert_eq!(snapshot(e.doc()), full);
 }
