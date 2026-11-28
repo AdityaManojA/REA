@@ -66,11 +66,16 @@ pub fn handle_at(bounds: Rect, world: Point, tolerance: f64) -> Option<Handle> {
 type Geometry = (Affine, Size);
 type PaintState = (Vec<Paint>, Vec<Stroke>);
 type TextState = (TextProps, Size);
+/// (visible, locked)
+type Flags = (bool, bool);
 
 enum Op {
     SetGeometry { node: NodeId, old: Geometry, new: Geometry },
     SetPaint { node: NodeId, old: PaintState, new: PaintState },
     SetText { node: NodeId, old: TextState, new: TextState },
+    SetProps { node: NodeId, old: NodeProps, new: NodeProps },
+    SetFlags { node: NodeId, old: Flags, new: Flags },
+    SetName { node: NodeId, old: String, new: String },
     /// `nodes` is a whole subtree (root first) as returned by `Document::remove`.
     Insert { nodes: Vec<Node>, index: usize },
     Remove { nodes: Vec<Node>, index: usize },
@@ -82,6 +87,9 @@ impl Op {
             Op::SetGeometry { node, new, .. } => set_geometry(doc, *node, *new),
             Op::SetPaint { node, new, .. } => set_paint(doc, *node, new),
             Op::SetText { node, new, .. } => set_text_state(doc, *node, new),
+            Op::SetProps { node, new, .. } => set_props(doc, *node, new),
+            Op::SetFlags { node, new, .. } => set_flags(doc, *node, *new),
+            Op::SetName { node, new, .. } => set_name(doc, *node, new),
             Op::Insert { nodes, index } => restore(doc, nodes, *index),
             Op::Remove { nodes, .. } => remove(doc, nodes[0].id),
         }
@@ -92,9 +100,58 @@ impl Op {
             Op::SetGeometry { node, old, .. } => set_geometry(doc, *node, *old),
             Op::SetPaint { node, old, .. } => set_paint(doc, *node, old),
             Op::SetText { node, old, .. } => set_text_state(doc, *node, old),
+            Op::SetProps { node, old, .. } => set_props(doc, *node, old),
+            Op::SetFlags { node, old, .. } => set_flags(doc, *node, *old),
+            Op::SetName { node, old, .. } => set_name(doc, *node, old),
             Op::Insert { nodes, .. } => remove(doc, nodes[0].id),
             Op::Remove { nodes, index } => restore(doc, nodes, *index),
         }
+    }
+
+    /// Within a property-edit session: takes the new value of `later` (a later op) when both
+    /// set the same property of the same node. False when they do not.
+    fn absorb(&mut self, later: &Op) -> bool {
+        match (self, later) {
+            (Op::SetGeometry { node: n, new: dst, .. }, Op::SetGeometry { node, new, .. }) if node == n => *dst = *new,
+            (Op::SetPaint { node: n, new: dst, .. }, Op::SetPaint { node, new, .. }) if node == n => *dst = new.clone(),
+            (Op::SetProps { node: n, new: dst, .. }, Op::SetProps { node, new, .. }) if node == n => *dst = new.clone(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Changes nothing (a session that ended where it started).
+    fn is_noop(&self) -> bool {
+        match self {
+            Op::SetGeometry { old, new, .. } => old == new,
+            Op::SetPaint { old, new, .. } => old == new,
+            Op::SetProps { old, new, .. } => old == new,
+            _ => false,
+        }
+    }
+}
+
+fn set_props(doc: &mut Document, id: NodeId, p: &NodeProps) {
+    if let Some(n) = doc.get_mut(id) {
+        n.props = p.clone();
+    } else {
+        debug_assert!(false, "history refers to a missing node");
+    }
+}
+
+fn set_flags(doc: &mut Document, id: NodeId, f: Flags) {
+    if let Some(n) = doc.get_mut(id) {
+        (n.visible, n.locked) = f;
+    } else {
+        debug_assert!(false, "history refers to a missing node");
+    }
+}
+
+fn set_name(doc: &mut Document, id: NodeId, name: &str) {
+    if let Some(n) = doc.get_mut(id) {
+        n.name = name.to_string();
+    } else {
+        debug_assert!(false, "history refers to a missing node");
     }
 }
 
@@ -187,6 +244,9 @@ pub struct Editor {
     redo: Vec<Step>,
     drag: Option<Drag>,
     text_edit: Option<TextEdit>,
+    /// `Some` while a property-edit session is open (`begin_paint_edit`); holds the index in
+    /// `undo` of the session's step once it has made one, until anything else touches history.
+    paint_edit: Option<Option<usize>>,
     /// Undo-stack length at the last save/load; `None` once a new edit has discarded that
     /// state from history (it can no longer be reached by undo/redo).
     saved: Option<usize>,
@@ -229,7 +289,7 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2) -> (Affine, f64, f64) {
 
 impl Editor {
     pub fn new(doc: Document) -> Self {
-        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, saved: Some(0) }
+        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0) }
     }
 
     /// Swaps in `doc` (a freshly opened or new file): clears selection, history and any drag;
@@ -338,6 +398,27 @@ impl Editor {
             }
         }
         self.selection = sel;
+    }
+
+    /// Selects exactly `ids` (with `additive`, toggles each in the selection), whatever
+    /// their visibility, lock or stacking: for the layers list. Unknown ids and the root are
+    /// ignored. Not an undo step.
+    pub fn select_ids(&mut self, ids: &[NodeId], additive: bool) {
+        if self.busy() {
+            return;
+        }
+        let root = self.doc.root();
+        let valid = ids.iter().copied().filter(|id| *id != root && self.doc.get(*id).is_some());
+        if !additive {
+            self.selection.clear();
+        }
+        for id in valid {
+            match self.selection.iter().position(|s| *s == id) {
+                Some(i) if additive => _ = self.selection.remove(i),
+                Some(_) => {}
+                None => self.selection.push(id),
+            }
+        }
     }
 
     pub fn clear_selection(&mut self) {
@@ -512,6 +593,54 @@ impl Editor {
         }
         self.undo.push(Step { ops, selection_before, selection_after });
         self.redo.clear();
+        // Another command's step: later session edits must not fold into it.
+        if let Some(own) = &mut self.paint_edit {
+            *own = None;
+        }
+    }
+
+    /// Commits a property edit: inside an open session, into the session's step.
+    fn commit_property(&mut self, ops: Vec<Op>) {
+        if ops.is_empty() {
+            return;
+        }
+        if let Some(Some(i)) = self.paint_edit {
+            let len = self.undo.len();
+            if let Some(step) = self.undo.get_mut(i).filter(|_| i + 1 == len) {
+                for op in ops {
+                    if !step.ops.iter_mut().any(|old| old.absorb(&op)) {
+                        step.ops.push(op);
+                    }
+                }
+                return;
+            }
+        }
+        let sel = self.selection.clone();
+        self.commit(ops, sel.clone(), sel);
+        if self.paint_edit.is_some() {
+            self.paint_edit = Some(Some(self.undo.len() - 1));
+        }
+    }
+
+    /// Opens a property-edit session: until `end_paint_edit`, the changes made by `set_fill`,
+    /// `set_fills`, `set_stroke`, `edit_stroke`, `set_corner_radius` and `set_rotation` collapse
+    /// into ONE undo step (for a colour-picker or number drag). Any other command, undo or
+    /// redo in between starts a new step for later changes. Nothing else is blocked.
+    pub fn begin_paint_edit(&mut self) {
+        self.end_paint_edit();
+        self.paint_edit = Some(None);
+    }
+
+    /// Closes the session. A session whose changes cancel out leaves no step.
+    pub fn end_paint_edit(&mut self) {
+        let Some(Some(i)) = self.paint_edit.take() else { return };
+        if i + 1 == self.undo.len() && self.undo[i].ops.iter().all(Op::is_noop) {
+            self.undo.pop();
+            // The document is as it was before the step: so is its saved state.
+            if self.saved == Some(i + 1) {
+                self.saved = Some(i);
+            }
+        }
     }
 
     pub fn delete_selection(&mut self) {
@@ -541,6 +670,126 @@ impl Editor {
         self.set_paint(|n| (n.fills.clone(), stroke.clone().into_iter().collect()));
     }
 
+    /// Replaces every selected node's fills (an empty list removes them).
+    pub fn set_fills(&mut self, fills: Vec<Paint>) {
+        self.set_paint(|n| (fills.clone(), n.strokes.clone()));
+    }
+
+    /// Sets each selected node's stroke to `f(its current first stroke)` (`None` = no
+    /// stroke), so a multi-selection can change one property and keep the others per node.
+    pub fn edit_stroke(&mut self, f: impl Fn(Option<&Stroke>) -> Option<Stroke>) {
+        self.set_paint(|n| (n.fills.clone(), f(n.strokes.first()).into_iter().collect()));
+    }
+
+    /// Sets all four corner radii of the selected rounded rectangles to `r`, clamped to
+    /// 0..=half the shorter side of each. Ignores other nodes and a non-finite `r`.
+    pub fn set_corner_radius(&mut self, r: f64) {
+        if self.busy() || !r.is_finite() {
+            return;
+        }
+        let mut ops = Vec::new();
+        for id in self.selection.clone() {
+            let Some(n) = self.doc.get(id) else { continue };
+            if !matches!(n.props, NodeProps::RoundedRect { .. }) {
+                continue;
+            }
+            let max = (n.size.width.min(n.size.height) / 2.0).max(0.0);
+            let new = NodeProps::RoundedRect { radii: [r.clamp(0.0, max); 4] };
+            if new != n.props {
+                let old = std::mem::replace(&mut self.doc.get_mut(id).expect("read above").props, new.clone());
+                ops.push(Op::SetProps { node: id, old, new });
+            }
+        }
+        self.commit_property(ops);
+    }
+
+    /// Rotates each selected node (not one whose ancestor is also selected) about the centre
+    /// of its world bounds so that its world rotation becomes `degrees`; scale is kept.
+    pub fn set_rotation(&mut self, degrees: f64) {
+        if self.busy() || !degrees.is_finite() {
+            return;
+        }
+        let mut ops = Vec::new();
+        for id in self.top_level_selection() {
+            let Some(n) = self.doc.get(id) else { continue };
+            let Some(parent_world) = n.parent.and_then(|p| world_transform(&self.doc, p)).filter(|a| invertible(*a)) else {
+                continue;
+            };
+            let (Some(world), Some(b)) = (world_transform(&self.doc, id), world_bounds(&self.doc, id)) else { continue };
+            let c = world.as_coeffs();
+            let turn = degrees.to_radians() - c[1].atan2(c[0]);
+            if turn.abs() < EPS {
+                continue;
+            }
+            let centre = b.center().to_vec2();
+            let r = Affine::translate(centre) * Affine::rotate(turn) * Affine::translate(-centre);
+            let old = (n.transform, n.size);
+            let new = (parent_world.inverse() * r * world, n.size);
+            set_geometry(&mut self.doc, id, new);
+            ops.push(Op::SetGeometry { node: id, old, new });
+        }
+        self.commit_property(ops);
+    }
+
+    /// Shows or hides `id`; hiding removes it and its descendants from the selection.
+    /// One undo step; false (no step) when unchanged, unknown, the root, or while busy.
+    pub fn set_visible(&mut self, id: NodeId, visible: bool) -> bool {
+        self.set_flags(id, |(_, locked)| (visible, locked))
+    }
+
+    /// Locks or unlocks `id`; locking removes it and its descendants from the selection.
+    pub fn set_locked(&mut self, id: NodeId, locked: bool) -> bool {
+        self.set_flags(id, |(visible, _)| (visible, locked))
+    }
+
+    fn set_flags(&mut self, id: NodeId, f: impl Fn(Flags) -> Flags) -> bool {
+        if self.busy() || id == self.doc.root() {
+            return false;
+        }
+        let Some(n) = self.doc.get(id) else { return false };
+        let old = (n.visible, n.locked);
+        let new = f(old);
+        if new == old {
+            return false;
+        }
+        set_flags(&mut self.doc, id, new);
+        let before = self.selection.clone();
+        if !new.0 || new.1 {
+            let doc = &self.doc;
+            let inside = |s: NodeId| {
+                let mut cur = Some(s);
+                while let Some(c) = cur {
+                    if c == id {
+                        return true;
+                    }
+                    cur = doc.get(c).and_then(|n| n.parent);
+                }
+                false
+            };
+            self.selection.retain(|s| !inside(*s));
+        }
+        let after = self.selection.clone();
+        self.commit(vec![Op::SetFlags { node: id, old, new }], before, after);
+        true
+    }
+
+    /// Renames `id` (surrounding whitespace trimmed). False (no step) when the name is empty
+    /// or unchanged, `id` is unknown or the root, or while busy.
+    pub fn rename(&mut self, id: NodeId, name: String) -> bool {
+        let name = name.trim().to_string();
+        if self.busy() || id == self.doc.root() || name.is_empty() {
+            return false;
+        }
+        let Some(n) = self.doc.get_mut(id) else { return false };
+        if n.name == name {
+            return false;
+        }
+        let old = std::mem::replace(&mut n.name, name.clone());
+        let sel = self.selection.clone();
+        self.commit(vec![Op::SetName { node: id, old, new: name }], sel.clone(), sel);
+        true
+    }
+
     fn set_paint(&mut self, f: impl Fn(&Node) -> PaintState) {
         if self.busy() {
             return;
@@ -559,8 +808,7 @@ impl Editor {
                 ops.push(Op::SetPaint { node: id, old, new });
             }
         }
-        let sel = self.selection.clone();
-        self.commit(ops, sel.clone(), sel);
+        self.commit_property(ops);
     }
 
     pub fn add_shape(&mut self, kind: ShapeKind, world_rect: Rect) -> Option<NodeId> {
@@ -682,14 +930,28 @@ impl Editor {
         true
     }
 
-    /// Ends the session; one undo step if anything changed.
+    /// Ends the session; one undo step if anything changed. A node left with empty content
+    /// is deleted in that same step (undo brings it back with its original text).
     pub fn commit_text_edit(&mut self) {
         let Some(edit) = self.text_edit.take() else { return };
         let Some(new) = text_state(&self.doc, edit.node) else { return };
+        let mut ops = Vec::new();
+        let empty = new.0.content.is_empty();
         if new != edit.orig {
-            let sel = self.selection.clone();
-            self.commit(vec![Op::SetText { node: edit.node, old: edit.orig, new }], sel.clone(), sel);
+            ops.push(Op::SetText { node: edit.node, old: edit.orig, new });
         }
+        let before = self.selection.clone();
+        if empty {
+            let parent = self.doc.get(edit.node).and_then(|n| n.parent);
+            let index = parent.and_then(|p| self.doc.children(p).iter().position(|c| *c == edit.node));
+            if let (Some(index), Ok(nodes)) = (index, self.doc.remove(edit.node)) {
+                ops.push(Op::Remove { nodes, index });
+            }
+            let doc = &self.doc;
+            self.selection.retain(|id| doc.get(*id).is_some());
+        }
+        let after = self.selection.clone();
+        self.commit(ops, before, after);
     }
 
     pub fn cancel_text_edit(&mut self) {
@@ -767,6 +1029,7 @@ impl Editor {
             return false;
         }
         let Some(step) = self.undo.pop() else { return false };
+        self.paint_edit = self.paint_edit.map(|_| None);
         for op in step.ops.iter().rev() {
             op.revert(&mut self.doc);
         }
@@ -780,6 +1043,7 @@ impl Editor {
             return false;
         }
         let Some(step) = self.redo.pop() else { return false };
+        self.paint_edit = self.paint_edit.map(|_| None);
         for op in &step.ops {
             op.apply(&mut self.doc);
         }

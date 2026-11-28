@@ -16,4 +16,4 @@ findings.
 ## Status
 
 - Research: desktop shell analysed. The editor engine was not observable from the installed app.
-- Build: phase 4 of 4 is in `FIGMA/`: an interface (toolbar, top bar, properties panel, layers list) and text nodes in the engine, on top of the editing, save, open and export features. The interface and text have not yet been tried on screen; a Text tool is still to be connected.
+- Build: all four planned phases are in `FIGMA/`: canvas, editing tools, text, save/open/export, and an interface with toolbar, properties panel and layers list. The interface and text have not yet been confirmed on screen.

@@ -9,14 +9,14 @@ use egui::{
 };
 use kurbo::Point;
 use rf_editor::Editor;
-use rf_model::{Color, NodeId};
+use rf_model::{Color, NodeId, TextAlign, TextProps};
 use vello::wgpu;
 use winit::window::Window;
 
 use crate::canvas::UiWants;
 use crate::input::{FileAction, Tool};
 use crate::layers::{kind_label, rows, Row};
-use crate::props::{summarize, Field, PaintEdit, Summary, Value};
+use crate::props::{summarize, Field, PaintEdit, Summary, TextEdit, Value};
 
 // ---- look ----
 
@@ -82,6 +82,7 @@ pub enum Icon {
     Rectangle,
     Ellipse,
     Line,
+    Text,
 }
 
 pub const TOOLS: &[ToolButton] = &[
@@ -89,6 +90,7 @@ pub const TOOLS: &[ToolButton] = &[
     ToolButton { tool: Tool::Rectangle, name: "Rectangle", shortcut: "R", icon: Icon::Rectangle },
     ToolButton { tool: Tool::Ellipse, name: "Ellipse", shortcut: "O", icon: Icon::Ellipse },
     ToolButton { tool: Tool::Line, name: "Line", shortcut: "L", icon: Icon::Line },
+    ToolButton { tool: Tool::Text, name: "Text", shortcut: "T", icon: Icon::Text },
 ];
 
 fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
@@ -104,6 +106,10 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
         Icon::Rectangle => _ = p.rect_stroke(r, 1.0, s, StrokeKind::Middle),
         Icon::Ellipse => _ = p.circle_stroke(r.center(), r.width() / 2.0, s),
         Icon::Line => _ = p.line_segment([r.left_bottom(), r.right_top()], s),
+        Icon::Text => {
+            p.line_segment([r.left_top(), r.right_top()], s);
+            p.line_segment([r.center_top(), r.center_bottom()], s);
+        }
     }
 }
 
@@ -122,6 +128,16 @@ pub enum Action {
     Fit,
     /// From the layers list; `add` = Shift held.
     Select { id: NodeId, add: bool },
+    SetVisible { id: NodeId, visible: bool },
+    SetLocked { id: NodeId, locked: bool },
+    Rename { id: NodeId, name: String },
+    /// The text field took the keyboard: open a text-edit session on `id`.
+    TextBegin(NodeId),
+    /// The text field's content changed (the session stays open).
+    TextContent { id: NodeId, content: String },
+    /// The text field let go of the keyboard (focus moved, Esc): commit the session.
+    TextCommit,
+    TextStyle { id: NodeId, edit: TextEdit, dragging: bool },
     /// `dragging`: the gesture continues in later frames.
     Geometry { field: Field, value: f64, dragging: bool },
     Paint { edit: PaintEdit, dragging: bool },
@@ -136,6 +152,10 @@ pub struct Model<'a> {
     pub zoom: f64,
     pub file_name: String,
     pub dirty: bool,
+    /// Give the text field the keyboard this frame (with its content selected).
+    pub focus_text: bool,
+    /// Cursor position and dragged size while a canvas drag is in progress.
+    pub status: Option<String>,
 }
 
 pub struct FrameOut {
@@ -188,6 +208,10 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         if ui.add_enabled(m.editor.can_redo(), redo).on_hover_text("Ctrl+Shift+Z / Ctrl+Y").clicked() {
             out.push(Action::Redo);
         }
+        if let Some(status) = &m.status {
+            ui.separator();
+            ui.label(egui::RichText::new(status).color(TEXT_WEAK).monospace());
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Right to left: last item first.
             if ui.button("Fit").on_hover_text("Fit the document in view").clicked() {
@@ -235,14 +259,25 @@ fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     ui.label(egui::RichText::new("Properties").strong());
     ui.add_space(2.0);
     match summarize(m.editor) {
-        None => _ = ui.label(egui::RichText::new("Nothing selected").color(TEXT_WEAK)),
-        Some(s) => properties(ui, &s, out),
+        None => {
+            ui.label(egui::RichText::new("Nothing selected").color(TEXT_WEAK));
+            ui.label(egui::RichText::new(HINT).color(TEXT_WEAK).small());
+        }
+        Some(s) => properties(ui, &s, m.focus_text, out),
     }
     ui.add_space(6.0);
     ui.separator();
     ui.label(egui::RichText::new("Layers").strong());
     layers(ui, m, out);
 }
+
+/// Shown in the properties panel when nothing is selected.
+const HINT: &str = "V select · R rectangle · O ellipse · L line · T text\n\
+Click selects, Shift+click adds, drag on empty canvas = marquee\n\
+Double-click a text to edit it here\n\
+Del delete · arrows nudge · Ctrl+D duplicate · Ctrl+A all\n\
+Ctrl+Z / Ctrl+Y undo / redo · 1–6 fill colour\n\
+Space+drag or middle drag pan · Ctrl+wheel zoom";
 
 fn to_c32(c: Color) -> Color32 {
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -273,7 +308,7 @@ fn colour(ui: &mut Ui, c: Color, edit: impl FnOnce(Color) -> PaintEdit) -> Optio
     (resp.changed() && c32 != to_c32(c)).then(|| Action::Paint { edit: edit(from_c32(c32)), dragging })
 }
 
-fn properties(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
+fn properties(ui: &mut Ui, s: &Summary, focus_text: bool, out: &mut Vec<Action>) {
     if s.count > 1 {
         ui.label(egui::RichText::new(format!("{} selected", s.count)).color(TEXT_WEAK));
     }
@@ -289,23 +324,24 @@ fn properties(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
         }
     });
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Rotation").color(TEXT_WEAK));
-        let text = match s.rotation {
-            Value::Same(d) => format!("{d:.1}°"),
-            Value::Mixed => "Mixed".into(),
-            Value::None => "–".into(),
+        ui.label(egui::RichText::new("Rotation°").color(TEXT_WEAK));
+        let (d, mixed) = match s.rotation {
+            Value::Same(d) => (d, false),
+            _ => (0.0, true),
         };
-        ui.label(text).on_hover_text("Read-only: rf-editor has no rotate call yet");
-    });
-    if s.radius != Value::None {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Corner radius").color(TEXT_WEAK));
-            let text = match s.radius {
-                Value::Same(r) => format!("{r:.1}"),
-                _ => "Mixed".into(),
+        let edit = |v, dragging| Action::Paint { edit: PaintEdit::Rotation(v), dragging };
+        out.extend(number(ui, d, mixed, 1.0, f64::MIN, edit));
+        if s.radius != Value::None {
+            ui.label(egui::RichText::new("Radius").color(TEXT_WEAK));
+            let (r, mixed) = match s.radius {
+                Value::Same(r) => (r, false),
+                _ => (0.0, true),
             };
-            ui.label(text).on_hover_text("Read-only: rf-editor has no corner-radius call yet");
-        });
+            out.extend(number(ui, r, mixed, 0.5, 0.0, |v, dragging| Action::Paint { edit: PaintEdit::Radius(v), dragging }));
+        }
+    });
+    if let Some((id, props)) = &s.text {
+        text_section(ui, *id, props, focus_text, out);
     }
 
     ui.add_space(4.0);
@@ -314,10 +350,9 @@ fn properties(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
         let on = matches!(s.fill, Value::Same(Some(_)));
         let mut checked = on;
         let cb = egui::Checkbox::new(&mut checked, "").indeterminate(s.fill == Value::Mixed);
-        // The editor can set a fill but not remove one: the box can only be turned on.
-        let resp = ui.add_enabled(!on, cb).on_disabled_hover_text("Removing a fill needs an rf-editor call that does not exist yet");
-        if resp.changed() && checked {
-            out.push(Action::Paint { edit: PaintEdit::Fill(DEFAULT_FILL), dragging: false });
+        if ui.add(cb).changed() {
+            let edit = PaintEdit::FillOn(checked.then_some(DEFAULT_FILL));
+            out.push(Action::Paint { edit, dragging: false });
         }
         match s.fill {
             Value::Same(Some(c)) => out.extend(colour(ui, c, PaintEdit::Fill)),
@@ -350,6 +385,42 @@ fn properties(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
     });
 }
 
+/// Content, font size and alignment of the single selected text node. The field's focus
+/// opens and commits the text-edit session; each change is applied live.
+fn text_section(ui: &mut Ui, id: NodeId, props: &TextProps, focus: bool, out: &mut Vec<Action>) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Text").strong());
+    let mut content = props.content.clone();
+    let field = egui::TextEdit::multiline(&mut content).id_salt(("rf-text", id)).desired_rows(3).desired_width(f32::INFINITY);
+    let resp = ui.add(field);
+    if focus {
+        resp.request_focus();
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), resp.id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text_selection::CCursorRange::select_all_str(&content)));
+        state.store(ui.ctx(), resp.id);
+    }
+    // A focus request gives the focus without a `gained_focus` report.
+    if focus || resp.gained_focus() {
+        out.push(Action::TextBegin(id));
+    }
+    if resp.changed() {
+        out.push(Action::TextContent { id, content });
+    }
+    if resp.lost_focus() {
+        out.push(Action::TextCommit);
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Size").color(TEXT_WEAK));
+        let edit = |v, dragging| Action::TextStyle { id, edit: TextEdit::FontSize(v), dragging };
+        out.extend(number(ui, props.font_size, false, 0.5, rf_model::MIN_FONT_SIZE, edit));
+        for (align, label) in [(TextAlign::Left, "Left"), (TextAlign::Center, "Centre"), (TextAlign::Right, "Right")] {
+            if ui.selectable_label(props.align == align, label).clicked() && props.align != align {
+                out.push(Action::TextStyle { id, edit: TextEdit::Align(align), dragging: false });
+            }
+        }
+    });
+}
+
 fn layers(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let selection = m.editor.selection();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -359,36 +430,67 @@ fn layers(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     });
 }
 
+/// Layer rename in progress: node, edited name, and whether the field still has to take
+/// the keyboard. Kept in egui's memory between frames.
+type Renaming = (NodeId, String, bool);
+
 fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, ROW_H), Sense::click());
+    let lock = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(12.0, 12.0));
+    let eye = lock.translate(egui::vec2(-18.0, 0.0));
+    // Added after the row, so they take the clicks over it.
+    let eye_resp = ui.interact(eye.expand(3.0), ui.scope_id().with(("rf-eye", row.id)), Sense::click());
+    let lock_resp = ui.interact(lock.expand(3.0), ui.scope_id().with(("rf-lock", row.id)), Sense::click());
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 2.0, ACCENT.gamma_multiply(0.55));
     } else if resp.hovered() {
         p.rect_filled(rect, 2.0, HOVER);
     }
-    let dim = if row.visible { TEXT } else { TEXT_WEAK };
+    // Hidden nodes: the whole row dimmed.
+    let (strong, weak) = if row.visible { (TEXT, TEXT_WEAK) } else { (TEXT_WEAK.gamma_multiply(0.7), TEXT_WEAK.gamma_multiply(0.5)) };
     let mut x = rect.left() + 4.0 + row.depth as f32 * INDENT;
-    let font = FontId::proportional(12.5);
-    let kind = p.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, kind_label(row.kind), FontId::proportional(11.0), TEXT_WEAK);
+    let kind = p.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, kind_label(row.kind), FontId::proportional(11.0), weak);
     x = kind.right() + 6.0;
-    p.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, &row.name, font, dim);
-    // Read-only status icons on the right: rf-editor has no undoable hide/lock calls yet.
-    let lock = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(12.0, 12.0));
-    let eye = lock.translate(egui::vec2(-18.0, 0.0));
-    paint_eye(p, eye, row.visible);
-    if row.locked {
-        paint_lock(p, lock);
+    let rename_key = egui::Id::unique("rf-rename");
+    match ui.data(|d| d.get_temp::<Renaming>(rename_key)).filter(|r| r.0 == row.id) {
+        Some((_, mut name, fresh)) => {
+            let r = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(eye.left() - 4.0, rect.bottom()));
+            let field = ui.put(r, egui::TextEdit::singleline(&mut name).id_salt(("rf-rename", row.id)));
+            if fresh {
+                field.request_focus();
+                let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
+                state.cursor.set_char_range(Some(egui::text_selection::CCursorRange::select_all_str(&name)));
+                state.store(ui.ctx(), field.id);
+            }
+            if !fresh && !field.has_focus() {
+                // Enter or a click elsewhere renames; Esc cancels.
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    out.push(Action::Rename { id: row.id, name });
+                }
+                ui.data_mut(|d| d.remove::<Renaming>(rename_key));
+            } else {
+                ui.data_mut(|d| d.insert_temp::<Renaming>(rename_key, (row.id, name, false)));
+            }
+        }
+        None => _ = ui.painter().text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, &row.name, FontId::proportional(12.5), strong),
     }
-    let state = format!(
-        "{}{} (visibility and lock are read-only for now)",
-        if row.visible { "Visible" } else { "Hidden" },
-        if row.locked { ", locked" } else { "" }
-    );
-    let resp = resp.on_hover_text(state);
-    if resp.clicked() {
+    paint_eye(ui.painter(), eye, row.visible);
+    if row.locked {
+        paint_lock(ui.painter(), lock, TEXT_WEAK);
+    } else if lock_resp.hovered() {
+        paint_lock(ui.painter(), lock, TEXT_WEAK.gamma_multiply(0.4));
+    }
+    if eye_resp.on_hover_text(if row.visible { "Hide" } else { "Show" }).clicked() {
+        out.push(Action::SetVisible { id: row.id, visible: !row.visible });
+    } else if lock_resp.on_hover_text(if row.locked { "Unlock" } else { "Lock" }).clicked() {
+        out.push(Action::SetLocked { id: row.id, locked: !row.locked });
+    } else if resp.clicked() {
         out.push(Action::Select { id: row.id, add: ui.input(|i| i.modifiers.shift) });
+    }
+    if resp.double_clicked() {
+        ui.data_mut(|d| d.insert_temp::<Renaming>(rename_key, (row.id, row.name.clone(), true)));
     }
 }
 
@@ -410,10 +512,10 @@ fn paint_eye(p: &egui::Painter, r: Rect, visible: bool) {
     }
 }
 
-fn paint_lock(p: &egui::Painter, r: Rect) {
-    let s = Stroke::new(1.0, TEXT_WEAK);
+fn paint_lock(p: &egui::Painter, r: Rect, color: Color32) {
+    let s = Stroke::new(1.0, color);
     let body = Rect::from_min_max(Pos2::new(r.left() + 2.0, r.center().y - 1.0), Pos2::new(r.right() - 2.0, r.bottom()));
-    p.rect_filled(body, CornerRadius::same(1), TEXT_WEAK);
+    p.rect_filled(body, CornerRadius::same(1), color);
     p.circle_stroke(Pos2::new(r.center().x, r.center().y - 1.5), 2.8, s);
 }
 

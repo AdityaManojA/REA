@@ -1,15 +1,19 @@
 # rf
 
-An original vector design editor written in Rust. Status: **phase 3: UI panels** on top of
-select, move, resize, create shapes, delete, undo, save/open, PNG export. Opens the demo
-document in a window (vello on wgpu; panels drawn with egui in the same frame).
+An original vector design editor written in Rust. Status: **phase 4: UI complete** (panels,
+text tool) on top of select, move, resize, create shapes, delete, undo, save/open, PNG
+export. Opens the demo document in a window (vello on wgpu; panels drawn with egui).
 
-UI: left toolbar (Select, Rectangle, Ellipse, Line); top bar (file name, `*` = unsaved,
-New/Open/Save/Export, Undo/Redo, zoom − % + 100% Fit); right panel with Properties (X Y W H
-of the selection, editable, one undo step per drag or typed value; fill and stroke colour,
-stroke on/off and width; rotation and corner radius shown read-only; "Mixed" across a
-multi-selection) and Layers (front-most first; click selects, Shift+click adds/removes).
-Keys typed into a field stay in the field; only Ctrl+S/O/N and Ctrl+Shift+S/E pass through.
+UI: left toolbar (Select, Rectangle, Ellipse, Line, Text); top bar (file name, `*` = unsaved,
+New/Open/Save/Export, Undo/Redo, cursor X/Y and W×H while dragging, zoom − % + 100% Fit);
+right panel with **Properties** (X Y W H, rotation, corner radius of rectangles, fill on/off
+and colour, stroke on/off, colour and width — each one undo step per drag or typed value,
+"Mixed" across a multi-selection, where a stroke colour edit keeps each node's width and vice
+versa; for one text node: a text field, font size, Left/Centre/Right; a shortcut list when
+nothing is selected) and **Layers** (front-most first; click selects any node, even hidden,
+locked or covered; Shift+click adds/removes; eye and lock icons toggle; double-click renames,
+Enter/click away = rename, Esc = cancel; hidden rows dimmed). Keys typed into a field stay
+in the field; only Ctrl+S/O/N and Ctrl+Shift+S/E pass through.
 
 Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `rf-editor`
 (selection, drags, commands, undo), `rf-render` (document and overlay to vello, GPU),
@@ -27,10 +31,12 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 
 | Input | Action |
 |---|---|
-| `V` / `R` / `O` / `L`, Esc | Select / Rectangle / Ellipse / Line tool; Esc = Select (and clears the selection when nothing is in progress) |
+| `V` / `R` / `O` / `L` / `T`, Esc | Select / Rectangle / Ellipse / Line / Text tool; Esc = Select (and clears the selection when nothing is in progress) |
+| Text tool click; drag | New "Text" (24 px) that grows with its content; drag = fixed wrap width. Typing goes to the panel's text field |
+| Double-click a text | Select it and put the cursor in the panel's text field; Esc or clicking elsewhere commits (one undo step; emptied text is deleted) |
 | Click (Shift = add/toggle) | Select node; empty canvas or empty artboard area clears |
 | Click an artboard's edge; marquee fully around it | Select the artboard; then drag inside it to move it |
-| Drag node / handle | Move / resize (one undo step); Esc cancels |
+| Drag node / handle | Move / resize (one undo step; text re-wraps, height follows); Esc cancels |
 | Drag on empty canvas or artboard (Shift = add) | Marquee select (artboards only when fully enclosed) |
 | Drag with a shape tool | Create the shape (inside the artboard under it), then back to Select |
 | Line tool drag (Shift = 45° steps) | Line from press to release |
@@ -54,14 +60,16 @@ version are refused rather than guessed at; saves are atomic (temp file, then re
 
 An artboard is a frame directly under the document root: its empty area acts as canvas.
 Limitations: resizing a rotated shape skews it (lines are rebuilt and stay plain
-segments); shapes are not re-parented when moved in or out of an artboard. From the panel a
-fill can be added but not removed, and visibility/lock are shown but not editable (no
-editor calls yet); a layer row selects only a node that a canvas click could reach.
+segments); shapes are not re-parented when moved in or out of an artboard. Text is edited in
+the panel, not on the canvas (no caret there), in one style per node with the default
+sans-serif font; a box is "auto width" while its width equals its unwrapped text width.
+Rotation is set per node about its own centre. Cursor coordinates show only while dragging.
 
 ## Not verified
 
 - File dialogs, the unsaved-changes prompt and PNG export have not been run on Windows
   (only the logic and the offscreen render are tested, on Linux).
-- On-screen editing and the UI panels have not been seen: developed headless on Linux.
-  Input, layout, clicks and one off-screen egui-wgpu frame are tested without a window.
+- On-screen editing, the UI panels and the text tool have not been seen: developed headless
+  on Linux. Input, layout, clicks, typing, focus and one off-screen egui-wgpu frame are
+  tested without a window. Font discovery on Windows (system sans-serif) is untested.
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.

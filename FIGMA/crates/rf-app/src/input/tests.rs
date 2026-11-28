@@ -326,3 +326,108 @@ fn file_shortcuts_do_not_change_tool_or_document() {
     assert_eq!(i.tool, Tool::Select);
     assert!(!i.editor.is_dirty());
 }
+
+// ---- text ----
+
+fn text_of(i: &Input, id: NodeId) -> (rf_model::TextProps, Size) {
+    crate::text::text_props(&i.editor, id).unwrap()
+}
+
+#[test]
+fn text_tool_click_makes_an_auto_width_box_and_opens_a_session() {
+    let (mut i, _, _) = setup();
+    i.key(KeyIn::Char('t'), NONE);
+    assert_eq!(i.tool, Tool::Text);
+    drag(&mut i, (500.0, 300.0), (500.0, 300.0), NONE);
+    let [t] = i.editor.selection() else { panic!("one new node selected") };
+    let t = *t;
+    let (props, size) = text_of(&i, t);
+    assert_eq!((props.content.as_str(), props.font_size), (crate::text::PLACEHOLDER, 24.0));
+    assert!(crate::text::is_auto_width(&props, size));
+    assert_eq!(world_bounds(i.editor.doc(), t).unwrap().origin(), Point::new(500.0, 300.0));
+    assert_eq!(i.editor.text_editing(), Some(t));
+    assert!(i.focus_text, "the panel's text field is asked to take the keyboard");
+    assert_eq!(i.tool, Tool::Select);
+}
+
+#[test]
+fn text_tool_drag_sets_the_wrap_width() {
+    let (mut i, _, _) = setup();
+    i.set_tool(Tool::Text);
+    drag(&mut i, (620.0, 300.0), (500.0, 340.0), NONE);
+    let t = i.editor.selection()[0];
+    assert_eq!(text_of(&i, t).1.width, 120.0);
+    assert_eq!(world_bounds(i.editor.doc(), t).unwrap().origin(), Point::new(500.0, 300.0));
+}
+
+#[test]
+fn an_open_session_is_committed_before_a_canvas_click_selects_something_else() {
+    let (mut i, a, _) = setup();
+    i.set_tool(Tool::Text);
+    drag(&mut i, (500.0, 300.0), (500.0, 300.0), NONE);
+    let t = i.editor.selection()[0];
+    let created = i.editor.can_undo();
+    // Typing in the panel (what `Action::TextContent` does).
+    assert!(crate::text::apply(&mut i.editor, t, rf_model::TextProps::new("Typed", 24.0)));
+    drag(&mut i, (120.0, 120.0), (120.0, 120.0), NONE);
+    assert_eq!(i.editor.selection(), &[a], "the click was not swallowed by the session");
+    assert_eq!(i.editor.text_editing(), None);
+    assert_eq!(text_of(&i, t).0.content, "Typed");
+    // Undo: first the typing (one step), then the creation.
+    assert!(created && i.editor.undo());
+    assert_eq!(text_of(&i, t).0.content, crate::text::PLACEHOLDER);
+    assert!(i.editor.undo());
+    assert!(i.editor.doc().get(t).is_none());
+}
+
+#[test]
+fn keys_and_tool_changes_commit_the_session_first() {
+    let (mut i, _, _) = setup();
+    i.set_tool(Tool::Text);
+    drag(&mut i, (500.0, 300.0), (500.0, 300.0), NONE);
+    let t = i.editor.selection()[0];
+    crate::text::apply(&mut i.editor, t, rf_model::TextProps::new("x", 24.0));
+    i.key(KeyIn::Char('z'), CTRL);
+    assert_eq!(text_of(&i, t).0.content, crate::text::PLACEHOLDER, "Ctrl+Z undid the typing");
+    assert!(i.editor.begin_text_edit(t));
+    i.set_tool(Tool::Rectangle);
+    assert_eq!(i.editor.text_editing(), None);
+    // An emptied text node is deleted when its session is committed.
+    assert!(i.editor.begin_text_edit(t));
+    crate::text::apply(&mut i.editor, t, rf_model::TextProps::new("", 24.0));
+    i.key(KeyIn::Escape, NONE);
+    assert!(i.editor.doc().get(t).is_none());
+}
+
+#[test]
+fn double_click_on_text_selects_it_and_asks_for_the_field() {
+    let (mut i, a, _) = setup();
+    i.set_tool(Tool::Text);
+    drag(&mut i, (500.0, 300.0), (500.0, 300.0), NONE);
+    let t = i.editor.selection()[0];
+    i.focus_text = false;
+    i.editor.clear_selection();
+    // A double-click on a non-text node only selects it.
+    drag(&mut i, (120.0, 120.0), (120.0, 120.0), NONE);
+    drag(&mut i, (120.0, 120.0), (120.0, 120.0), NONE);
+    assert_eq!(i.editor.selection(), &[a]);
+    assert!(!i.focus_text);
+    let inside = (505.0, 310.0);
+    drag(&mut i, inside, inside, NONE);
+    assert!(!i.focus_text, "a single click does not");
+    drag(&mut i, inside, inside, NONE);
+    assert_eq!(i.editor.selection(), &[t]);
+    assert!(i.focus_text);
+}
+
+#[test]
+fn status_shows_cursor_and_size_while_dragging() {
+    let (mut i, _, _) = setup();
+    assert_eq!(i.status(), None);
+    i.set_tool(Tool::Rectangle);
+    i.pointer_down((10.0, 20.0).into(), Button::Left, NONE);
+    i.pointer_move((40.0, 60.0).into());
+    assert_eq!(i.status().as_deref(), Some("X 40  Y 60   30 × 40"));
+    i.pointer_up((40.0, 60.0).into(), Button::Left);
+    assert_eq!(i.status(), None);
+}

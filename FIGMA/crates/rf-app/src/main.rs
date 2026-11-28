@@ -10,6 +10,7 @@ mod files;
 mod input;
 mod layers;
 mod props;
+mod text;
 mod ui;
 
 use std::path::PathBuf;
@@ -203,8 +204,9 @@ impl App {
     }
 
     fn run_file_action(&mut self, action: FileAction) {
-        // Never write or replace a document that is mid-drag.
+        // Never write or replace a document that is mid-drag or mid-typing.
         self.props.end(&mut self.input.editor);
+        self.input.end_text_edit();
         self.input.cancel();
         match action {
             FileAction::Save => _ = self.save(false),
@@ -221,15 +223,20 @@ impl App {
 
     /// Applies one UI action; true when something visible changed.
     fn apply(&mut self, action: Action) -> bool {
+        // An open text session makes the editor ignore everything else: every action but the
+        // text field's own commits it first (see `Input::end_text_edit`).
+        if !is_text_action(&action) {
+            self.input.end_text_edit();
+        }
         let ed = &mut self.input.editor;
-        if !matches!(action, Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture) {
+        if !matches!(action, Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture | Action::TextStyle { .. }) {
             self.props.end(ed);
         }
         match action {
             Action::File(a) => self.run_file_action(a),
             Action::Undo => _ = ed.undo(),
             Action::Redo => _ = ed.redo(),
-            Action::Tool(t) => self.input.tool = t,
+            Action::Tool(t) => self.input.set_tool(t),
             Action::ZoomOut => canvas::zoom_by(&mut self.input.view, self.canvas, 1.0 / canvas::ZOOM_STEP),
             Action::ZoomIn => canvas::zoom_by(&mut self.input.view, self.canvas, canvas::ZOOM_STEP),
             Action::Zoom100 => canvas::zoom_to(&mut self.input.view, self.canvas, 1.0),
@@ -238,7 +245,28 @@ impl App {
                     self.input.view = v;
                 }
             }
-            Action::Select { id, add } => _ = layers::select_node(ed, id, add),
+            Action::Select { id, add } => ed.select_ids(&[id], add),
+            Action::SetVisible { id, visible } => _ = ed.set_visible(id, visible),
+            Action::SetLocked { id, locked } => _ = ed.set_locked(id, locked),
+            Action::Rename { id, name } => _ = ed.rename(id, name),
+            Action::TextBegin(id) => {
+                if ed.text_editing() != Some(id) {
+                    ed.commit_text_edit();
+                    ed.begin_text_edit(id);
+                }
+            }
+            Action::TextContent { id, content } => {
+                if ed.text_editing() != Some(id) {
+                    ed.commit_text_edit();
+                    ed.begin_text_edit(id);
+                }
+                if let Some((mut p, _)) = text::text_props(ed, id) {
+                    p.content = content;
+                    text::apply(ed, id, p);
+                }
+            }
+            Action::TextCommit => ed.commit_text_edit(),
+            Action::TextStyle { id, edit, dragging } => self.props.set_text_style(ed, id, edit, dragging),
             Action::Geometry { field, value, dragging } => self.props.set_geometry(ed, field, value, dragging),
             Action::Paint { edit, dragging } => self.props.set_paint(ed, edit, dragging),
             Action::EndGesture => {
@@ -255,12 +283,15 @@ impl App {
             return;
         };
         self.props.sync(&self.input.editor);
+        let focus_text = std::mem::take(&mut self.input.focus_text);
         let model = ui::Model {
             editor: &self.input.editor,
             tool: self.input.tool,
             zoom: self.input.view.zoom,
             file_name: files::display_name(self.path.as_deref()),
             dirty: self.input.editor.is_dirty(),
+            focus_text,
+            status: self.input.status(),
         };
         let (frame, repaint) = gui.run(window, &model);
         if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
@@ -288,13 +319,17 @@ impl App {
             changed |= self.apply(a);
         }
         let after_dialog = self.after_dialogs();
-        if changed || after_dialog {
+        // A focus request shows its result (the field's caret) in the next frame.
+        if changed || after_dialog || focus_text {
             self.redraw();
         }
     }
 
     fn ui_wants(&self) -> canvas::UiWants {
-        self.gui.as_ref().map_or_else(Default::default, |g| g.wants(self.input.cursor(), self.canvas))
+        let mut w = self.gui.as_ref().map_or_else(Default::default, |g| g.wants(self.input.cursor(), self.canvas));
+        // The text field was asked to take the keyboard but no UI frame has run since.
+        w.keyboard |= self.input.focus_text;
+        w
     }
 
     /// Canvas gets `event` (per `canvas_gets`); a property gesture ends first.
@@ -305,6 +340,11 @@ impl App {
         }
         ok
     }
+}
+
+/// The text field's own actions, which work on the open text session instead of ending it.
+fn is_text_action(action: &Action) -> bool {
+    matches!(action, Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } | Action::EndGesture)
 }
 
 /// Wheel delta in logical pixels. A notched wheel scrolls `LINE_PX` per notch, vertically,
@@ -535,6 +575,45 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn ui_actions_commit_an_open_text_session_first_except_the_fields_own() {
+        let mut app = App::new(BackendChoice::Auto);
+        let ed = &mut app.input.editor;
+        let t = text::create(ed, Point::new(-900.0, -900.0), None).unwrap();
+        ed.commit_text_edit();
+        let other = layers::rows(ed.doc()).into_iter().find(|r| r.id != t).unwrap().id;
+        let steps = |app: &mut App| {
+            let mut n = 0;
+            while app.input.editor.undo() {
+                n += 1;
+            }
+            for _ in 0..n {
+                app.input.editor.redo();
+            }
+            n
+        };
+        let base = steps(&mut app);
+        app.apply(Action::TextBegin(t));
+        for c in ["A", "AB", "ABC"] {
+            app.apply(Action::TextContent { id: t, content: c.into() });
+            app.apply(Action::EndGesture);
+        }
+        assert_eq!(app.input.editor.text_editing(), Some(t), "typing and idle frames keep the session");
+        app.apply(Action::Select { id: other, add: false });
+        assert_eq!(app.input.editor.selection(), &[other]);
+        assert_eq!(app.input.editor.text_editing(), None);
+        assert_eq!(steps(&mut app), base + 1, "the whole typing session is one step");
+        // Undo from the top bar while typing: commits, then undoes the typing.
+        app.apply(Action::TextContent { id: t, content: "XYZ".into() });
+        app.apply(Action::Undo);
+        assert_eq!(text::text_props(&app.input.editor, t).unwrap().0.content, "ABC");
+        // A tool change commits too; emptied text is deleted.
+        app.apply(Action::TextContent { id: t, content: String::new() });
+        app.apply(Action::Tool(input::Tool::Rectangle));
+        assert!(app.input.editor.doc().get(t).is_none());
+        assert_eq!(app.input.tool, input::Tool::Rectangle);
+    }
 
     #[test]
     fn wheel_notch_pans_vertically_shift_horizontally_touchpad_as_is() {

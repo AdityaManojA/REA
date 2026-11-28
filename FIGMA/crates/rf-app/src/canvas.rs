@@ -203,6 +203,11 @@ mod tests {
             Routed::Key(KeyIn::Char('x'), ctrl),
             Routed::Key(KeyIn::Char('z'), ctrl),
             Routed::Key(KeyIn::Char('z'), ctrl_shift),
+            Routed::Key(KeyIn::Char('y'), ctrl),
+            Routed::Key(KeyIn::Char('d'), ctrl),
+            key('t'),
+            key('v'),
+            Routed::Key(KeyIn::Up, Mods { ctrl: false, shift: true }),
         ] {
             assert!(!canvas_gets(e, field), "{e:?}");
         }

@@ -16,7 +16,7 @@ fn raw(size: Vec2, events: Vec<Event>) -> RawInput {
 }
 
 fn model(ed: &Editor) -> Model<'_> {
-    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false }
+    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None }
 }
 
 fn frame_full(ctx: &egui::Context, m: &Model, size: Vec2, events: Vec<Event>) -> (FrameOut, egui::FullOutput) {
@@ -199,4 +199,109 @@ fn an_idle_ui_does_not_ask_for_more_frames() {
         delay = full.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     }
     assert!(delay > Duration::from_secs(3600), "{delay:?}");
+}
+
+// ---- text field, layer toggles, rename, fill ----
+
+/// The demo document with one text node added and selected (only that one).
+fn with_text() -> (Editor, NodeId) {
+    let mut ed = Editor::new(demo_document());
+    let t = crate::text::create(&mut ed, kurbo::Point::new(-500.0, -500.0), None).unwrap();
+    ed.commit_text_edit();
+    (ed, t)
+}
+
+fn key(k: egui::Key) -> Event {
+    Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
+}
+
+#[test]
+fn text_field_takes_focus_begins_edits_and_commits_on_escape() {
+    let (ed, t) = with_text();
+    let ctx = ctx();
+    let size = egui::vec2(W, H);
+    let mut m = model(&ed);
+    frame(&ctx, &m, size, vec![]);
+    m.focus_text = true;
+    let mut acts = frame(&ctx, &m, size, vec![]).0.actions;
+    m.focus_text = false;
+    acts.extend(frame(&ctx, &m, size, vec![]).0.actions);
+    assert!(ctx.egui_wants_keyboard_input(), "the field holds the keyboard");
+    // The placeholder is selected: typing replaces it.
+    acts.extend(frame(&ctx, &m, size, vec![Event::Text("Hi".into())]).0.actions);
+    assert!(acts.contains(&Action::TextBegin(t)), "{acts:?}");
+    assert!(acts.contains(&Action::TextContent { id: t, content: "Hi".into() }), "{acts:?}");
+    let mut acts = frame(&ctx, &m, size, vec![key(egui::Key::Escape)]).0.actions;
+    acts.extend(frame(&ctx, &m, size, vec![]).0.actions);
+    assert!(acts.contains(&Action::TextCommit), "{acts:?}");
+    assert!(!ctx.egui_wants_keyboard_input());
+}
+
+#[test]
+fn eye_and_lock_icons_toggle_and_double_click_renames() {
+    let ed = Editor::new(demo_document());
+    let ctx = ctx();
+    let m = model(&ed);
+    let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
+    let first = rows(ed.doc())[0].clone();
+    // Scan the right part of the first rows for the two icons.
+    let (mut eye, mut lock) = (None, None);
+    'scan: for y in (canvas.y0 as i32..400).step_by(4) {
+        for x in (W as i32 - 60..W as i32).step_by(3) {
+            let at = Pos2::new(x as f32, y as f32);
+            for a in click(&ctx, &m, at) {
+                match a {
+                    Action::SetVisible { id, visible } if eye.is_none() => eye = Some((id, visible, at)),
+                    Action::SetLocked { id, locked } if lock.is_none() => lock = Some((id, locked)),
+                    Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Select { .. } => {}
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            if eye.is_some() && lock.is_some() {
+                break 'scan;
+            }
+        }
+    }
+    let (id, visible, at) = eye.expect("eye icon");
+    assert_eq!((id, visible), (first.id, !first.visible));
+    assert_eq!(lock, Some((first.id, !first.locked)));
+
+    // Double-click the row's name, type, Enter. A fresh context: the scan's clicks above
+    // would make the first of these a double-click already.
+    let ctx = self::ctx();
+    frame(&ctx, &m, egui::vec2(W, H), vec![]);
+    let name_at = Pos2::new(canvas.x1 as f32 + 60.0, at.y);
+    let size = egui::vec2(W, H);
+    let press = |pressed| Event::PointerButton { pos: name_at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut acts = Vec::new();
+    for e in [vec![Event::PointerMoved(name_at), press(true)], vec![press(false)], vec![press(true)], vec![press(false)], vec![], vec![]] {
+        acts.extend(frame(&ctx, &m, size, e).0.actions);
+    }
+    assert!(ctx.egui_wants_keyboard_input(), "rename field focused: {acts:?}");
+    let mut acts = frame(&ctx, &m, size, vec![Event::Text("Logo".into())]).0.actions;
+    acts.extend(frame(&ctx, &m, size, vec![key(egui::Key::Enter)]).0.actions);
+    acts.extend(frame(&ctx, &m, size, vec![]).0.actions);
+    assert!(acts.contains(&Action::Rename { id: first.id, name: "Logo".into() }), "{acts:?}");
+}
+
+#[test]
+fn fill_checkbox_turns_a_fill_off() {
+    let (mut ed, _) = with_text();
+    let filled = rows(ed.doc()).into_iter().find(|r| ed.doc().get(r.id).is_some_and(|n| !n.fills.is_empty() && r.depth > 0)).unwrap();
+    ed.select_ids(&[filled.id], false);
+    let ctx = ctx();
+    let m = model(&ed);
+    let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
+    let mut found = None;
+    'scan: for y in (canvas.y0 as i32..300).step_by(3) {
+        for x in [8, 12, 16, 20] {
+            for a in click(&ctx, &m, Pos2::new(canvas.x1 as f32 + x as f32, y as f32)) {
+                if let Action::Paint { edit: PaintEdit::FillOn(on), dragging: false } = a {
+                    found = Some(on);
+                    break 'scan;
+                }
+            }
+        }
+    }
+    assert_eq!(found, Some(None));
 }

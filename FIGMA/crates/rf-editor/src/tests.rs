@@ -554,7 +554,7 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
     let mut steps = 0usize;
     for i in 0..200 {
         let recorded_before = e.undo.len();
-        match rng.next() % 13 {
+        match rng.next() % 19 {
             0 | 1 => {
                 let (p, add) = (rng.pt(), rng.next().is_multiple_of(2));
                 e.click(p, 3.0, add);
@@ -598,6 +598,35 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
                 let s = (!rng.next().is_multiple_of(3)).then(|| Stroke { paint: Paint::Solid(grey()), width: w });
                 e.set_stroke(s);
             }
+            13 => {
+                let ids: Vec<NodeId> = snapshot(e.doc()).iter().map(|n| n.id).filter(|_| rng.next().is_multiple_of(3)).collect();
+                e.select_ids(&ids, rng.next().is_multiple_of(2));
+            }
+            14 => {
+                // A property-edit session mixing several commands: one step at most.
+                e.begin_paint_edit();
+                e.set_fills(Vec::new());
+                e.set_corner_radius(rng.f(-5.0, 30.0));
+                e.set_rotation(rng.f(-180.0, 180.0));
+                e.edit_stroke(|s| Some(Stroke { width: 3.0, paint: s.map_or(Paint::Solid(grey()), |s| s.paint.clone()) }));
+                e.set_fill(grey());
+                e.end_paint_edit();
+            }
+            15 => e.set_rotation(rng.f(-180.0, 180.0)),
+            16 => {
+                let all = snapshot(e.doc());
+                let id = all[(rng.next() as usize) % all.len()].id;
+                if rng.next().is_multiple_of(2) {
+                    e.set_visible(id, !e.doc().get(id).unwrap().visible);
+                } else {
+                    e.set_locked(id, !e.doc().get(id).unwrap().locked);
+                }
+            }
+            17 => {
+                let all = snapshot(e.doc());
+                let id = all[(rng.next() as usize) % all.len()].id;
+                e.rename(id, format!("n{i}"));
+            }
             11 => {
                 let kind = [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Line][(rng.next() % 3) as usize];
                 let (a, b) = (rng.pt(), rng.pt());
@@ -608,7 +637,9 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
                 e.nudge(d);
             }
         }
-        steps += e.undo.len().saturating_sub(recorded_before);
+        let grew = e.undo.len().saturating_sub(recorded_before);
+        assert!(grew <= 1, "one command made {grew} steps at {i}");
+        steps += grew;
         for id in e.selection() {
             assert!(*id != e.doc().root() && e.doc().get(*id).is_some(), "stale selection at {i}");
         }
@@ -1019,4 +1050,231 @@ fn duplicate_and_delete_text() {
     assert!(e.doc().get(copy).is_none());
     assert!(e.undo());
     assert!(e.doc().get(copy).is_some());
+}
+
+// ---- panel commands ----
+
+#[test]
+fn select_ids_reaches_hidden_locked_and_covered_nodes() {
+    let (mut e, a, p, k2, b, k1) = nested();
+    e.doc.get_mut(a).unwrap().visible = false;
+    e.doc.get_mut(b).unwrap().locked = true;
+    let root = e.doc().root();
+    let ghost = NodeId { session: 9, seq: 9 };
+    e.select_ids(&[a, root, ghost, b, a], false);
+    assert_eq!(e.selection(), &[a, b]);
+    e.select_ids(&[k2], true);
+    e.select_ids(&[a], true);
+    assert_eq!(e.selection(), &[b, k2]);
+    e.select_ids(&[p, k1], false);
+    assert_eq!(e.selection(), &[p, k1]);
+    assert!(!e.can_undo(), "selection is not an undo step");
+    e.begin_move();
+    e.select_ids(&[a], false);
+    assert_eq!(e.selection(), &[p, k1], "ignored while dragging");
+    e.end_drag();
+}
+
+#[test]
+fn set_fills_can_remove_and_restore_fills() {
+    let (mut e, a, b) = two();
+    e.select_ids(&[a, b], false);
+    e.set_fills(Vec::new());
+    assert!(e.doc().get(a).unwrap().fills.is_empty() && e.doc().get(b).unwrap().fills.is_empty());
+    assert_eq!(e.undo.len(), 1);
+    e.set_fills(Vec::new());
+    assert_eq!(e.undo.len(), 1, "no-op records nothing");
+    assert!(e.undo());
+    assert_eq!(e.doc().get(a).unwrap().fills, vec![Paint::Solid(grey())]);
+}
+
+#[test]
+fn edit_stroke_keeps_each_nodes_other_property() {
+    let (mut e, a, b) = two();
+    let red = Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    e.doc.get_mut(a).unwrap().strokes = vec![Stroke { paint: red.clone(), width: 5.0 }];
+    e.select_ids(&[a, b], false);
+    e.edit_stroke(|s| Some(Stroke { width: 2.0, paint: s.map_or(Paint::Solid(grey()), |s| s.paint.clone()) }));
+    assert_eq!(e.doc().get(a).unwrap().strokes, vec![Stroke { paint: red, width: 2.0 }]);
+    assert_eq!(e.doc().get(b).unwrap().strokes, vec![Stroke { paint: Paint::Solid(grey()), width: 2.0 }]);
+    assert_eq!(e.undo.len(), 1);
+}
+
+#[test]
+fn corner_radius_clamps_and_skips_other_kinds() {
+    let (mut e, a, b) = two();
+    e.doc.get_mut(b).unwrap().size = Size::new(50.0, 20.0);
+    let ell = {
+        let mut n = NewNode::new(NodeKind::Ellipse, "e", Size::new(10.0, 10.0));
+        n.transform = Affine::translate((300.0, 0.0));
+        let root = e.doc.root();
+        e.doc.insert(root, 2, n).unwrap()
+    };
+    let radii = |e: &Editor, id| match e.doc().get(id).unwrap().props {
+        NodeProps::RoundedRect { radii } => radii,
+        _ => panic!("not a rect"),
+    };
+    e.select_ids(&[a, b, ell], false);
+    e.set_corner_radius(18.0);
+    assert_eq!(radii(&e, a), [18.0; 4]);
+    assert_eq!(radii(&e, b), [10.0; 4], "half the shorter side");
+    assert_eq!(e.doc().get(ell).unwrap().props, NodeProps::Ellipse);
+    e.set_corner_radius(-4.0);
+    assert_eq!(radii(&e, a), [0.0; 4]);
+    e.set_corner_radius(f64::NAN);
+    e.set_corner_radius(0.0);
+    assert_eq!(e.undo.len(), 2);
+    assert!(e.undo());
+    assert_eq!(radii(&e, b), [10.0; 4]);
+}
+
+#[test]
+fn rotation_is_absolute_about_the_centre_and_keeps_scale() {
+    let (mut e, a, _) = two();
+    e.doc.get_mut(a).unwrap().transform = Affine::translate((0.0, 0.0)) * Affine::scale_non_uniform(2.0, 1.0);
+    let before = bounds(&e, a);
+    e.select_ids(&[a], false);
+    e.set_rotation(90.0);
+    let w = world_transform(e.doc(), a).unwrap().as_coeffs();
+    assert!(close(w[1].atan2(w[0]).to_degrees(), 90.0));
+    let after = bounds(&e, a);
+    assert!(pt_close(after.center(), before.center()));
+    // 100x50 world box turned a quarter: 50x100.
+    assert!(close(after.width(), 50.0) && close(after.height(), 100.0), "{after:?}");
+    e.set_rotation(90.0);
+    assert_eq!(e.undo.len(), 1, "same angle records nothing");
+    e.set_rotation(-30.0);
+    let w = world_transform(e.doc(), a).unwrap().as_coeffs();
+    assert!(close(w[1].atan2(w[0]).to_degrees(), -30.0));
+    assert!(e.undo() && e.undo());
+    assert!(rect_close(bounds(&e, a), before));
+}
+
+#[test]
+fn rotation_inside_a_rotated_parent_sets_the_world_angle() {
+    let (mut e, _, p, k2, _, _) = nested();
+    e.select_ids(&[k2], false);
+    let c = bounds(&e, k2).center();
+    e.set_rotation(10.0);
+    let w = world_transform(e.doc(), k2).unwrap().as_coeffs();
+    assert!(close(w[1].atan2(w[0]).to_degrees(), 10.0));
+    assert!(pt_close(bounds(&e, k2).center(), c));
+    // Parent and child selected: only the parent turns (the child follows it).
+    e.select_ids(&[p, k2], false);
+    e.set_rotation(0.0);
+    let w = world_transform(e.doc(), p).unwrap().as_coeffs();
+    assert!(close(w[1].atan2(w[0]), 0.0));
+    assert_eq!(e.undo.len(), 2);
+}
+
+#[test]
+fn hide_and_lock_are_undoable_and_drop_the_selection() {
+    let (mut e, _, p, k2, b, _) = nested();
+    e.select_ids(&[k2, b], false);
+    assert!(e.set_visible(p, false));
+    assert_eq!(e.selection(), &[b], "a selected descendant of a hidden node is dropped");
+    assert!(!e.set_visible(p, false), "unchanged");
+    assert!(e.set_locked(b, true));
+    assert!(e.selection().is_empty());
+    assert!(e.doc().get(b).unwrap().locked && !e.doc().get(p).unwrap().visible);
+    assert!(!e.set_locked(e.doc().root(), false), "root is protected");
+    assert_eq!(e.undo.len(), 2);
+    assert!(e.undo());
+    assert_eq!(e.selection(), &[b]);
+    assert!(!e.doc().get(b).unwrap().locked);
+    assert!(e.undo());
+    assert_eq!(e.selection(), &[k2, b]);
+    assert!(e.doc().get(p).unwrap().visible);
+    assert!(e.set_visible(p, false) && e.set_visible(p, true));
+    assert_eq!(e.selection(), &[b], "showing again does not reselect");
+}
+
+#[test]
+fn rename_trims_and_ignores_empty_or_same() {
+    let (mut e, a, _) = two();
+    assert!(e.rename(a, "  Logo ".into()));
+    assert_eq!(e.doc().get(a).unwrap().name, "Logo");
+    assert!(!e.rename(a, "Logo".into()));
+    assert!(!e.rename(a, "   ".into()));
+    assert!(!e.rename(e.doc().root(), "x".into()));
+    assert_eq!(e.undo.len(), 1);
+    assert!(e.undo());
+    assert_eq!(e.doc().get(a).unwrap().name, "n");
+    assert!(e.redo());
+    assert_eq!(e.doc().get(a).unwrap().name, "Logo");
+}
+
+#[test]
+fn paint_session_collapses_into_one_step() {
+    let (mut e, a, b) = two();
+    e.select_ids(&[a, b], false);
+    e.set_fill(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }); // an older step
+    let base = snapshot(e.doc());
+    e.begin_paint_edit();
+    for v in [0.1, 0.2, 0.3] {
+        e.set_fill(Color { r: v, g: 0.0, b: 0.0, a: 1.0 });
+        e.set_corner_radius(f64::from(v) * 10.0);
+        e.set_stroke(Some(Stroke { paint: Paint::Solid(grey()), width: f64::from(v) }));
+    }
+    e.end_paint_edit();
+    assert_eq!(e.undo.len(), 2);
+    assert_eq!(e.undo.last().unwrap().ops.len(), 4, "merged per node: paint and corner radius");
+    assert!(e.undo());
+    assert_eq!(snapshot(e.doc()), base);
+    assert!(e.redo());
+
+    // A session that ends where it started leaves nothing, and never pops older steps.
+    let steps = e.undo.len();
+    e.begin_paint_edit();
+    e.set_fills(Vec::new());
+    e.set_fill(Color { r: 0.3, g: 0.0, b: 0.0, a: 1.0 });
+    e.end_paint_edit();
+    assert_eq!(e.undo.len(), steps);
+    e.begin_paint_edit();
+    e.end_paint_edit();
+    assert_eq!(e.undo.len(), steps);
+
+    // Undo or another command mid-session: later changes go to a new step.
+    e.begin_paint_edit();
+    e.set_fill(grey());
+    assert!(e.undo());
+    e.set_fill(Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 });
+    e.nudge(Vec2::new(1.0, 0.0));
+    e.set_fill(Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 });
+    e.end_paint_edit();
+    assert_eq!(e.undo.len(), steps + 3);
+    assert!(e.undo());
+    assert_eq!(e.doc().get(a).unwrap().fills, vec![Paint::Solid(Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 })]);
+}
+
+#[test]
+fn paint_session_back_to_the_saved_state_stays_clean() {
+    let (mut e, _, _) = two();
+    e.select_all();
+    e.begin_paint_edit();
+    e.set_fills(Vec::new());
+    e.mark_saved();
+    e.set_fill(grey());
+    e.end_paint_edit();
+    assert!(!e.can_undo());
+    assert!(!e.is_dirty());
+}
+
+#[test]
+fn committing_empty_text_deletes_the_node_in_the_same_step() {
+    let (mut e, _, _) = artboard();
+    let t = e.add_text(Point::new(150.0, 150.0), tp("Hi"), Size::new(40.0, 24.0)).unwrap();
+    let base = snapshot(e.doc());
+    let steps = e.undo.len();
+    assert!(e.begin_text_edit(t));
+    assert!(e.update_text_edit(tp(""), Size::new(0.0, 24.0)));
+    e.commit_text_edit();
+    assert!(e.doc().get(t).is_none());
+    assert!(e.selection().is_empty());
+    assert_eq!(e.undo.len(), steps + 1);
+    assert!(e.undo());
+    assert_eq!(snapshot(e.doc()), base);
+    assert_eq!(e.selection(), &[t]);
+    assert!(e.redo());
+    assert!(e.doc().get(t).is_none());
 }

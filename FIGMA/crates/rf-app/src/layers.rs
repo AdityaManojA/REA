@@ -1,14 +1,7 @@
-//! Layers list: the node tree as rows, and selecting a node from its row.
+//! Layers list: the node tree as rows. Rows select with `Editor::select_ids`, so hidden,
+//! locked and covered nodes can be selected too.
 
-use kurbo::{ParamCurve, Point, Shape};
-use rf_editor::Editor;
-use rf_model::{local_path, Document, NodeId, NodeKind};
-use rf_scene::{hit_test, world_transform};
-
-/// World-unit tolerance for the point used to select a row's node.
-const PICK_TOL: f64 = 0.25;
-/// Samples per axis of the bounding box when looking for a point on a filled node.
-const GRID: usize = 9;
+use rf_model::{Document, NodeId, NodeKind};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -48,38 +41,6 @@ pub fn kind_label(kind: NodeKind) -> &'static str {
         NodeKind::Line => "Line",
         NodeKind::Ellipse => "Ellipse",
         NodeKind::RegularPolygon => "Polygon",
-    }
-}
-
-/// A world point where hit-testing finds `id` itself (not a node in front of it), if any.
-fn pick_point(doc: &Document, id: NodeId) -> Option<Point> {
-    let node = doc.get(id)?;
-    let path = world_transform(doc, id)? * local_path(node);
-    let mut candidates: Vec<Point> = Vec::new();
-    for seg in path.segments() {
-        candidates.extend([0.5, 0.25, 0.75, 0.0, 0.1, 0.9].map(|t| seg.eval(t)));
-    }
-    let b = path.bounding_box();
-    for i in 1..GRID {
-        for j in 1..GRID {
-            let (fx, fy) = (i as f64 / GRID as f64, j as f64 / GRID as f64);
-            candidates.push(Point::new(b.x0 + b.width() * fx, b.y0 + b.height() * fy));
-        }
-    }
-    candidates.into_iter().find(|p| hit_test(doc, *p, PICK_TOL) == Some(id))
-}
-
-/// Selects `id` (with `additive`, toggles it in the selection) the way a canvas click
-/// would. rf-editor has no select-by-id call, so this clicks at a point where `id` is the
-/// front-most hit. Returns false, changing nothing, when there is no such point: the node is
-/// hidden, locked, or entirely covered by nodes in front of it.
-pub fn select_node(ed: &mut Editor, id: NodeId, additive: bool) -> bool {
-    match pick_point(ed.doc(), id) {
-        Some(p) => {
-            ed.click(p, PICK_TOL, additive);
-            true
-        }
-        None => false,
     }
 }
 
@@ -127,35 +88,34 @@ mod tests {
     #[test]
     fn selecting_rows_matches_canvas_selection() {
         let (doc, [a, r, e, b]) = doc();
-        let mut ed = Editor::new(doc);
-        // The rect is mostly covered by the ellipse: a point outside the ellipse is found.
-        assert!(select_node(&mut ed, r, false));
+        let mut ed = rf_editor::Editor::new(doc);
+        ed.select_ids(&[r], false);
         assert_eq!(ed.selection(), [r]);
-        assert!(select_node(&mut ed, e, true));
+        ed.select_ids(&[e], true);
         assert_eq!(ed.selection(), [r, e]);
         // Shift on a selected row removes it.
-        assert!(select_node(&mut ed, r, true));
+        ed.select_ids(&[r], true);
         assert_eq!(ed.selection(), [e]);
-        // Artboards are picked on their outline.
-        assert!(select_node(&mut ed, a, false));
+        ed.select_ids(&[a], false);
         assert_eq!(ed.selection(), [a]);
-        assert!(select_node(&mut ed, b, false));
+        ed.select_ids(&[b], false);
         assert_eq!(ed.selection(), [b]);
     }
 
     #[test]
-    fn hidden_or_covered_nodes_cannot_be_picked() {
+    fn hidden_locked_or_covered_nodes_can_be_picked_from_a_row() {
         let (mut doc, [_, r, e, _]) = doc();
         doc.get_mut(e).unwrap().transform = Affine::translate((0.0, 0.0));
         doc.get_mut(e).unwrap().size = Size::new(300.0, 300.0);
-        doc.get_mut(e).unwrap().kind = NodeKind::RoundedRectangle;
-        doc.get_mut(e).unwrap().props = rf_model::NodeProps::RoundedRect { radii: [0.0; 4] };
-        let mut ed = Editor::new(doc);
-        assert!(!select_node(&mut ed, r, false));
-        assert!(ed.selection().is_empty());
+        doc.get_mut(r).unwrap().locked = true;
+        let mut ed = rf_editor::Editor::new(doc);
+        ed.select_ids(&[r], false);
+        assert_eq!(ed.selection(), [r], "covered and locked");
         let (mut doc, [_, r, ..]) = self::doc();
         doc.get_mut(r).unwrap().visible = false;
-        let mut ed = Editor::new(doc);
-        assert!(!select_node(&mut ed, r, false));
+        let mut ed = rf_editor::Editor::new(doc);
+        ed.select_ids(&[r], false);
+        assert_eq!(ed.selection(), [r], "hidden");
+        assert!(!rows(ed.doc()).iter().find(|row| row.id == r).unwrap().visible);
     }
 }

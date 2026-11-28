@@ -1,16 +1,18 @@
-//! Properties-panel edits, made only with existing `rf_editor::Editor` calls, with one undo
-//! step per gesture (a whole drag on a number or in a colour picker, or one typed value).
+//! Properties-panel edits with one undo step per gesture (a whole drag on a number or in a
+//! colour picker, or one typed value).
 //!
 //! - Geometry (X, Y, W, H of the selection bounds) uses the editor's own drag: `begin_move` or
 //!   `begin_resize`, `update_drag` with the total change, `end_drag` when the gesture ends.
-//! - Paint has no begin/commit pair in the editor, so each change within a gesture first
-//!   undoes the gesture's previous step (only when the document still shows exactly what that
-//!   step set) and then applies the new value: the gesture leaves one step behind.
+//! - Paint, corner radius and rotation run inside the editor's property-edit session
+//!   (`begin_paint_edit` / `end_paint_edit`), which folds the gesture into one step.
+//! - Font size and alignment of a text node run inside a text-edit session.
 
 use kurbo::{Rect, Vec2};
 use rf_editor::{Editor, Handle};
-use rf_model::{Color, Node, NodeId, NodeProps, Paint, Stroke};
+use rf_model::{Color, Node, NodeId, NodeProps, Paint, Stroke, TextAlign, TextProps};
 use rf_scene::world_transform;
+
+use crate::text;
 
 /// Width of a stroke turned on from the panel, and of a stroke given a colour when none of
 /// the selection has one.
@@ -52,7 +54,7 @@ pub struct Summary {
     pub count: usize,
     /// World units; X/Y/W/H edit these.
     pub bounds: Rect,
-    /// Degrees, from each node's world transform. Read-only.
+    /// Degrees, from each node's world transform.
     pub rotation: Value<f64>,
     /// First fill's colour, `None` inside `Same` = no fill.
     pub fill: Value<Option<Color>>,
@@ -60,8 +62,10 @@ pub struct Summary {
     /// Over the stroked nodes only.
     pub stroke_color: Value<Color>,
     pub stroke_width: Value<f64>,
-    /// Over rounded rectangles only; all four corners equal, else `Mixed`. Read-only.
+    /// Over rounded rectangles only; all four corners equal, else `Mixed`.
     pub radius: Value<f64>,
+    /// The node and its text when exactly one text node is selected.
+    pub text: Option<(NodeId, TextProps)>,
 }
 
 fn selected_nodes(ed: &Editor) -> Vec<&Node> {
@@ -104,6 +108,10 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
         stroke_color: common(stroked().map(|s| solid(&s.paint))),
         stroke_width: common(stroked().map(|s| s.width)),
         radius,
+        text: match nodes[..] {
+            [n] => text::text_props(ed, n.id).map(|(p, _)| (n.id, p)),
+            _ => None,
+        },
     })
 }
 
@@ -111,31 +119,35 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PaintEdit {
     Fill(Color),
+    /// On with the given colour, or off (no fills).
+    FillOn(Option<Color>),
     /// On with the current colour/width (or black, `DEFAULT_STROKE_WIDTH`), or off.
     StrokeOn(bool),
-    /// Keeps the width of the first stroked node.
+    /// Each node keeps its own width (unstroked nodes get `DEFAULT_STROKE_WIDTH`).
     StrokeColor(Color),
-    /// Keeps the colour of the first stroked node.
+    /// Each node keeps its own colour (unstroked nodes get black).
     StrokeWidth(f64),
+    /// Rounded rectangles in the selection.
+    Radius(f64),
+    /// Degrees, absolute, each node about its own centre.
+    Rotation(f64),
 }
 
-type PaintState = Vec<(Vec<Paint>, Vec<Stroke>)>;
-
-fn paint_state(ed: &Editor) -> PaintState {
-    selected_nodes(ed).into_iter().map(|n| (n.fills.clone(), n.strokes.clone())).collect()
-}
-
-struct PaintGesture {
-    selection: Vec<NodeId>,
-    /// What this gesture's last step set, if it made one.
-    applied: Option<PaintState>,
+/// A text-style change for the single selected text node.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TextEdit {
+    FontSize(f64),
+    Align(TextAlign),
 }
 
 /// In-progress property gesture, if any.
 #[derive(Default)]
 pub struct Props {
     geometry: Option<(Field, Rect)>,
-    paint: Option<PaintGesture>,
+    /// Selection when a property-edit session (paint, radius, rotation) began.
+    paint: Option<Vec<NodeId>>,
+    /// A font-size drag holds a text-edit session open.
+    text: bool,
 }
 
 impl Props {
@@ -146,7 +158,8 @@ impl Props {
         if !value.is_finite() {
             return;
         }
-        self.end_paint();
+        self.end_paint(ed);
+        self.end_text(ed);
         if self.geometry.is_some_and(|(f, _)| f != field) {
             self.end(ed);
         }
@@ -175,6 +188,9 @@ impl Props {
             Field::H => Vec2::new(0.0, value - start.height()),
         };
         ed.update_drag(delta);
+        if field == Field::W {
+            text::fit_heights(ed);
+        }
         if !dragging {
             self.end(ed);
         }
@@ -182,35 +198,63 @@ impl Props {
 
     /// Applies `edit` to the selection. `dragging` as in `set_geometry`.
     pub fn set_paint(&mut self, ed: &mut Editor, edit: PaintEdit, dragging: bool) {
-        if matches!(edit, PaintEdit::StrokeWidth(w) if !w.is_finite() || w < 0.0) {
+        if matches!(edit, PaintEdit::StrokeWidth(v) | PaintEdit::Radius(v) | PaintEdit::Rotation(v) if !v.is_finite())
+            || matches!(edit, PaintEdit::StrokeWidth(w) if w < 0.0)
+        {
             return;
         }
         self.end_geometry(ed);
+        self.end_text(ed);
         if ed.is_dragging() {
             return;
         }
-        let now = paint_state(ed);
-        // Another change (a key, undo, a selection change) ended the gesture: keep its step.
-        if self.paint.as_ref().is_some_and(|g| g.selection != ed.selection() || g.applied.as_ref().is_some_and(|a| *a != now)) {
-            self.paint = None;
+        // A selection change ends the gesture (its step is kept).
+        if self.paint.as_deref().is_some_and(|sel| sel != ed.selection()) {
+            self.end_paint(ed);
         }
-        let gesture = self.paint.get_or_insert_with(|| PaintGesture { selection: ed.selection().to_vec(), applied: None });
-        if gesture.applied.take().is_some() {
-            ed.undo();
+        if self.paint.is_none() {
+            ed.begin_paint_edit();
+            self.paint = Some(ed.selection().to_vec());
         }
-        let before = paint_state(ed);
         apply_paint(ed, edit);
-        let after = paint_state(ed);
-        gesture.applied = (after != before).then_some(after);
         if !dragging {
-            self.paint = None;
+            self.end_paint(ed);
+        }
+    }
+
+    /// Changes the font size or alignment of text node `id`: inside its open text-edit
+    /// session if there is one, else as one undo step per gesture.
+    pub fn set_text_style(&mut self, ed: &mut Editor, id: NodeId, edit: TextEdit, dragging: bool) {
+        if matches!(edit, TextEdit::FontSize(v) if !v.is_finite()) {
+            return;
+        }
+        self.end_geometry(ed);
+        self.end_paint(ed);
+        let Some((mut props, _)) = text::text_props(ed, id) else { return };
+        match edit {
+            TextEdit::FontSize(v) => props.font_size = v.clamp(rf_model::MIN_FONT_SIZE, rf_model::MAX_FONT_SIZE),
+            TextEdit::Align(a) => props.align = a,
+        }
+        if dragging && ed.text_editing().is_none() && ed.begin_text_edit(id) {
+            self.text = true;
+        }
+        text::apply(ed, id, props);
+        if !dragging {
+            self.end_text(ed);
         }
     }
 
     /// Ends any gesture in progress, committing it.
     pub fn end(&mut self, ed: &mut Editor) {
         self.end_geometry(ed);
-        self.end_paint();
+        self.end_paint(ed);
+        self.end_text(ed);
+    }
+
+    fn end_text(&mut self, ed: &mut Editor) {
+        if std::mem::take(&mut self.text) {
+            ed.commit_text_edit();
+        }
     }
 
     fn end_geometry(&mut self, ed: &mut Editor) {
@@ -219,8 +263,10 @@ impl Props {
         }
     }
 
-    fn end_paint(&mut self) {
-        self.paint = None;
+    fn end_paint(&mut self, ed: &mut Editor) {
+        if self.paint.take().is_some() {
+            ed.end_paint_edit();
+        }
     }
 
     /// Call once per frame: forgets a geometry gesture the editor no longer has (Esc or a
@@ -229,10 +275,13 @@ impl Props {
         if self.geometry.is_some() && !ed.is_dragging() {
             self.geometry = None;
         }
+        if self.text && ed.text_editing().is_none() {
+            self.text = false;
+        }
     }
 
     pub fn is_active(&self) -> bool {
-        self.geometry.is_some() || self.paint.is_some()
+        self.geometry.is_some() || self.paint.is_some() || self.text
     }
 }
 
@@ -242,10 +291,18 @@ fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
     let base = first.unwrap_or(Stroke { paint: black, width: DEFAULT_STROKE_WIDTH });
     match edit {
         PaintEdit::Fill(c) => ed.set_fill(c),
-        PaintEdit::StrokeOn(true) => ed.set_stroke(Some(base)),
+        PaintEdit::FillOn(Some(c)) => ed.set_fill(c),
+        PaintEdit::FillOn(None) => ed.set_fills(Vec::new()),
+        PaintEdit::StrokeOn(true) => ed.edit_stroke(|s| Some(s.cloned().unwrap_or_else(|| base.clone()))),
         PaintEdit::StrokeOn(false) => ed.set_stroke(None),
-        PaintEdit::StrokeColor(c) => ed.set_stroke(Some(Stroke { paint: Paint::Solid(c), ..base })),
-        PaintEdit::StrokeWidth(width) => ed.set_stroke(Some(Stroke { width, ..base })),
+        PaintEdit::StrokeColor(c) => ed.edit_stroke(|s| {
+            Some(Stroke { paint: Paint::Solid(c), width: s.map_or(DEFAULT_STROKE_WIDTH, |s| s.width) })
+        }),
+        PaintEdit::StrokeWidth(width) => ed.edit_stroke(|s| {
+            Some(Stroke { width, paint: s.map_or_else(|| base.paint.clone(), |s| s.paint.clone()) })
+        }),
+        PaintEdit::Radius(r) => ed.set_corner_radius(r),
+        PaintEdit::Rotation(d) => ed.set_rotation(d),
     }
 }
 
@@ -418,7 +475,7 @@ mod tests {
         let (mut ed, a, _) = setup();
         let mut p = Props::default();
         p.set_paint(&mut ed, PaintEdit::Fill(rgb(1.0, 0.0, 0.0)), true);
-        ed.set_fill(rgb(0.0, 1.0, 0.0)); // e.g. the "4" key
+        ed.nudge(Vec2::new(1.0, 0.0)); // e.g. an arrow key
         p.set_paint(&mut ed, PaintEdit::Fill(rgb(0.0, 0.0, 1.0)), false);
         assert_eq!(ed.doc().get(a).unwrap().fills, vec![Paint::Solid(rgb(0.0, 0.0, 1.0))]);
         assert_eq!(undo_depth(&mut ed), 3);
@@ -457,5 +514,82 @@ mod tests {
         assert_eq!(ed.doc().get(a).unwrap().strokes, vec![blue.clone()]);
         assert_eq!(ed.doc().get(b).unwrap().strokes, vec![blue]);
         assert_eq!(summarize(&ed).unwrap().stroke_on, Value::Same(true));
+    }
+
+    #[test]
+    fn fill_turns_off_and_on() {
+        let (mut ed, a, _) = setup();
+        let mut p = Props::default();
+        p.set_paint(&mut ed, PaintEdit::FillOn(None), false);
+        assert!(ed.doc().get(a).unwrap().fills.is_empty());
+        assert_eq!(summarize(&ed).unwrap().fill, Value::Same(None));
+        p.set_paint(&mut ed, PaintEdit::FillOn(Some(rgb(0.2, 0.2, 0.2))), false);
+        assert_eq!(ed.doc().get(a).unwrap().fills, vec![Paint::Solid(rgb(0.2, 0.2, 0.2))]);
+        assert_eq!(undo_depth(&mut ed), 2);
+    }
+
+    #[test]
+    fn multi_selection_stroke_edits_change_only_the_edited_property() {
+        let (mut ed, a, b) = setup();
+        // a: green 5 px; b: blue 2 px.
+        ed.set_stroke(Some(Stroke { paint: Paint::Solid(rgb(0.0, 1.0, 0.0)), width: 5.0 }));
+        ed.select_ids(&[a, b], false);
+        let mut p = Props::default();
+        p.set_paint(&mut ed, PaintEdit::StrokeColor(rgb(1.0, 0.0, 0.0)), false);
+        let red = |w| vec![Stroke { paint: Paint::Solid(rgb(1.0, 0.0, 0.0)), width: w }];
+        assert_eq!(ed.doc().get(a).unwrap().strokes, red(5.0));
+        assert_eq!(ed.doc().get(b).unwrap().strokes, red(2.0));
+        ed.undo();
+        p.set_paint(&mut ed, PaintEdit::StrokeWidth(7.0), false);
+        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![Stroke { paint: Paint::Solid(rgb(0.0, 1.0, 0.0)), width: 7.0 }]);
+        assert_eq!(ed.doc().get(b).unwrap().strokes, vec![Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 7.0 }]);
+    }
+
+    #[test]
+    fn radius_and_rotation_drags_are_one_step_each() {
+        let (mut ed, a, _) = setup();
+        let mut p = Props::default();
+        for r in [1.0, 2.0, 4.0, 30.0] {
+            p.set_paint(&mut ed, PaintEdit::Radius(r), true);
+        }
+        p.end(&mut ed);
+        assert_eq!(summarize(&ed).unwrap().radius, Value::Same(10.0), "clamped to half of 20");
+        for d in [5.0, 20.0, 45.0] {
+            p.set_paint(&mut ed, PaintEdit::Rotation(d), true);
+        }
+        p.set_paint(&mut ed, PaintEdit::Rotation(f64::NAN), true);
+        p.end(&mut ed);
+        assert_eq!(summarize(&ed).unwrap().rotation, Value::Same(45.0));
+        assert_eq!(undo_depth(&mut ed), 2);
+        ed.undo();
+        assert_eq!(summarize(&ed).unwrap().rotation, Value::Same(0.0));
+        // Rounded corners (radius 10) give the outline's bounds a little float noise.
+        let b = ed.selection_bounds().unwrap();
+        assert!((b.x0 - 10.0).abs() < 1e-9 && (b.y1 - 30.0).abs() < 1e-9, "{b:?}");
+        assert_eq!(ed.doc().get(a).unwrap().transform, Affine::translate((10.0, 10.0)));
+    }
+
+    #[test]
+    fn font_size_drag_is_one_step_and_folds_into_an_open_session() {
+        let (mut ed, _, _) = setup();
+        let t = text::create(&mut ed, kurbo::Point::new(300.0, 300.0), None).unwrap();
+        ed.commit_text_edit();
+        let base = undo_depth(&mut ed);
+        let mut p = Props::default();
+        for s in [30.0, 40.0, 50.0] {
+            p.set_text_style(&mut ed, t, TextEdit::FontSize(s), true);
+        }
+        assert!(p.is_active() && ed.text_editing() == Some(t));
+        p.end(&mut ed);
+        assert_eq!(ed.text_editing(), None);
+        assert_eq!(summarize(&ed).unwrap().text.unwrap().1.font_size, 50.0);
+        assert_eq!(undo_depth(&mut ed), base + 1);
+        // Typed alignment while a typing session is open joins that session.
+        ed.begin_text_edit(t);
+        p.set_text_style(&mut ed, t, TextEdit::Align(TextAlign::Right), false);
+        assert_eq!(ed.text_editing(), Some(t), "the typing session stays open");
+        ed.commit_text_edit();
+        assert_eq!(undo_depth(&mut ed), base + 2);
+        assert_eq!(summarize(&ed).unwrap().text.unwrap().1.align, TextAlign::Right);
     }
 }

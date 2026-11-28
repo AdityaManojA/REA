@@ -6,6 +6,9 @@ use rf_editor::{handle_at, Editor, Handle, ShapeKind};
 use rf_model::Color;
 use rf_render::{Draft, Overlay};
 use rf_scene::{hit_test, is_top_level_frame, world_bounds, Viewport};
+use std::time::{Duration, Instant};
+
+use crate::text;
 
 /// A press that moves less than this (screen pixels) is a click.
 const CLICK_SLOP_PX: f64 = 3.0;
@@ -15,6 +18,9 @@ const HIT_PX: f64 = 4.0;
 const HANDLE_GRAB_PX: f64 = 6.0;
 /// Zoom factor per logical pixel of Ctrl+scroll: exp(40 * 0.0025) ≈ 1.105 per notch.
 const ZOOM_PER_PX: f64 = 0.0025;
+/// Two clicks this close in time and space (screen pixels) are a double-click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+const DOUBLE_CLICK_PX: f64 = 4.0;
 
 /// Fill colours for keys 1-6: near-black, white, red, green, blue, yellow.
 pub const PALETTE: [[u8; 3]; 6] = [
@@ -32,6 +38,7 @@ pub enum Tool {
     Rectangle,
     Ellipse,
     Line,
+    Text,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +98,8 @@ enum Press {
     Resize(Handle),
     Marquee,
     Draw(ShapeKind),
+    /// Text tool: a click makes an auto-width box, a drag sets the wrap width.
+    Text,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,12 +120,52 @@ pub struct Input {
     mods: Mods,
     /// Last cursor position, logical pixels.
     cursor: Point,
+    /// Where and when the last click (press and release without a drag) ended.
+    last_click: Option<(Point, Instant)>,
+    /// Set when the properties panel's text field should take the keyboard (a new text node,
+    /// or a double-click on one); the app clears it once a UI frame has seen it.
+    pub focus_text: bool,
 }
 
 impl Input {
     pub fn new(editor: Editor, view: Viewport) -> Self {
         let mods = Mods::default();
-        Self { editor, view, tool: Tool::Select, gesture: Gesture::Idle, space: false, mods, cursor: Point::ZERO }
+        Self {
+            editor,
+            view,
+            tool: Tool::Select,
+            gesture: Gesture::Idle,
+            space: false,
+            mods,
+            cursor: Point::ZERO,
+            last_click: None,
+            focus_text: false,
+        }
+    }
+
+    /// Commits an open text-edit session (an empty text node is deleted with it). While a
+    /// session is open the editor ignores clicks, drags, undo and commands, so this runs
+    /// before every canvas press, canvas key and tool change here, and before every UI
+    /// action except text edits (`App::apply`).
+    pub fn end_text_edit(&mut self) {
+        self.editor.commit_text_edit();
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.end_text_edit();
+        self.tool = tool;
+    }
+
+    /// Cursor position and the size being dragged, for the status bar; `None` when no left
+    /// drag is in progress.
+    pub fn status(&self) -> Option<String> {
+        let Gesture::Left { start, press, dragging: true, .. } = self.gesture else { return None };
+        let at = self.world(self.cursor);
+        let size = match press {
+            Press::Move { .. } | Press::Resize(_) => self.editor.selection_bounds()?.size(),
+            _ => Rect::from_points(self.world(start), at).size(),
+        };
+        Some(format!("X {:.0}  Y {:.0}   {:.0} × {:.0}", at.x, at.y, size.width, size.height))
     }
 
     /// Tool, zoom and undo/redo state as text (the window title before the UI panels).
@@ -140,6 +189,7 @@ impl Input {
                 Press::Marquee => o.marquee = Some(rect),
                 Press::Draw(ShapeKind::Rectangle) => o.draft = Some(Draft::Rectangle(rect)),
                 Press::Draw(ShapeKind::Ellipse) => o.draft = Some(Draft::Ellipse(rect)),
+                Press::Text => o.draft = Some(Draft::Rectangle(rect)),
                 // Exactly the segment pointer_up will create.
                 Press::Draw(ShapeKind::Line) => {
                     let a = self.world(start);
@@ -188,6 +238,7 @@ impl Input {
         if self.gesture != Gesture::Idle {
             return false;
         }
+        self.end_text_edit();
         if button == Button::Middle || self.space {
             self.gesture = Gesture::Pan(button);
             return false;
@@ -197,6 +248,7 @@ impl Input {
             Tool::Rectangle => Press::Draw(ShapeKind::Rectangle),
             Tool::Ellipse => Press::Draw(ShapeKind::Ellipse),
             Tool::Line => Press::Draw(ShapeKind::Line),
+            Tool::Text => Press::Text,
             Tool::Select => self.select_press(world, mods.shift),
         };
         self.gesture = Gesture::Left { start: screen, press, dragging: false, shift: mods.shift };
@@ -254,6 +306,9 @@ impl Input {
                 if matches!(press, Press::Move { .. } | Press::Resize(_)) {
                     self.editor.update_drag(self.world(screen) - self.world(start));
                 }
+                if matches!(press, Press::Resize(_)) {
+                    text::fit_heights(&mut self.editor);
+                }
                 true
             }
         }
@@ -266,6 +321,7 @@ impl Input {
             Gesture::Left { start, press, dragging, shift } if button == Button::Left => {
                 self.gesture = Gesture::Idle;
                 let (a, b) = (self.world(start), self.world(screen));
+                let double = !dragging && self.double_click(screen);
                 match (press, dragging) {
                     (Press::Move { .. } | Press::Resize(_), true) => self.editor.end_drag(),
                     (Press::Move { reclick: true }, false) => self.editor.click(a, self.px_to_world(HIT_PX), shift),
@@ -279,13 +335,44 @@ impl Input {
                         self.editor.add_shape(kind, Rect::from_points(a, b));
                         self.tool = Tool::Select;
                     }
+                    (Press::Text, _) => {
+                        let r = Rect::from_points(a, b);
+                        let width = dragging.then_some(r.width());
+                        let at = if dragging { r.origin() } else { a };
+                        self.focus_text = text::create(&mut self.editor, at, width).is_some();
+                        self.tool = Tool::Select;
+                    }
                     _ => {}
+                }
+                if double && matches!(press, Press::Move { .. }) {
+                    self.open_text_at(a);
                 }
                 return true;
             }
             _ => {}
         }
         false
+    }
+
+    /// True when a click released at `screen` follows the previous one closely enough to
+    /// make a double-click; remembers this click otherwise.
+    fn double_click(&mut self, screen: Point) -> bool {
+        let now = Instant::now();
+        let double = self.last_click.is_some_and(|(p, t)| {
+            now.duration_since(t) <= DOUBLE_CLICK && (p - screen).hypot() <= DOUBLE_CLICK_PX
+        });
+        self.last_click = (!double).then_some((screen, now));
+        double
+    }
+
+    /// Double-click with Select: a text node under `world` is selected and its text field
+    /// asked to take the keyboard.
+    fn open_text_at(&mut self, world: Point) {
+        let hit = hit_test(self.editor.doc(), world, self.px_to_world(HIT_PX));
+        if let Some(id) = hit.filter(|id| text::text_props(&self.editor, *id).is_some()) {
+            self.editor.select_ids(&[id], false);
+            self.focus_text = true;
+        }
     }
 
     /// Cancels any gesture in progress; used for Esc and when the window loses focus.
@@ -308,6 +395,7 @@ impl Input {
     }
 
     pub fn key(&mut self, key: KeyIn, mods: Mods) -> bool {
+        self.end_text_edit();
         let step = if mods.shift { 10.0 } else { 1.0 };
         match key {
             KeyIn::Escape => {
@@ -339,6 +427,7 @@ impl Input {
             'r' => Tool::Rectangle,
             'o' => Tool::Ellipse,
             'l' => Tool::Line,
+            't' => Tool::Text,
             '1'..='6' => {
                 let [r, g, b] = PALETTE[c as usize - '1' as usize];
                 let f = |v: u8| f32::from(v) / 255.0;
