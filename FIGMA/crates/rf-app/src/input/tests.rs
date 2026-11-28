@@ -297,3 +297,32 @@ fn escape_clears_selection_select_all_duplicate_and_title_zoom() {
     i.view.zoom = 2.5;
     assert!(i.title().contains("250%"), "{}", i.title());
 }
+
+#[test]
+fn file_shortcuts_map_to_actions() {
+    let both = Mods { shift: true, ctrl: true };
+    let c = KeyIn::Char;
+    assert_eq!(file_action(c('s'), CTRL), Some(FileAction::Save));
+    assert_eq!(file_action(c('s'), both), Some(FileAction::SaveAs));
+    assert_eq!(file_action(c('o'), CTRL), Some(FileAction::Open));
+    assert_eq!(file_action(c('n'), CTRL), Some(FileAction::New));
+    assert_eq!(file_action(c('e'), both), Some(FileAction::ExportPng));
+    // Not mapped: no Ctrl, wrong Shift state, other keys.
+    assert_eq!(file_action(c('s'), NONE), None);
+    assert_eq!(file_action(c('s'), SHIFT), None);
+    assert_eq!(file_action(c('o'), both), None);
+    assert_eq!(file_action(c('n'), both), None);
+    assert_eq!(file_action(c('e'), CTRL), None);
+    assert_eq!(file_action(c('z'), CTRL), None);
+    assert_eq!(file_action(KeyIn::Delete, CTRL), None);
+}
+
+#[test]
+fn file_shortcuts_do_not_change_tool_or_document() {
+    // The app handles these before `key`; if one reached `key` it must be inert, not 'o' = Ellipse.
+    let (mut i, _, _) = setup();
+    assert!(!i.key(KeyIn::Char('o'), CTRL));
+    assert!(!i.key(KeyIn::Char('n'), CTRL));
+    assert_eq!(i.tool, Tool::Select);
+    assert!(!i.editor.is_dirty());
+}

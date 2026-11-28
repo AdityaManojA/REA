@@ -58,6 +58,31 @@ pub enum KeyIn {
     Down,
 }
 
+/// A file command for the app to perform; the state machine itself never touches dialogs or disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileAction {
+    Save,
+    SaveAs,
+    Open,
+    New,
+    ExportPng,
+}
+
+/// Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N, Ctrl+Shift+E.
+pub fn file_action(key: KeyIn, mods: Mods) -> Option<FileAction> {
+    if !mods.ctrl {
+        return None;
+    }
+    match (key, mods.shift) {
+        (KeyIn::Char('s'), false) => Some(FileAction::Save),
+        (KeyIn::Char('s'), true) => Some(FileAction::SaveAs),
+        (KeyIn::Char('o'), false) => Some(FileAction::Open),
+        (KeyIn::Char('n'), false) => Some(FileAction::New),
+        (KeyIn::Char('e'), true) => Some(FileAction::ExportPng),
+        _ => None,
+    }
+}
+
 /// What a left press will do once it becomes a drag (or a click).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Press {

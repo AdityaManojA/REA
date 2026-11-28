@@ -149,6 +149,9 @@ pub struct Editor {
     undo: Vec<Step>,
     redo: Vec<Step>,
     drag: Option<Drag>,
+    /// Undo-stack length at the last save/load; `None` once a new edit has discarded that
+    /// state from history (it can no longer be reached by undo/redo).
+    saved: Option<usize>,
 }
 
 fn invertible(a: Affine) -> bool {
@@ -188,7 +191,24 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2) -> (Affine, f64, f64) {
 
 impl Editor {
     pub fn new(doc: Document) -> Self {
-        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None }
+        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, saved: Some(0) }
+    }
+
+    /// Swaps in `doc` (a freshly opened or new file): clears selection, history and any drag;
+    /// the editor is clean afterwards.
+    pub fn replace_document(&mut self, doc: Document) {
+        *self = Editor::new(doc);
+    }
+
+    /// True when the document differs from the last saved/loaded state. Undoing back to
+    /// that state is clean again.
+    pub fn is_dirty(&self) -> bool {
+        self.saved != Some(self.undo.len())
+    }
+
+    /// Records the current state as the saved one.
+    pub fn mark_saved(&mut self) {
+        self.saved = Some(self.undo.len());
     }
 
     pub fn doc(&self) -> &Document {
@@ -413,6 +433,10 @@ impl Editor {
     fn commit(&mut self, ops: Vec<Op>, selection_before: Vec<NodeId>, selection_after: Vec<NodeId>) {
         if ops.is_empty() {
             return;
+        }
+        // Committing after an undo drops the redo steps; a saved state beyond this point is gone.
+        if self.saved.is_some_and(|n| n > self.undo.len()) {
+            self.saved = None;
         }
         self.undo.push(Step { ops, selection_before, selection_after });
         self.redo.clear();

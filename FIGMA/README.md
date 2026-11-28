@@ -1,13 +1,13 @@
 # rf
 
 An original vector design editor written in Rust. Status: **phase 2: select, move,
-resize, create shapes, delete, undo**. Opens the demo document in a window (vello on wgpu).
-No file I/O, no toolbar or panels yet; the current tool, zoom and undo/redo availability
-are shown in the window title.
+resize, create shapes, delete, undo, save/open, PNG export**. Opens the demo document in a
+window (vello on wgpu). No toolbar or panels yet; the file name (`*` = unsaved changes),
+tool, zoom and undo/redo availability are shown in the window title.
 
 Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `rf-editor`
 (selection, drags, commands, undo), `rf-render` (document and overlay to vello, GPU),
-`rf-app` (the `rf` window and input).
+`rf-io` (`.rf` files, PNG encoding), `rf-app` (the `rf` window, input and file dialogs).
 
 ## Build and run on Windows 11
 
@@ -31,11 +31,20 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Delete / Backspace | Delete selection |
 | Ctrl+A; Ctrl+D | Select all shapes (not artboards); duplicate offset by 10,10 |
 | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo |
+| Ctrl+S; Ctrl+Shift+S | Save (asks for a file the first time); Save As |
+| Ctrl+O; Ctrl+N | Open a `.rf` file; new document with one white 800×600 artboard |
+| Ctrl+Shift+E | Export PNG: all visible shapes at 2× on a transparent background, sides capped at 8192 px |
 | Arrow keys (Shift = ×10) | Nudge 1 world unit |
 | `1`–`6` | Fill: #1A1A1A, #FFFFFF, #E63836, #33A854, #1F78E6, #FAC22E |
 | Middle drag, Space + drag | Pan (Space takes priority over tools) |
 | Wheel; Shift + wheel; touchpad scroll | Pan vertically; horizontally; both |
 | Ctrl + wheel, pinch | Zoom about the cursor |
+
+Open, New and closing the window ask first when there are unsaved changes (Yes = save,
+No = discard, Cancel = stay). File errors are shown in a dialog and leave the document as is.
+
+`.rf` files are JSON: `{"format": "rf", "version": 1, "document": {...}}`. Files with another
+version are refused rather than guessed at; saves are atomic (temp file, then rename).
 
 An artboard is a frame directly under the document root: its empty area acts as canvas.
 Limitations: resizing a rotated shape skews it (lines are rebuilt and stay plain
@@ -43,6 +52,8 @@ segments); shapes are not re-parented when moved in or out of an artboard.
 
 ## Not verified
 
+- File dialogs, the unsaved-changes prompt and PNG export have not been run on Windows
+  (only the logic and the offscreen render are tested, on Linux).
 - On-screen editing has not been run: it was developed on a headless Linux machine.
   Input logic is unit-tested without a window; phase 1 (view, pan, zoom) ran on Windows.
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.

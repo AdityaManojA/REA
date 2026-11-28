@@ -93,3 +93,33 @@ fn offscreen_overlay_selection_outline() {
     assert_eq!(px(25, 25), [255, 0, 0, 255], "interior is untouched");
     assert_eq!(px(25, 10), [255, 255, 255, 255], "top-middle handle is white");
 }
+
+/// Finding: `render_offscreen` returns STRAIGHT (non-premultiplied) alpha. A 50%-alpha red
+/// rectangle over a transparent background reads back as (255, 0, 0, ~128); premultiplied
+/// would be (~128, 0, 0, ~128). So its output can go straight to `write_png`.
+#[test]
+fn offscreen_output_is_straight_alpha() {
+    let mut doc = Document::new(1);
+    let root = doc.root();
+    let mut n = NewNode::new(NodeKind::RoundedRectangle, "half", Size::new(30.0, 30.0));
+    n.fills = vec![Paint::Solid(RfColor { r: 1.0, g: 0.0, b: 0.0, a: 0.5 })];
+    doc.insert(root, 0, n).unwrap();
+    let mut scene = Scene::new();
+    build_scene(&doc, &VIEW, &mut scene);
+    let clear = vello::peniko::Color::from_rgba8(0, 0, 0, 0);
+    let pixels = match render_offscreen(BackendChoice::Auto, &scene, 64, 64, clear) {
+        Ok(p) => p,
+        Err(RenderError::NoAdapter(_)) => {
+            println!("SKIPPED: no GPU adapter");
+            return;
+        }
+        Err(e) => panic!("offscreen render failed: {e}"),
+    };
+    let px = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+    let [r, g, b, a] = <[u8; 4]>::try_from(px(15, 15)).unwrap();
+    println!("pixel = {:?}", [r, g, b, a]);
+    assert!((i32::from(a) - 128).abs() <= 1, "alpha {a}");
+    assert!(r >= 254, "red {r}: straight alpha keeps 255, premultiplied would be ~128");
+    assert_eq!((g, b), (0, 0));
+    assert_eq!(px(50, 50)[3], 0, "outside the shape stays fully transparent");
+}

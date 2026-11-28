@@ -775,3 +775,54 @@ fn duplicate_offsets_copies_as_one_step() {
     assert!(e.redo());
     assert_eq!(snapshot(e.doc()), full);
 }
+
+#[test]
+fn dirty_tracks_undo_position_and_saves() {
+    let (mut e, a, _) = two();
+    assert!(!e.is_dirty(), "fresh editor is clean");
+    e.click(Point::new(5.0, 5.0), 1.0, false);
+    assert_eq!(e.selection(), &[a]);
+    assert!(!e.is_dirty(), "selection is not an edit");
+    e.nudge(Vec2::new(1.0, 0.0));
+    assert!(e.is_dirty());
+    e.mark_saved();
+    assert!(!e.is_dirty());
+    e.nudge(Vec2::new(1.0, 0.0));
+    assert!(e.is_dirty());
+    assert!(e.undo());
+    assert!(!e.is_dirty(), "undo back to the saved state is clean");
+    assert!(e.undo());
+    assert!(e.is_dirty(), "undo past the saved state is dirty");
+    assert!(e.redo());
+    assert!(!e.is_dirty(), "redo to the saved state is clean");
+}
+
+#[test]
+fn dirty_after_edit_that_discards_the_saved_state() {
+    let (mut e, a, _) = two();
+    e.click(Point::new(5.0, 5.0), 1.0, false);
+    assert_eq!(e.selection(), &[a]);
+    e.nudge(Vec2::new(1.0, 0.0));
+    e.nudge(Vec2::new(1.0, 0.0));
+    e.mark_saved(); // saved at 2 steps
+    assert!(e.undo() && e.undo());
+    e.nudge(Vec2::new(0.0, 5.0)); // 1 step again, different content, redo dropped
+    e.nudge(Vec2::new(0.0, 5.0)); // 2 steps: same length as the saved state, not the same state
+    assert!(e.is_dirty());
+    e.mark_saved();
+    assert!(!e.is_dirty());
+}
+
+#[test]
+fn replace_document_resets_selection_history_and_dirty() {
+    let (mut e, a, _) = two();
+    e.click(Point::new(5.0, 5.0), 1.0, false);
+    assert_eq!(e.selection(), &[a]);
+    e.nudge(Vec2::new(1.0, 0.0));
+    assert!(e.is_dirty() && e.can_undo());
+    e.replace_document(Document::new(2));
+    assert!(e.selection().is_empty());
+    assert!(!e.can_undo() && !e.can_redo());
+    assert!(!e.is_dirty());
+    assert_eq!(e.doc().len(), 1);
+}

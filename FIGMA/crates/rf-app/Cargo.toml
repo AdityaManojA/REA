@@ -16,3 +16,13 @@ rf-editor = { path = "../rf-editor" }
 kurbo.workspace = true
 vello.workspace = true
 winit.workspace = true
+rf-io = { path = "../rf-io" }
+
+# Native file dialogs. Windows needs no backend feature, so default features are off there
+# (`common-controls-v6`, custom button text, needs a manifest: off, stock Yes/No/Cancel used).
+# Other platforms must pick a backend; only the xdg portal one, for headless builds.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+
+[target.'cfg(not(windows))'.dependencies]
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }

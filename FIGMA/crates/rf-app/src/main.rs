@@ -3,12 +3,16 @@
 //!
 //! Redraws happen only when input changes something or the window changes.
 
+mod export;
+mod files;
 mod input;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use input::{Button, Input, KeyIn, Mods};
+use files::Unsaved;
+use input::{file_action, Button, FileAction, Input, KeyIn, Mods, Tool};
 use kurbo::{Point, Vec2};
 use rf_editor::Editor;
 use rf_render::{build_overlay, build_scene, demo_document, BackendChoice, Renderer};
@@ -37,14 +41,17 @@ struct App {
     error: Option<String>,
     modifiers: ModifiersState,
     title: String,
+    /// File the document was opened from or last saved to; `None` for an unsaved new document.
+    path: Option<PathBuf>,
+    /// Set when a blocking dialog ran during this event; see `after_dialogs`.
+    dialog_shown: bool,
 }
 
 impl App {
     fn new(backend: BackendChoice) -> Self {
-        let view = Viewport { pan: Vec2::new(40.0, 40.0), zoom: 1.0 };
         Self {
             backend,
-            input: Input::new(Editor::new(demo_document()), view),
+            input: Input::new(Editor::new(demo_document()), initial_view()),
             scale: 1.0,
             scene: Scene::new(),
             window: None,
@@ -52,6 +59,8 @@ impl App {
             error: None,
             modifiers: ModifiersState::empty(),
             title: String::new(),
+            path: None,
+            dialog_shown: false,
         }
     }
 
@@ -70,6 +79,122 @@ impl App {
         Mods { shift: self.modifiers.shift_key(), ctrl: self.modifiers.control_key() }
     }
 
+    /// The window as a dialog parent. Every dialog goes through here so `after_dialogs` knows.
+    fn dialog_parent(&mut self) -> Option<Arc<Window>> {
+        self.dialog_shown = true;
+        self.window.clone()
+    }
+
+    fn error_dialog(&mut self, text: String) {
+        let w = self.dialog_parent();
+        files::show_error(w.as_deref(), &text);
+    }
+
+    /// Dialogs swallow key and focus events, so keys released meanwhile were never seen: reset
+    /// modifiers and gestures as focus loss does. Only after a dialog ran, otherwise a Ctrl
+    /// that is still held would be forgotten.
+    fn after_dialogs(&mut self) -> bool {
+        if !std::mem::take(&mut self.dialog_shown) {
+            return false;
+        }
+        self.modifiers = ModifiersState::empty();
+        self.input.blur();
+        true
+    }
+
+    /// Saves to the current path, or asks for one (always when `save_as`). True when saved.
+    fn save(&mut self, save_as: bool) -> bool {
+        let path = match &self.path {
+            Some(p) if !save_as => p.clone(),
+            current => {
+                let name = files::default_file_name(current.as_deref(), rf_io::FILE_EXTENSION);
+                let w = self.dialog_parent();
+                match files::pick_save(w.as_deref(), &name) {
+                    Some(p) => p,
+                    None => return false,
+                }
+            }
+        };
+        match rf_io::save_document(self.input.editor.doc(), &path) {
+            Ok(()) => {
+                self.input.editor.mark_saved();
+                self.path = Some(path);
+                true
+            }
+            Err(e) => {
+                self.error_dialog(format!("Could not save {}:\n\n{e}", path.display()));
+                false
+            }
+        }
+    }
+
+    /// True when it is fine to replace or close the document: it is clean, or the user chose
+    /// Don't save, or chose Save and the save worked.
+    fn confirm_discard(&mut self) -> bool {
+        if !self.input.editor.is_dirty() {
+            return true;
+        }
+        let name = files::display_name(self.path.as_deref());
+        let w = self.dialog_parent();
+        match files::confirm_unsaved(w.as_deref(), &name) {
+            Unsaved::Save => self.save(false),
+            Unsaved::Discard => true,
+            Unsaved::Cancel => false,
+        }
+    }
+
+    fn install(&mut self, doc: rf_model::Document, path: Option<PathBuf>) {
+        self.input.editor.replace_document(doc);
+        self.input.view = initial_view();
+        self.input.tool = Tool::Select;
+        self.path = path;
+    }
+
+    fn open(&mut self) {
+        if !self.confirm_discard() {
+            return;
+        }
+        let w = self.dialog_parent();
+        let Some(path) = files::pick_open(w.as_deref()) else { return };
+        match rf_io::load_document(&path) {
+            Ok(doc) => self.install(doc, Some(path)),
+            Err(e) => self.error_dialog(format!("Could not open {}:\n\n{e}", path.display())),
+        }
+    }
+
+    fn export_png(&mut self) {
+        let w = self.dialog_parent();
+        if rf_io::export_bounds(self.input.editor.doc()).is_none() {
+            return files::show_info(w.as_deref(), "Nothing to export");
+        }
+        let name = files::default_file_name(self.path.as_deref(), "png");
+        let Some(path) = files::pick_png(w.as_deref(), &name) else { return };
+        let img = match export::render_export(self.input.editor.doc(), self.backend) {
+            Ok(img) => img,
+            Err(e) => return self.error_dialog(e.to_string()),
+        };
+        match rf_io::write_png(&path, img.width, img.height, &img.rgba) {
+            Ok(()) => files::show_info(w.as_deref(), &format!("Exported {} to {}", img.describe(), path.display())),
+            Err(e) => self.error_dialog(format!("Could not write {}:\n\n{e}", path.display())),
+        }
+    }
+
+    fn run_file_action(&mut self, action: FileAction) {
+        // Never write or replace a document that is mid-drag.
+        self.input.cancel();
+        match action {
+            FileAction::Save => _ = self.save(false),
+            FileAction::SaveAs => _ = self.save(true),
+            FileAction::Open => self.open(),
+            FileAction::New => {
+                if self.confirm_discard() {
+                    self.install(files::new_document(), None);
+                }
+            }
+            FileAction::ExportPng => self.export_png(),
+        }
+    }
+
     fn render(&mut self, event_loop: &ActiveEventLoop) {
         let Some(renderer) = &mut self.renderer else { return };
         let view = self.input.view;
@@ -80,7 +205,7 @@ impl App {
         if let Err(e) = renderer.render(&self.scene, BACKGROUND) {
             return self.fail(event_loop, e.to_string());
         }
-        let title = self.input.title();
+        let title = files::window_title(self.path.as_deref(), self.input.editor.is_dirty(), &self.input.title());
         if title != self.title {
             if let Some(w) = &self.window {
                 w.set_title(&title);
@@ -88,6 +213,10 @@ impl App {
             self.title = title;
         }
     }
+}
+
+fn initial_view() -> Viewport {
+    Viewport { pan: Vec2::new(40.0, 40.0), zoom: 1.0 }
 }
 
 /// Wheel delta in logical pixels. A notched wheel scrolls `LINE_PX` per notch, vertically,
@@ -144,7 +273,9 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let changed = match event {
             WindowEvent::CloseRequested => {
-                event_loop.exit();
+                if self.confirm_discard() {
+                    event_loop.exit();
+                }
                 false
             }
             WindowEvent::Resized(size) => {
@@ -173,7 +304,15 @@ impl ApplicationHandler for App {
                     false
                 } else {
                     match key_in(&event.logical_key) {
-                        Some(k) if pressed => self.input.key(k, self.mods()),
+                        Some(k) if pressed => match file_action(k, self.mods()) {
+                            // Held keys repeat; one press must open one dialog.
+                            Some(_) if event.repeat => false,
+                            Some(a) => {
+                                self.run_file_action(a);
+                                true
+                            }
+                            None => self.input.key(k, self.mods()),
+                        },
                         _ => false,
                     }
                 }
@@ -209,7 +348,8 @@ impl ApplicationHandler for App {
             WindowEvent::PinchGesture { delta, .. } => self.input.pinch(delta),
             _ => false,
         };
-        if changed {
+        let after_dialog = self.after_dialogs();
+        if changed || after_dialog {
             self.redraw();
         }
     }
