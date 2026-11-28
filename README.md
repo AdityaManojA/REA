@@ -16,4 +16,4 @@ findings.
 ## Status
 
 - Research: desktop shell analysed. The editor engine was not observable from the installed app.
-- Build: phase 3 of 4 is in `FIGMA/`: canvas, select, move, resize, shape and line tools, delete, undo, save, open and PNG export. It builds and runs on Windows 11 with the MSVC toolchain; file dialogs have not yet been tried on screen.
+- Build: phase 4 of 4 is in `FIGMA/`: an interface (toolbar, top bar, properties panel, layers list) and text nodes in the engine, on top of the editing, save, open and export features. The interface and text have not yet been tried on screen; a Text tool is still to be connected.

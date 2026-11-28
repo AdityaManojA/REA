@@ -119,6 +119,8 @@ impl Input {
         Self { editor, view, tool: Tool::Select, gesture: Gesture::Idle, space: false, mods, cursor: Point::ZERO }
     }
 
+    /// Tool, zoom and undo/redo state as text (the window title before the UI panels).
+    #[cfg(test)]
     pub fn title(&self) -> String {
         let mut t = format!("rf — {:?} — {:.0}%", self.tool, self.view.zoom * 100.0);
         if self.editor.can_undo() {

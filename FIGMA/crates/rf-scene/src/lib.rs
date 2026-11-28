@@ -47,7 +47,7 @@ pub fn draw_order(doc: &Document) -> Vec<NodeId> {
 }
 
 /// Front-most visible, unlocked node hit by `world_point`. A node is hit when it has a fill
-/// and its outline contains the point, or when the point is within half a stroke width
+/// (or is text: glyphs count as filled) and its outline contains the point, or when the point is within half a stroke width
 /// plus `tolerance` (world units) of the outline. Lines count as stroked even with no stroke.
 /// Top-level frames (artboards) are hit only on their outline, never by their interior, so
 /// pressing on an artboard's empty area reaches the canvas. The root is never returned.
@@ -67,8 +67,9 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
         let path = local_path(node);
         let is_line = matches!(node.props, NodeProps::Line);
         let artboard = is_top_level_frame(doc, id);
+        let filled = !node.fills.is_empty() || matches!(node.props, NodeProps::Text(_));
 
-        if !is_line && !artboard && !node.fills.is_empty() && path.contains(p) {
+        if !is_line && !artboard && filled && path.contains(p) {
             return Some(id);
         }
         let stroke_w = node.strokes.iter().map(|s| s.width).fold(0.0_f64, f64::max);
@@ -251,6 +252,19 @@ mod tests {
         let e = d.insert(g, 0, e).unwrap();
         assert_eq!(hit_test(&d, Point::new(10.0, 10.0), 0.0), None); // hollow center
         assert_eq!(hit_test(&d, Point::new(0.5, 10.0), 0.0), Some(e)); // on the ring
+    }
+
+    #[test]
+    fn text_box_is_hit_anywhere_even_without_fill() {
+        let mut d = Document::new(1);
+        let mut t = NewNode::new(NodeKind::Text, "t", kurbo::Size::new(100.0, 30.0));
+        t.transform = Affine::translate((10.0, 20.0));
+        let t = d.insert(d.root(), 0, t).unwrap();
+        assert!(d.get(t).unwrap().fills.is_empty());
+        assert_eq!(hit_test(&d, Point::new(105.0, 45.0), 0.0), Some(t), "blank area inside the box");
+        assert_eq!(hit_test(&d, Point::new(60.0, 21.0), 0.0), Some(t));
+        assert_eq!(hit_test(&d, Point::new(115.0, 45.0), 0.0), None);
+        assert_eq!(hit_test(&d, Point::new(60.0, 55.0), 0.0), None);
     }
 
     #[test]

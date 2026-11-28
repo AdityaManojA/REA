@@ -1,0 +1,461 @@
+//! Properties-panel edits, made only with existing `rf_editor::Editor` calls, with one undo
+//! step per gesture (a whole drag on a number or in a colour picker, or one typed value).
+//!
+//! - Geometry (X, Y, W, H of the selection bounds) uses the editor's own drag: `begin_move` or
+//!   `begin_resize`, `update_drag` with the total change, `end_drag` when the gesture ends.
+//! - Paint has no begin/commit pair in the editor, so each change within a gesture first
+//!   undoes the gesture's previous step (only when the document still shows exactly what that
+//!   step set) and then applies the new value: the gesture leaves one step behind.
+
+use kurbo::{Rect, Vec2};
+use rf_editor::{Editor, Handle};
+use rf_model::{Color, Node, NodeId, NodeProps, Paint, Stroke};
+use rf_scene::world_transform;
+
+/// Width of a stroke turned on from the panel, and of a stroke given a colour when none of
+/// the selection has one.
+pub const DEFAULT_STROKE_WIDTH: f64 = 1.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    X,
+    Y,
+    W,
+    H,
+}
+
+/// A property across the selection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Value<T> {
+    /// No selected node has the property.
+    None,
+    Same(T),
+    Mixed,
+}
+
+/// `Same` when every item is equal, `Mixed` when two differ, `None` when there are none.
+pub fn common<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Value<T> {
+    let mut out = Value::None;
+    for v in items {
+        match &out {
+            Value::None => out = Value::Same(v),
+            Value::Same(s) if *s == v => {}
+            _ => return Value::Mixed,
+        }
+    }
+    out
+}
+
+/// What the properties panel shows for the current selection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub count: usize,
+    /// World units; X/Y/W/H edit these.
+    pub bounds: Rect,
+    /// Degrees, from each node's world transform. Read-only.
+    pub rotation: Value<f64>,
+    /// First fill's colour, `None` inside `Same` = no fill.
+    pub fill: Value<Option<Color>>,
+    pub stroke_on: Value<bool>,
+    /// Over the stroked nodes only.
+    pub stroke_color: Value<Color>,
+    pub stroke_width: Value<f64>,
+    /// Over rounded rectangles only; all four corners equal, else `Mixed`. Read-only.
+    pub radius: Value<f64>,
+}
+
+fn selected_nodes(ed: &Editor) -> Vec<&Node> {
+    let doc = ed.doc();
+    ed.selection().iter().filter(|id| **id != doc.root()).filter_map(|id| doc.get(*id)).collect()
+}
+
+fn solid(p: &Paint) -> Color {
+    match p {
+        Paint::Solid(c) => *c,
+    }
+}
+
+/// `None` when nothing is selected.
+pub fn summarize(ed: &Editor) -> Option<Summary> {
+    let nodes = selected_nodes(ed);
+    let bounds = ed.selection_bounds()?;
+    let doc = ed.doc();
+    let rotation = common(nodes.iter().filter_map(|n| world_transform(doc, n.id)).map(|t| {
+        let c = t.as_coeffs();
+        // Rounded so float noise does not read as "Mixed".
+        (c[1].atan2(c[0]).to_degrees() * 100.0).round() / 100.0
+    }));
+    let stroked = || nodes.iter().filter_map(|n| n.strokes.first());
+    let radius = common(nodes.iter().filter_map(|n| match n.props {
+        NodeProps::RoundedRect { radii } => Some(radii),
+        _ => None,
+    }));
+    let radius = match radius {
+        Value::Same(r) if r.iter().all(|v| *v == r[0]) => Value::Same(r[0]),
+        Value::Same(_) | Value::Mixed => Value::Mixed,
+        Value::None => Value::None,
+    };
+    Some(Summary {
+        count: nodes.len(),
+        bounds,
+        rotation,
+        fill: common(nodes.iter().map(|n| n.fills.first().map(solid))),
+        stroke_on: common(nodes.iter().map(|n| !n.strokes.is_empty())),
+        stroke_color: common(stroked().map(|s| solid(&s.paint))),
+        stroke_width: common(stroked().map(|s| s.width)),
+        radius,
+    })
+}
+
+/// A paint change for every selected node.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PaintEdit {
+    Fill(Color),
+    /// On with the current colour/width (or black, `DEFAULT_STROKE_WIDTH`), or off.
+    StrokeOn(bool),
+    /// Keeps the width of the first stroked node.
+    StrokeColor(Color),
+    /// Keeps the colour of the first stroked node.
+    StrokeWidth(f64),
+}
+
+type PaintState = Vec<(Vec<Paint>, Vec<Stroke>)>;
+
+fn paint_state(ed: &Editor) -> PaintState {
+    selected_nodes(ed).into_iter().map(|n| (n.fills.clone(), n.strokes.clone())).collect()
+}
+
+struct PaintGesture {
+    selection: Vec<NodeId>,
+    /// What this gesture's last step set, if it made one.
+    applied: Option<PaintState>,
+}
+
+/// In-progress property gesture, if any.
+#[derive(Default)]
+pub struct Props {
+    geometry: Option<(Field, Rect)>,
+    paint: Option<PaintGesture>,
+}
+
+impl Props {
+    /// Sets `field` of the selection bounds to `value`. `dragging`: more values of this
+    /// gesture follow; the step is committed by the first call with `dragging == false` or
+    /// by `end`. Ignored while a canvas drag is in progress.
+    pub fn set_geometry(&mut self, ed: &mut Editor, field: Field, value: f64, dragging: bool) {
+        if !value.is_finite() {
+            return;
+        }
+        self.end_paint();
+        if self.geometry.is_some_and(|(f, _)| f != field) {
+            self.end(ed);
+        }
+        let (_, start) = match self.geometry {
+            Some(g) => g,
+            None => {
+                if ed.is_dragging() {
+                    return;
+                }
+                let Some(start) = ed.selection_bounds() else { return };
+                match field {
+                    Field::X | Field::Y => ed.begin_move(),
+                    Field::W => ed.begin_resize(Handle::Right),
+                    Field::H => ed.begin_resize(Handle::Bottom),
+                }
+                if !ed.is_dragging() {
+                    return;
+                }
+                *self.geometry.insert((field, start))
+            }
+        };
+        let delta = match field {
+            Field::X => Vec2::new(value - start.x0, 0.0),
+            Field::Y => Vec2::new(0.0, value - start.y0),
+            Field::W => Vec2::new(value - start.width(), 0.0),
+            Field::H => Vec2::new(0.0, value - start.height()),
+        };
+        ed.update_drag(delta);
+        if !dragging {
+            self.end(ed);
+        }
+    }
+
+    /// Applies `edit` to the selection. `dragging` as in `set_geometry`.
+    pub fn set_paint(&mut self, ed: &mut Editor, edit: PaintEdit, dragging: bool) {
+        if matches!(edit, PaintEdit::StrokeWidth(w) if !w.is_finite() || w < 0.0) {
+            return;
+        }
+        self.end_geometry(ed);
+        if ed.is_dragging() {
+            return;
+        }
+        let now = paint_state(ed);
+        // Another change (a key, undo, a selection change) ended the gesture: keep its step.
+        if self.paint.as_ref().is_some_and(|g| g.selection != ed.selection() || g.applied.as_ref().is_some_and(|a| *a != now)) {
+            self.paint = None;
+        }
+        let gesture = self.paint.get_or_insert_with(|| PaintGesture { selection: ed.selection().to_vec(), applied: None });
+        if gesture.applied.take().is_some() {
+            ed.undo();
+        }
+        let before = paint_state(ed);
+        apply_paint(ed, edit);
+        let after = paint_state(ed);
+        gesture.applied = (after != before).then_some(after);
+        if !dragging {
+            self.paint = None;
+        }
+    }
+
+    /// Ends any gesture in progress, committing it.
+    pub fn end(&mut self, ed: &mut Editor) {
+        self.end_geometry(ed);
+        self.end_paint();
+    }
+
+    fn end_geometry(&mut self, ed: &mut Editor) {
+        if self.geometry.take().is_some() {
+            ed.end_drag();
+        }
+    }
+
+    fn end_paint(&mut self) {
+        self.paint = None;
+    }
+
+    /// Call once per frame: forgets a geometry gesture the editor no longer has (Esc or a
+    /// focus loss cancelled the drag).
+    pub fn sync(&mut self, ed: &Editor) {
+        if self.geometry.is_some() && !ed.is_dragging() {
+            self.geometry = None;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.geometry.is_some() || self.paint.is_some()
+    }
+}
+
+fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
+    let first = selected_nodes(ed).into_iter().find_map(|n| n.strokes.first().cloned());
+    let black = Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+    let base = first.unwrap_or(Stroke { paint: black, width: DEFAULT_STROKE_WIDTH });
+    match edit {
+        PaintEdit::Fill(c) => ed.set_fill(c),
+        PaintEdit::StrokeOn(true) => ed.set_stroke(Some(base)),
+        PaintEdit::StrokeOn(false) => ed.set_stroke(None),
+        PaintEdit::StrokeColor(c) => ed.set_stroke(Some(Stroke { paint: Paint::Solid(c), ..base })),
+        PaintEdit::StrokeWidth(width) => ed.set_stroke(Some(Stroke { width, ..base })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::{Affine, Point, Size};
+    use rf_model::{Document, NewNode, NodeKind};
+
+    fn rgb(r: f32, g: f32, b: f32) -> Color {
+        Color { r, g, b, a: 1.0 }
+    }
+
+    /// Two rectangles: a at (10,10) 20x20 grey fill, b at (100,10) 40x20 red fill + 2 px stroke.
+    fn setup() -> (Editor, NodeId, NodeId) {
+        let mut doc = Document::new(1);
+        let root = doc.root();
+        let mut a = NewNode::new(NodeKind::RoundedRectangle, "a", Size::new(20.0, 20.0));
+        a.transform = Affine::translate((10.0, 10.0));
+        a.fills = vec![Paint::Solid(rgb(0.5, 0.5, 0.5))];
+        let a = doc.insert(root, 0, a).unwrap();
+        let mut b = NewNode::new(NodeKind::RoundedRectangle, "b", Size::new(40.0, 20.0));
+        b.transform = Affine::translate((100.0, 10.0));
+        b.fills = vec![Paint::Solid(rgb(1.0, 0.0, 0.0))];
+        b.strokes = vec![Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 2.0 }];
+        let b = doc.insert(root, 1, b).unwrap();
+        let mut ed = Editor::new(doc);
+        ed.click(Point::new(15.0, 15.0), 0.0, false);
+        assert_eq!(ed.selection(), [a]);
+        (ed, a, b)
+    }
+
+    fn undo_depth(ed: &mut Editor) -> usize {
+        let mut n = 0;
+        while ed.undo() {
+            n += 1;
+        }
+        for _ in 0..n {
+            ed.redo();
+        }
+        n
+    }
+
+    #[test]
+    fn common_detects_mixed_values() {
+        assert_eq!(common(Vec::<i32>::new()), Value::None);
+        assert_eq!(common([3, 3, 3]), Value::Same(3));
+        assert_eq!(common([3, 4, 3]), Value::Mixed);
+    }
+
+    #[test]
+    fn summary_shows_mixed_values_across_a_multi_selection() {
+        let (mut ed, _, _) = setup();
+        let s = summarize(&ed).unwrap();
+        assert_eq!(s.fill, Value::Same(Some(rgb(0.5, 0.5, 0.5))));
+        assert_eq!(s.stroke_on, Value::Same(false));
+        assert_eq!(s.stroke_width, Value::None);
+        assert_eq!(s.radius, Value::Same(0.0));
+        assert_eq!(s.rotation, Value::Same(0.0));
+        ed.click(Point::new(110.0, 15.0), 0.0, true);
+        let s = summarize(&ed).unwrap();
+        assert_eq!(s.count, 2);
+        assert_eq!(s.bounds, Rect::new(10.0, 10.0, 140.0, 30.0));
+        assert_eq!(s.fill, Value::Mixed);
+        assert_eq!(s.stroke_on, Value::Mixed);
+        // Stroke colour/width come from the stroked node only.
+        assert_eq!(s.stroke_width, Value::Same(2.0));
+        assert_eq!(s.radius, Value::Same(0.0));
+        ed.clear_selection();
+        assert!(summarize(&ed).is_none());
+    }
+
+    #[test]
+    fn typed_geometry_is_one_step_each() {
+        let (mut ed, a, _) = setup();
+        let mut p = Props::default();
+        p.set_geometry(&mut ed, Field::X, 50.0, false);
+        assert_eq!(ed.selection_bounds(), Some(Rect::new(50.0, 10.0, 70.0, 30.0)));
+        p.set_geometry(&mut ed, Field::Y, 0.0, false);
+        p.set_geometry(&mut ed, Field::W, 60.0, false);
+        p.set_geometry(&mut ed, Field::H, 5.0, false);
+        assert_eq!(ed.selection_bounds(), Some(Rect::new(50.0, 0.0, 110.0, 5.0)));
+        // A single rectangle is resized by its size, not scaled.
+        assert_eq!(ed.doc().get(a).unwrap().size, Size::new(60.0, 5.0));
+        assert!(!p.is_active() && !ed.is_dragging());
+        assert_eq!(undo_depth(&mut ed), 4);
+        ed.undo();
+        assert_eq!(ed.selection_bounds(), Some(Rect::new(50.0, 0.0, 110.0, 20.0)));
+    }
+
+    #[test]
+    fn dragged_geometry_is_one_step_per_gesture() {
+        let (mut ed, _, _) = setup();
+        let mut p = Props::default();
+        for x in [11.0, 15.0, 30.0, 42.0] {
+            p.set_geometry(&mut ed, Field::X, x, true);
+        }
+        assert!(ed.is_dragging());
+        assert_eq!(ed.selection_bounds().unwrap().x0, 42.0);
+        p.end(&mut ed);
+        assert!(!ed.is_dragging());
+        assert_eq!(undo_depth(&mut ed), 1);
+        // Switching field mid-gesture commits the first and starts another.
+        p.set_geometry(&mut ed, Field::W, 25.0, true);
+        p.set_geometry(&mut ed, Field::W, 30.0, true);
+        p.set_geometry(&mut ed, Field::H, 40.0, false);
+        assert_eq!(ed.selection_bounds(), Some(Rect::new(42.0, 10.0, 72.0, 50.0)));
+        assert_eq!(undo_depth(&mut ed), 3);
+        ed.undo();
+        ed.undo();
+        ed.undo();
+        assert_eq!(ed.selection_bounds(), Some(Rect::new(10.0, 10.0, 30.0, 30.0)));
+    }
+
+    #[test]
+    fn multi_selection_geometry_moves_and_scales_the_union() {
+        let (mut ed, _, _) = setup();
+        ed.click(Point::new(110.0, 15.0), 0.0, true);
+        let mut p = Props::default();
+        p.set_geometry(&mut ed, Field::X, 0.0, false);
+        assert_eq!(ed.selection_bounds(), Some(Rect::new(0.0, 10.0, 130.0, 30.0)));
+        p.set_geometry(&mut ed, Field::W, 260.0, false);
+        let b = ed.selection_bounds().unwrap();
+        assert!((b.width() - 260.0).abs() < 1e-9 && b.x0.abs() < 1e-9);
+        assert_eq!(undo_depth(&mut ed), 2);
+    }
+
+    #[test]
+    fn cancelled_geometry_gesture_is_forgotten() {
+        let (mut ed, _, _) = setup();
+        let mut p = Props::default();
+        p.set_geometry(&mut ed, Field::X, 99.0, true);
+        ed.cancel_drag(); // what Esc / focus loss does
+        p.sync(&ed);
+        assert!(!p.is_active());
+        assert_eq!(ed.selection_bounds().unwrap().x0, 10.0);
+        assert_eq!(undo_depth(&mut ed), 0);
+    }
+
+    #[test]
+    fn colour_drag_is_one_step_and_undo_restores_the_original() {
+        let (mut ed, a, _) = setup();
+        let mut p = Props::default();
+        for v in [0.1, 0.2, 0.3, 0.4] {
+            p.set_paint(&mut ed, PaintEdit::Fill(rgb(v, 0.0, 0.0)), true);
+        }
+        p.set_paint(&mut ed, PaintEdit::Fill(rgb(0.9, 0.0, 0.0)), false);
+        assert_eq!(ed.doc().get(a).unwrap().fills, vec![Paint::Solid(rgb(0.9, 0.0, 0.0))]);
+        assert!(!p.is_active());
+        assert_eq!(undo_depth(&mut ed), 1);
+        ed.undo();
+        assert_eq!(ed.doc().get(a).unwrap().fills, vec![Paint::Solid(rgb(0.5, 0.5, 0.5))]);
+        assert!(!ed.is_dirty());
+    }
+
+    #[test]
+    fn a_gesture_back_to_the_start_leaves_no_step_and_never_undoes_older_work() {
+        let (mut ed, _, _) = setup();
+        let mut p = Props::default();
+        p.set_geometry(&mut ed, Field::X, 20.0, false); // an older step
+        p.set_paint(&mut ed, PaintEdit::Fill(rgb(1.0, 1.0, 0.0)), true);
+        p.set_paint(&mut ed, PaintEdit::Fill(rgb(0.5, 0.5, 0.5)), true);
+        p.set_paint(&mut ed, PaintEdit::Fill(rgb(0.5, 0.5, 0.5)), false);
+        assert_eq!(undo_depth(&mut ed), 1);
+        assert_eq!(ed.selection_bounds().unwrap().x0, 20.0);
+    }
+
+    #[test]
+    fn another_edit_mid_gesture_ends_it_and_keeps_both_steps() {
+        let (mut ed, a, _) = setup();
+        let mut p = Props::default();
+        p.set_paint(&mut ed, PaintEdit::Fill(rgb(1.0, 0.0, 0.0)), true);
+        ed.set_fill(rgb(0.0, 1.0, 0.0)); // e.g. the "4" key
+        p.set_paint(&mut ed, PaintEdit::Fill(rgb(0.0, 0.0, 1.0)), false);
+        assert_eq!(ed.doc().get(a).unwrap().fills, vec![Paint::Solid(rgb(0.0, 0.0, 1.0))]);
+        assert_eq!(undo_depth(&mut ed), 3);
+    }
+
+    #[test]
+    fn stroke_toggle_colour_and_width() {
+        let (mut ed, a, _) = setup();
+        let mut p = Props::default();
+        p.set_paint(&mut ed, PaintEdit::StrokeOn(true), false);
+        let black = Paint::Solid(rgb(0.0, 0.0, 0.0));
+        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![Stroke { paint: black.clone(), width: 1.0 }]);
+        for w in [1.5, 2.5, 4.0] {
+            p.set_paint(&mut ed, PaintEdit::StrokeWidth(w), true);
+        }
+        p.end(&mut ed);
+        p.set_paint(&mut ed, PaintEdit::StrokeColor(rgb(1.0, 0.0, 0.0)), false);
+        let red = Paint::Solid(rgb(1.0, 0.0, 0.0));
+        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![Stroke { paint: red, width: 4.0 }]);
+        p.set_paint(&mut ed, PaintEdit::StrokeWidth(f64::NAN), false);
+        p.set_paint(&mut ed, PaintEdit::StrokeOn(false), false);
+        assert!(ed.doc().get(a).unwrap().strokes.is_empty());
+        assert_eq!(undo_depth(&mut ed), 4);
+        ed.undo();
+        ed.undo();
+        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![Stroke { paint: black, width: 4.0 }]);
+    }
+
+    #[test]
+    fn stroke_width_on_a_mixed_selection_uses_the_stroked_nodes_colour() {
+        let (mut ed, a, b) = setup();
+        ed.click(Point::new(110.0, 15.0), 0.0, true);
+        let mut p = Props::default();
+        p.set_paint(&mut ed, PaintEdit::StrokeWidth(3.0), false);
+        let blue = Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 3.0 };
+        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![blue.clone()]);
+        assert_eq!(ed.doc().get(b).unwrap().strokes, vec![blue]);
+        assert_eq!(summarize(&ed).unwrap().stroke_on, Value::Same(true));
+    }
+}

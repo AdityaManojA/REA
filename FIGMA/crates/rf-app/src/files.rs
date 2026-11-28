@@ -26,9 +26,9 @@ pub fn display_name(path: Option<&Path>) -> String {
         .map_or_else(|| "Untitled".to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// `name`, `name*` when dirty, then the tool/zoom text.
-pub fn window_title(path: Option<&Path>, dirty: bool, tool_text: &str) -> String {
-    format!("{}{} — {tool_text}", display_name(path), if dirty { "*" } else { "" })
+/// `rf — name`, with `*` when dirty.
+pub fn window_title(path: Option<&Path>, dirty: bool) -> String {
+    format!("rf — {}{}", display_name(path), if dirty { "*" } else { "" })
 }
 
 /// The document's file name with `ext` in place of its extension ("Untitled" without a file).
@@ -129,9 +129,9 @@ mod tests {
     #[test]
     fn title_shows_name_and_dirty_star() {
         let p = Path::new("/tmp/work/logo.rf");
-        assert_eq!(window_title(None, false, "rf — Select"), "Untitled — rf — Select");
-        assert_eq!(window_title(Some(p), true, "rf — Select"), "logo.rf* — rf — Select");
-        assert_eq!(window_title(Some(p), false, "x"), "logo.rf — x");
+        assert_eq!(window_title(None, false), "rf — Untitled");
+        assert_eq!(window_title(Some(p), true), "rf — logo.rf*");
+        assert_eq!(window_title(Some(p), false), "rf — logo.rf");
     }
 
     #[test]

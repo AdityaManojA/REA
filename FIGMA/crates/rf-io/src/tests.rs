@@ -1,6 +1,6 @@
 use super::*;
 use kurbo::{Affine, BezPath, Size};
-use rf_model::{Color, NewNode, NodeKind, Paint, Stroke};
+use rf_model::{Color, NewNode, NodeKind, Paint, Stroke, TextAlign, TextProps};
 use serde_json::Value;
 
 fn sample() -> Document {
@@ -243,4 +243,78 @@ fn bounds_rotated_and_invisible() {
     assert!((r.x1 - s).abs() < 1e-6 && (r.y1 - 2.0 * s).abs() < 1e-6, "{r:?}");
     d.get_mut(a).unwrap().visible = false;
     assert_eq!(export_bounds(&d), None);
+}
+
+fn text_doc(props: TextProps) -> Document {
+    let mut d = Document::new(3);
+    let mut n = NewNode::new(NodeKind::Text, "t", Size::new(100.0, 20.0));
+    n.props = NodeProps::Text(props);
+    n.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
+    d.insert(d.root(), 0, n).unwrap();
+    d
+}
+
+/// JSON of the text node in a saved `text_doc`, for hand-editing.
+fn text_value(props: TextProps) -> Value {
+    serde_json::from_str(&document_to_string(&text_doc(props)).unwrap()).unwrap()
+}
+
+#[test]
+fn text_round_trips() {
+    for (content, fs, align) in [("Hi\nthere \u{e9}", 1.0, TextAlign::Right), ("", 2000.0, TextAlign::Center)] {
+        let d = text_doc(TextProps { content: content.into(), font_size: fs, align });
+        assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
+    }
+    let max = text_doc(TextProps::new("\u{e9}".repeat(rf_model::MAX_TEXT_CHARS), 12.0));
+    assert!(document_from_str(&document_to_string(&max).unwrap()).is_ok(), "limit counts chars, not bytes");
+}
+
+#[test]
+fn text_rejected_on_load() {
+    for fs in [0.0, 0.99, 2000.01, -5.0] {
+        let mut v = text_value(TextProps::new("x", 12.0));
+        nodes_mut(&mut v)[1]["props"]["Text"]["font_size"] = fs.into();
+        assert_invalid(load_value(&v));
+    }
+    let mut v = text_value(TextProps::new("x", 12.0));
+    nodes_mut(&mut v)[1]["props"]["Text"]["content"] = "a".repeat(rf_model::MAX_TEXT_CHARS + 1).into();
+    assert_invalid(load_value(&v));
+    let mut v = text_value(TextProps::new("x", 12.0));
+    nodes_mut(&mut v)[1]["props"]["Text"]["align"] = "Justify".into();
+    assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
+    let mut v = text_value(TextProps::new("x", 12.0));
+    nodes_mut(&mut v)[1]["props"]["Text"].as_object_mut().unwrap().remove("font_size");
+    assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
+    // Refused on save too.
+    let d = text_doc(TextProps::new("x", f64::NAN));
+    assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))));
+}
+
+/// A version-1 file written before text existed (no Text props anywhere) still loads.
+#[test]
+fn v1_file_without_text_still_loads() {
+    let text = r#"{
+      "format": "rf", "version": 1,
+      "document": {
+        "root": {"session": 1, "seq": 0},
+        "nodes": [
+          {"id": {"session": 1, "seq": 0}, "kind": "Group", "name": "root", "parent": null,
+           "children": [{"session": 1, "seq": 1}], "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+           "size": {"width": 0.0, "height": 0.0}, "props": "None", "fills": [], "strokes": [],
+           "visible": true, "locked": true},
+          {"id": {"session": 1, "seq": 1}, "kind": "RoundedRectangle", "name": "r",
+           "parent": {"session": 1, "seq": 0}, "children": [],
+           "transform": [1.0, 0.0, 0.0, 1.0, 5.0, 6.0], "size": {"width": 10.0, "height": 20.0},
+           "props": {"RoundedRect": {"radii": [1.0, 2.0, 3.0, 4.0]}},
+           "fills": [{"Solid": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}}], "strokes": [],
+           "visible": true, "locked": false}
+        ],
+        "next_seq": 2, "session": 1
+      }
+    }"#;
+    let d = document_from_str(text).unwrap();
+    assert_eq!(d.len(), 2);
+    let r = d.get(d.children(d.root())[0]).unwrap();
+    assert_eq!(r.props, NodeProps::RoundedRect { radii: [1.0, 2.0, 3.0, 4.0] });
+    assert_eq!(r.transform, Affine::translate((5.0, 6.0)));
 }

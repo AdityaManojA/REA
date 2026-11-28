@@ -1,6 +1,6 @@
 use super::*;
 use kurbo::{Size, Vec2};
-use rf_model::{Color as RfColor, NewNode, NodeKind, Stroke};
+use rf_model::{Color as RfColor, NewNode, NodeKind, Stroke, TextAlign, TextProps};
 
 const VIEW: Viewport = Viewport { pan: Vec2::ZERO, zoom: 1.0 };
 
@@ -46,11 +46,12 @@ fn demo_document_builds_and_has_every_drawable_kind() {
         NodeKind::Line,
         NodeKind::Ellipse,
         NodeKind::RegularPolygon,
+        NodeKind::Text,
     ] {
         assert!(kinds.contains(&k), "demo is missing {k:?}");
     }
     let stats = scene_stats(&doc, &VIEW);
-    assert_eq!(stats, SceneStats { fills: 8, strokes: 5 });
+    assert_eq!(stats, SceneStats { fills: 9, strokes: 5 });
 }
 
 /// Real GPU render of the fixture. Skips (with a message) when no adapter exists.
@@ -122,4 +123,164 @@ fn offscreen_output_is_straight_alpha() {
     assert!(r >= 254, "red {r}: straight alpha keeps 255, premultiplied would be ~128");
     assert_eq!((g, b), (0, 0));
     assert_eq!(px(50, 50)[3], 0, "outside the shape stays fully transparent");
+}
+
+// ---- text ----
+
+/// A layouter with system fonts, or None (after printing SKIPPED) when none resolve.
+fn font_layouter() -> Option<TextLayouter> {
+    let mut l = TextLayouter::new();
+    if l.layout(&TextProps::new("I", 20.0), f64::INFINITY).has_glyphs() {
+        Some(l)
+    } else {
+        println!("SKIPPED: no system font");
+        None
+    }
+}
+
+fn props(content: &str, size: f64, align: TextAlign) -> TextProps {
+    TextProps { content: content.into(), font_size: size, align }
+}
+
+#[test]
+fn text_height_grows_as_wrap_width_shrinks() {
+    let Some(mut l) = font_layouter() else { return };
+    let p = props("the quick brown fox jumps over the lazy dog", 20.0, TextAlign::Left);
+    let wide = l.layout(&p, 10_000.0).height();
+    let narrow = l.layout(&p, 120.0).height();
+    let one_word = l.layout(&p, 1.0).height();
+    println!("heights: wide {wide}, narrow {narrow}, per-word {one_word}");
+    assert!(wide > 15.0 && wide < 40.0, "one line at 20px: {wide}");
+    assert!(narrow > 2.0 * wide, "{narrow} vs {wide}");
+    assert!(one_word > narrow);
+    // Explicit newlines add lines; the natural width re-wraps to the same lines.
+    let two = l.layout(&props("a\nb", 20.0, TextAlign::Left), 10_000.0).height();
+    assert!((two - 2.0 * wide).abs() < 1.0, "{two} vs 2x{wide}");
+    let natural = measure_text(&p, f64::INFINITY);
+    assert!(natural.width > 200.0 && natural.width < 10_000.0, "{natural:?}");
+    assert_eq!(measure_text(&p, natural.width), natural, "no extra wrap at the natural width");
+    assert_eq!(measure_text(&p, 120.0), Size::new(120.0, narrow));
+}
+
+#[test]
+fn text_alignment_shifts_glyphs() {
+    let Some(mut l) = font_layouter() else { return };
+    let xs = |l: &mut TextLayouter, a| l.layout(&props("Hi", 20.0, a), 300.0).glyph_xs();
+    let (left, center, right) = (xs(&mut l, TextAlign::Left), xs(&mut l, TextAlign::Center), xs(&mut l, TextAlign::Right));
+    println!("first glyph x: left {}, center {}, right {}", left[0], center[0], right[0]);
+    assert_eq!(left.len(), 2);
+    assert!(left[0].abs() < 1.0);
+    let w = l.layout(&props("Hi", 20.0, TextAlign::Left), 300.0).width() as f32;
+    assert!((center[0] - (300.0 - w) / 2.0).abs() < 2.0, "{center:?} w {w}");
+    assert!((right[0] - (300.0 - w)).abs() < 2.0, "{right:?} w {w}");
+}
+
+/// Black "IIII" at 100px on white: each I's stem is dark, outside the box is background.
+#[test]
+fn offscreen_text_pixels() {
+    let Some(mut l) = font_layouter() else { return };
+    let p = props("IIII", 100.0, TextAlign::Left);
+    let size = measure_text(&p, f64::INFINITY);
+    let mut doc = Document::new(1);
+    let mut n = NewNode::new(NodeKind::Text, "t", size);
+    n.transform = Affine::translate((10.0, 10.0));
+    n.props = rf_model::NodeProps::Text(p.clone());
+    n.fills = vec![Paint::Solid(RfColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })];
+    doc.insert(doc.root(), 0, n).unwrap();
+    let mut scene = Scene::new();
+    build_scene_with(&doc, &VIEW, &mut l, &mut scene);
+    let (w, h) = (256usize, 160usize);
+    assert!(size.width + 10.0 < w as f64 && size.height + 10.0 < h as f64, "{size:?}");
+    let white = vello::peniko::Color::from_rgba8(255, 255, 255, 255);
+    let pixels = match render_offscreen(BackendChoice::Auto, &scene, w as u32, h as u32, white) {
+        Ok(p) => p,
+        Err(RenderError::NoAdapter(_)) => {
+            println!("SKIPPED: no GPU adapter");
+            return;
+        }
+        Err(e) => panic!("offscreen render failed: {e}"),
+    };
+    let px = |x: f64, y: f64| {
+        let i = (y as usize * w + x as usize) * 4;
+        <[u8; 4]>::try_from(&pixels[i..i + 4]).unwrap()
+    };
+    let layout = l.layout(&p, f64::INFINITY);
+    let stems = layout.glyph_stems();
+    assert_eq!(stems.len(), 4);
+    for (x, y) in stems {
+        let c = px(10.0 + x, 10.0 + y);
+        assert!(c[0] < 64 && c[1] < 64 && c[2] < 64, "stem at ({x},{y}) is {c:?}");
+    }
+    assert_eq!(px(10.0 + size.width + 5.0, 10.0 + size.height / 2.0), [255, 255, 255, 255], "right of the box");
+    assert_eq!(px(5.0, 5.0), [255, 255, 255, 255], "above-left of the box");
+}
+
+#[test]
+fn text_without_fonts_draws_nothing_and_does_not_panic() {
+    let mut l = TextLayouter::without_fonts();
+    let p = props("Hello\nworld", 20.0, TextAlign::Center);
+    let layout = l.layout(&p, 100.0);
+    assert!(!layout.has_glyphs());
+    assert!((layout.height() - 48.0).abs() < 1e-9, "fallback 2 lines x 1.2 x 20: {}", layout.height());
+    let mut doc = Document::new(1);
+    let mut n = NewNode::new(NodeKind::Text, "t", Size::new(100.0, 48.0));
+    n.props = rf_model::NodeProps::Text(p);
+    n.fills = vec![red()];
+    n.strokes = vec![Stroke { paint: red(), width: 1.0 }];
+    let id = doc.insert(doc.root(), 0, n).unwrap();
+    let before = rf_scene::world_bounds(&doc, id);
+    let mut scene = Scene::new();
+    build_scene_with(&doc, &VIEW, &mut l, &mut scene);
+    assert_eq!(rf_scene::world_bounds(&doc, id), before);
+    assert_eq!(rf_scene::world_bounds(&doc, id), Some(kurbo::Rect::new(0.0, 0.0, 100.0, 48.0)));
+    // Empty content and odd inputs are fine with or without fonts.
+    for wrap in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let _ = l.layout(&props("", 20.0, TextAlign::Right), wrap).height();
+        let _ = measure_text(&props("", f64::NAN, TextAlign::Right), wrap);
+    }
+}
+
+/// Decides whether layouts need caching: times a full build of 200 text nodes.
+#[test]
+fn many_text_nodes_build_time() {
+    let Some(mut l) = font_layouter() else { return };
+    let mut doc = Document::new(1);
+    for i in 0..200 {
+        let p = props(&format!("Text node number {i} with a few words to wrap"), 14.0, TextAlign::Left);
+        let mut n = NewNode::new(NodeKind::Text, "t", Size::new(150.0, 40.0));
+        n.transform = Affine::translate(((i % 20) as f64 * 160.0, (i / 20) as f64 * 50.0));
+        n.props = rf_model::NodeProps::Text(p);
+        n.fills = vec![red()];
+        doc.insert(doc.root(), i, n).unwrap();
+    }
+    let mut scene = Scene::new();
+    build_scene_with(&doc, &VIEW, &mut l, &mut scene); // warm-up: font loading
+    let t = std::time::Instant::now();
+    for _ in 0..5 {
+        scene.reset();
+        build_scene_with(&doc, &VIEW, &mut l, &mut scene);
+    }
+    let per = t.elapsed() / 5;
+    println!("200 text nodes: {per:?} per build_scene (cached)");
+    assert!(per < std::time::Duration::from_secs(2), "{per:?}");
+    assert_eq!(l.cache_len(), 200);
+    // Uncached cost, for comparison.
+    let t = std::time::Instant::now();
+    for id in draw_order(&doc) {
+        let n = doc.get(id).unwrap();
+        if let rf_model::NodeProps::Text(p) = &n.props {
+            let _ = l.layout(p, n.size.width);
+        }
+    }
+    println!("200 text nodes: {:?} to lay out uncached", t.elapsed());
+    // Edited text replaces its entry instead of piling up; hidden nodes drop out.
+    let first = draw_order(&doc)[0];
+    if let rf_model::NodeProps::Text(p) = &mut doc.get_mut(first).unwrap().props {
+        p.content.push('!');
+    }
+    build_scene_with(&doc, &VIEW, &mut l, &mut scene);
+    assert_eq!(l.cache_len(), 200);
+    doc.get_mut(first).unwrap().visible = false;
+    build_scene_with(&doc, &VIEW, &mut l, &mut scene);
+    assert_eq!(l.cache_len(), 199);
 }

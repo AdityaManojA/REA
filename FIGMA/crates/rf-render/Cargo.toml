@@ -10,3 +10,4 @@ rf-scene = { path = "../rf-scene" }
 kurbo.workspace = true
 vello.workspace = true
 pollster.workspace = true
+parley = "0.13"

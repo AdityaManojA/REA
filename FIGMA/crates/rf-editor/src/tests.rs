@@ -1,5 +1,6 @@
 use super::*;
 use std::f64::consts::FRAC_PI_2;
+use rf_model::{TextAlign, TextProps};
 
 fn grey() -> Color {
     Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }
@@ -825,4 +826,197 @@ fn replace_document_resets_selection_history_and_dirty() {
     assert!(!e.can_undo() && !e.can_redo());
     assert!(!e.is_dirty());
     assert_eq!(e.doc().len(), 1);
+}
+
+// ---- text ----
+
+fn tp(content: &str) -> TextProps {
+    TextProps::new(content, 20.0)
+}
+
+fn text_of(e: &Editor, id: NodeId) -> (TextProps, Size) {
+    let n = e.doc().get(id).unwrap();
+    match &n.props {
+        NodeProps::Text(p) => (p.clone(), n.size),
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+#[test]
+fn add_text_lands_in_artboard_with_undo_redo() {
+    let (mut e, f, _) = artboard();
+    let before = snapshot(e.doc());
+    assert_eq!(e.add_text(Point::new(150.0, 150.0), tp(""), Size::new(50.0, 20.0)), None, "empty content");
+    assert_eq!(e.add_text(Point::new(150.0, 150.0), TextProps::new("x", 0.5), Size::new(50.0, 20.0)), None);
+    assert_eq!(e.add_text(Point::new(150.0, 150.0), tp("x"), Size::new(f64::NAN, 20.0)), None);
+    assert_eq!(e.add_text(Point::new(f64::INFINITY, 150.0), tp("x"), Size::new(50.0, 20.0)), None);
+    assert!(!e.can_undo());
+    let t = e.add_text(Point::new(150.0, 160.0), tp("Hello"), Size::new(80.0, 24.0)).unwrap();
+    let n = e.doc().get(t).unwrap();
+    assert_eq!((n.kind, n.parent), (NodeKind::Text, Some(f)));
+    assert_eq!(n.fills, vec![Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })]);
+    assert!(rect_close(bounds(&e, t), Rect::new(150.0, 160.0, 230.0, 184.0)));
+    assert_eq!(e.selection(), &[t]);
+    let after = snapshot(e.doc());
+    assert!(e.undo());
+    assert_eq!(snapshot(e.doc()), before);
+    assert!(e.selection().is_empty());
+    assert!(e.redo());
+    assert_eq!(snapshot(e.doc()), after);
+    assert_eq!(e.selection(), &[t]);
+    // Outside every artboard: root.
+    let out = e.add_text(Point::new(700.0, 0.0), tp("x"), Size::new(10.0, 24.0)).unwrap();
+    assert_eq!(e.doc().get(out).unwrap().parent, Some(e.doc().root()));
+}
+
+#[test]
+fn set_text_changes_once_and_ignores_noops() {
+    let (mut e, _, c) = artboard();
+    let t = e.add_text(Point::new(150.0, 150.0), tp("a"), Size::new(80.0, 24.0)).unwrap();
+    let steps = e.undo.len();
+    assert!(!e.set_text(t, tp("a"), Size::new(80.0, 24.0)), "unchanged");
+    assert!(!e.set_text(c, tp("a"), Size::new(80.0, 24.0)), "not a text node");
+    assert!(!e.set_text(t, TextProps::new("a", 3000.0), Size::new(80.0, 24.0)), "invalid");
+    assert!(!e.set_text(t, tp("a"), Size::new(-1.0, 24.0)), "invalid size");
+    assert_eq!(e.undo.len(), steps);
+    let mut p = tp("ab");
+    p.align = TextAlign::Right;
+    assert!(e.set_text(t, p.clone(), Size::new(80.0, 48.0)));
+    assert_eq!(e.undo.len(), steps + 1);
+    assert_eq!(text_of(&e, t), (p.clone(), Size::new(80.0, 48.0)));
+    assert!(e.undo());
+    assert_eq!(text_of(&e, t), (tp("a"), Size::new(80.0, 24.0)));
+    assert!(e.redo());
+    assert_eq!(text_of(&e, t), (p, Size::new(80.0, 48.0)));
+}
+
+#[test]
+fn text_edit_session_is_one_step_and_cancel_restores() {
+    let (mut e, _, c) = artboard();
+    let t = e.add_text(Point::new(150.0, 150.0), tp("H"), Size::new(80.0, 24.0)).unwrap();
+    let base = snapshot(e.doc());
+    let steps = e.undo.len();
+    assert!(!e.begin_text_edit(c), "not a text node");
+    assert!(!e.update_text_edit(tp("x"), Size::new(1.0, 1.0)), "no session");
+    assert!(e.begin_text_edit(t));
+    assert_eq!(e.text_editing(), Some(t));
+    assert!(!e.begin_text_edit(t), "already editing");
+    for s in ["He", "Hel", "Hell", "Hello", "Hello\nworld"] {
+        let h = if s.contains('\n') { 48.0 } else { 24.0 };
+        assert!(e.update_text_edit(tp(s), Size::new(80.0, h)));
+    }
+    assert!(!e.update_text_edit(TextProps::new("bad", f64::NAN), Size::new(80.0, 24.0)));
+    // Other edits are ignored during the session.
+    e.click(Point::new(115.0, 115.0), 0.0, false);
+    assert_eq!(e.selection(), &[t]);
+    assert!(!e.undo());
+    e.begin_move();
+    assert!(!e.is_dragging());
+    assert!(!e.set_text(t, tp("zzz"), Size::new(80.0, 24.0)));
+    assert_eq!(text_of(&e, t), (tp("Hello\nworld"), Size::new(80.0, 48.0)), "live update");
+    e.commit_text_edit();
+    assert_eq!(e.text_editing(), None);
+    assert_eq!(e.undo.len(), steps + 1, "whole session is one step");
+    assert!(e.undo());
+    assert_eq!(snapshot(e.doc()), base);
+    assert!(e.redo());
+    assert_eq!(text_of(&e, t).0, tp("Hello\nworld"));
+
+    // Cancel restores exactly and records nothing.
+    let base = snapshot(e.doc());
+    let steps = e.undo.len();
+    assert!(e.begin_text_edit(t));
+    assert!(e.update_text_edit(tp("gone"), Size::new(10.0, 99.0)));
+    e.cancel_text_edit();
+    assert_eq!(snapshot(e.doc()), base);
+    assert_eq!(e.undo.len(), steps);
+    // A session that ends where it started records nothing.
+    assert!(e.begin_text_edit(t));
+    assert!(e.update_text_edit(tp("tmp"), Size::new(80.0, 24.0)));
+    assert!(e.update_text_edit(tp("Hello\nworld"), Size::new(80.0, 48.0)));
+    e.commit_text_edit();
+    assert_eq!(e.undo.len(), steps);
+}
+
+#[test]
+fn text_resize_changes_wrap_width_not_glyph_scale() {
+    let (mut e, _, _) = artboard();
+    let t = e.add_text(Point::new(150.0, 150.0), tp("Hello world"), Size::new(100.0, 24.0)).unwrap();
+    let lin = |e: &Editor| {
+        let c = e.doc().get(t).unwrap().transform.as_coeffs();
+        [c[0], c[1], c[2], c[3]]
+    };
+    let before_lin = lin(&e);
+    let steps = e.undo.len();
+    // Bottom-right handle dragged left and down: only the width follows.
+    e.begin_resize(Handle::BottomRight);
+    e.update_drag(Vec2::new(-40.0, 30.0));
+    assert_eq!(text_of(&e, t).1, Size::new(60.0, 24.0));
+    assert!(e.fit_text_height(t, 48.0), "caller re-measured at the new width");
+    assert!(!e.fit_text_height(t, f64::NAN));
+    e.end_drag();
+    assert_eq!(lin(&e), before_lin, "no glyph scaling");
+    assert_eq!(text_of(&e, t).1, Size::new(60.0, 48.0));
+    assert!(rect_close(bounds(&e, t), Rect::new(150.0, 150.0, 210.0, 198.0)));
+    assert_eq!(e.undo.len(), steps + 1, "resize + height fit is one step");
+    assert!(!e.fit_text_height(t, 10.0), "only during a drag");
+    assert!(e.undo());
+    assert_eq!(text_of(&e, t).1, Size::new(100.0, 24.0));
+    // Left handle moves the origin; top handle does nothing to a lone text node.
+    e.begin_resize(Handle::Left);
+    e.update_drag(Vec2::new(20.0, 5.0));
+    e.end_drag();
+    assert!(rect_close(bounds(&e, t), Rect::new(170.0, 150.0, 250.0, 174.0)));
+    let steps = e.undo.len();
+    e.begin_resize(Handle::Top);
+    e.update_drag(Vec2::new(0.0, -30.0));
+    e.end_drag();
+    assert_eq!(e.undo.len(), steps);
+    // Cancel reverts a fitted height too.
+    e.begin_resize(Handle::Right);
+    e.update_drag(Vec2::new(50.0, 0.0));
+    assert!(e.fit_text_height(t, 5.0));
+    e.cancel_drag();
+    assert_eq!(text_of(&e, t).1, Size::new(80.0, 24.0));
+    assert_eq!(lin(&e), before_lin);
+}
+
+#[test]
+fn text_in_multi_selection_keeps_glyph_scale_and_rotated_text_scales() {
+    let (mut e, _, c) = artboard();
+    let t = e.add_text(Point::new(150.0, 150.0), tp("Hi"), Size::new(100.0, 24.0)).unwrap();
+    e.click(Point::new(115.0, 115.0), 0.0, true); // add c
+    assert_eq!(e.selection(), &[t, c]);
+    e.begin_resize(Handle::Right);
+    e.update_drag(Vec2::new(140.0, 0.0)); // bounds 110..250 -> 110..390: x2
+    e.end_drag();
+    let n = e.doc().get(t).unwrap();
+    let k = n.transform.as_coeffs();
+    assert!(close(k[0], 1.0) && close(k[3], 1.0), "{k:?}");
+    assert!(close(n.size.width, 200.0) && close(n.size.height, 24.0), "{:?}", n.size);
+    assert!(close(bounds(&e, t).x0, 190.0));
+    // A rotated text node is transform-scaled like any rotated node.
+    let r = e.add_text(Point::new(300.0, 300.0), tp("R"), Size::new(40.0, 20.0)).unwrap();
+    e.doc.get_mut(r).unwrap().transform *= Affine::rotate(0.5);
+    e.begin_resize(Handle::Right);
+    e.update_drag(Vec2::new(30.0, 0.0));
+    e.end_drag();
+    assert_eq!(text_of(&e, r).1, Size::new(40.0, 20.0));
+    assert!(!close(e.doc().get(r).unwrap().transform.determinant(), 1.0), "scaled via transform");
+}
+
+#[test]
+fn duplicate_and_delete_text() {
+    let (mut e, _, _) = artboard();
+    let mut p = tp("dup");
+    p.align = TextAlign::Center;
+    let t = e.add_text(Point::new(150.0, 150.0), p.clone(), Size::new(60.0, 24.0)).unwrap();
+    e.duplicate_selection();
+    let copy = e.selection()[0];
+    assert_ne!(copy, t);
+    assert_eq!(text_of(&e, copy), (p, Size::new(60.0, 24.0)));
+    e.delete_selection();
+    assert!(e.doc().get(copy).is_none());
+    assert!(e.undo());
+    assert!(e.doc().get(copy).is_some());
 }

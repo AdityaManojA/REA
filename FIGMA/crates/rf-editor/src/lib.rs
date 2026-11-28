@@ -1,10 +1,17 @@
 //! Editing layer: selection, interactive drags, one-shot commands and undo/redo.
 //!
-//! While a drag is in progress every other mutating call (selection, commands, undo/redo)
-//! is ignored, so the drag always finishes against the state it started from.
+//! While a drag or a text-edit session is in progress every other mutating call (selection,
+//! commands, undo/redo, starting the other kind of session) is ignored, so it always finishes
+//! against the state it started from.
+//!
+//! Text: the editor cannot measure text (rf-render does that; the editor does not depend on
+//! it), so every text call takes the laid-out box size from the caller. Resizing a text node
+//! by its handles changes only its wrap width (unless it is rotated or skewed, then it is
+//! transform-scaled like other nodes); the caller re-measures and calls
+//! [`Editor::fit_text_height`] after each `update_drag`, which folds into the drag's undo step.
 
 use kurbo::{Affine, Point, Rect, Size, Vec2};
-use rf_model::{Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke};
+use rf_model::{Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextProps};
 use rf_scene::{draw_order, hit_test, is_top_level_frame, world_bounds, world_transform};
 
 const MIN_SIZE: f64 = 1.0;
@@ -58,10 +65,12 @@ pub fn handle_at(bounds: Rect, world: Point, tolerance: f64) -> Option<Handle> {
 
 type Geometry = (Affine, Size);
 type PaintState = (Vec<Paint>, Vec<Stroke>);
+type TextState = (TextProps, Size);
 
 enum Op {
     SetGeometry { node: NodeId, old: Geometry, new: Geometry },
     SetPaint { node: NodeId, old: PaintState, new: PaintState },
+    SetText { node: NodeId, old: TextState, new: TextState },
     /// `nodes` is a whole subtree (root first) as returned by `Document::remove`.
     Insert { nodes: Vec<Node>, index: usize },
     Remove { nodes: Vec<Node>, index: usize },
@@ -72,6 +81,7 @@ impl Op {
         match self {
             Op::SetGeometry { node, new, .. } => set_geometry(doc, *node, *new),
             Op::SetPaint { node, new, .. } => set_paint(doc, *node, new),
+            Op::SetText { node, new, .. } => set_text_state(doc, *node, new),
             Op::Insert { nodes, index } => restore(doc, nodes, *index),
             Op::Remove { nodes, .. } => remove(doc, nodes[0].id),
         }
@@ -81,6 +91,7 @@ impl Op {
         match self {
             Op::SetGeometry { node, old, .. } => set_geometry(doc, *node, *old),
             Op::SetPaint { node, old, .. } => set_paint(doc, *node, old),
+            Op::SetText { node, old, .. } => set_text_state(doc, *node, old),
             Op::Insert { nodes, .. } => remove(doc, nodes[0].id),
             Op::Remove { nodes, index } => restore(doc, nodes, *index),
         }
@@ -103,6 +114,27 @@ fn set_paint(doc: &mut Document, id: NodeId, p: &PaintState) {
     } else {
         debug_assert!(false, "history refers to a missing node");
     }
+}
+
+fn set_text_state(doc: &mut Document, id: NodeId, t: &TextState) {
+    if let Some(n) = doc.get_mut(id) {
+        n.props = NodeProps::Text(t.0.clone());
+        n.size = t.1;
+    } else {
+        debug_assert!(false, "history refers to a missing node");
+    }
+}
+
+fn text_state(doc: &Document, id: NodeId) -> Option<TextState> {
+    let n = doc.get(id)?;
+    match &n.props {
+        NodeProps::Text(p) => Some((p.clone(), n.size)),
+        _ => None,
+    }
+}
+
+fn valid_text(props: &TextProps, size: Size) -> bool {
+    props.is_valid() && size.width.is_finite() && size.height.is_finite() && size.width >= 0.0 && size.height >= 0.0
 }
 
 fn restore(doc: &mut Document, nodes: &[Node], index: usize) {
@@ -143,12 +175,18 @@ struct Drag {
     single: bool,
 }
 
+struct TextEdit {
+    node: NodeId,
+    orig: TextState,
+}
+
 pub struct Editor {
     doc: Document,
     selection: Vec<NodeId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     drag: Option<Drag>,
+    text_edit: Option<TextEdit>,
     /// Undo-stack length at the last save/load; `None` once a new edit has discarded that
     /// state from history (it can no longer be reached by undo/redo).
     saved: Option<usize>,
@@ -191,7 +229,7 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2) -> (Affine, f64, f64) {
 
 impl Editor {
     pub fn new(doc: Document) -> Self {
-        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, saved: Some(0) }
+        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, saved: Some(0) }
     }
 
     /// Swaps in `doc` (a freshly opened or new file): clears selection, history and any drag;
@@ -209,6 +247,11 @@ impl Editor {
     /// Records the current state as the saved one.
     pub fn mark_saved(&mut self) {
         self.saved = Some(self.undo.len());
+    }
+
+    /// A drag or a text-edit session is in progress.
+    fn busy(&self) -> bool {
+        self.drag.is_some() || self.text_edit.is_some()
     }
 
     pub fn doc(&self) -> &Document {
@@ -230,7 +273,7 @@ impl Editor {
     // ---- selection ----
 
     pub fn click(&mut self, world: Point, tolerance: f64, additive: bool) {
-        if self.drag.is_some() {
+        if self.busy() {
             return;
         }
         match hit_test(&self.doc, world, tolerance) {
@@ -250,7 +293,7 @@ impl Editor {
     /// Selects every visible, unlocked node whose world bounds touch `world`; a top-level
     /// frame (artboard) only when `world` fully contains it.
     pub fn select_in_rect(&mut self, world: Rect, additive: bool) {
-        if self.drag.is_some() {
+        if self.busy() {
             return;
         }
         let r = world.abs();
@@ -281,7 +324,7 @@ impl Editor {
     /// Selects the children of every top-level frame plus root-level nodes that are not
     /// frames (never the artboards themselves). Skips invisible and locked nodes.
     pub fn select_all(&mut self) {
-        if self.drag.is_some() {
+        if self.busy() {
             return;
         }
         let doc = &self.doc;
@@ -298,7 +341,7 @@ impl Editor {
     }
 
     pub fn clear_selection(&mut self) {
-        if self.drag.is_none() {
+        if !self.busy() {
             self.selection.clear();
         }
     }
@@ -334,7 +377,7 @@ impl Editor {
     }
 
     fn begin(&mut self, kind: DragKind) {
-        if self.drag.is_some() {
+        if self.busy() {
             return;
         }
         let Some(bounds) = self.selection_bounds() else { return };
@@ -362,16 +405,24 @@ impl Editor {
             return;
         }
         let Some(drag) = self.drag.as_ref() else { return };
-        let resize = match drag.kind {
-            DragKind::Move => None,
-            DragKind::Resize(h) => Some(resize_affine(h, drag.bounds, delta)),
+        let (resize, text_resize) = match drag.kind {
+            DragKind::Move => (None, None),
+            DragKind::Resize(h) => {
+                let full = resize_affine(h, drag.bounds, delta);
+                // A lone text node resizes horizontally only: its height follows its text.
+                let text = if drag.single { resize_affine(h, drag.bounds, Vec2::new(delta.x, 0.0)) } else { full };
+                (Some(full), Some(text))
+            }
         };
         for t in &drag.targets {
             let (transform, size) = t.orig;
             let world = t.parent_world * transform;
             let to_local = t.parent_world.inverse();
             let is_line = self.doc.get(t.id).is_some_and(|n| matches!(n.props, NodeProps::Line));
-            let geometry = match resize {
+            let is_text = self.doc.get(t.id).is_some_and(|n| matches!(n.props, NodeProps::Text(_)));
+            let c = world.as_coeffs();
+            let axis_aligned = c[1].abs() < EPS && c[2].abs() < EPS && c[0].abs() > EPS && c[3].abs() > EPS;
+            let geometry = match if is_text && axis_aligned { text_resize } else { resize } {
                 None => (to_local * Affine::translate(delta) * world, size),
                 Some((s, _, _)) if is_line => {
                     // Move both ends with the box, then rebuild as translate * rotate so the
@@ -381,12 +432,16 @@ impl Editor {
                     let v = b - a;
                     (Affine::translate(a.to_vec2()) * Affine::rotate(v.atan2()), Size::new(v.hypot(), 0.0))
                 }
+                Some((s, sx, _)) if is_text && axis_aligned => {
+                    // Change the wrap width only; glyphs are never scaled. Height stays until
+                    // the caller re-measures (`fit_text_height`).
+                    let moved = (s * world).as_coeffs();
+                    let w = Affine::new([c[0], c[1], c[2], c[3], moved[4], moved[5]]);
+                    (to_local * w, Size::new(size.width * sx, size.height))
+                }
                 Some((s, sx, sy)) => {
                     let single_node = drag.single
                         && self.doc.get(t.id).is_some_and(|n| n.kind != NodeKind::Vector);
-                    let c = world.as_coeffs();
-                    let axis_aligned =
-                        c[1].abs() < EPS && c[2].abs() < EPS && c[0].abs() > EPS && c[3].abs() > EPS;
                     if single_node && axis_aligned {
                         // Keep the linear part (so strokes and radii are not scaled); scale
                         // the size and move the origin to where the scaled world puts it.
@@ -428,6 +483,23 @@ impl Editor {
         self.drag.is_some()
     }
 
+    /// During a drag, sets the height of dragged text node `node` (re-measured by the caller
+    /// for its new wrap width). Folds into the drag's undo step; `cancel_drag` reverts it.
+    /// False when not dragging, `node` is not a dragged text node, or `height` is invalid.
+    pub fn fit_text_height(&mut self, node: NodeId, height: f64) -> bool {
+        let Some(drag) = &self.drag else { return false };
+        if !height.is_finite() || height < 0.0 || !drag.targets.iter().any(|t| t.id == node) {
+            return false;
+        }
+        match self.doc.get_mut(node) {
+            Some(n) if matches!(n.props, NodeProps::Text(_)) => {
+                n.size.height = height;
+                true
+            }
+            _ => false,
+        }
+    }
+
     // ---- commands ----
 
     fn commit(&mut self, ops: Vec<Op>, selection_before: Vec<NodeId>, selection_after: Vec<NodeId>) {
@@ -443,7 +515,7 @@ impl Editor {
     }
 
     pub fn delete_selection(&mut self) {
-        if self.drag.is_some() {
+        if self.busy() {
             return;
         }
         let mut ops = Vec::new();
@@ -470,7 +542,7 @@ impl Editor {
     }
 
     fn set_paint(&mut self, f: impl Fn(&Node) -> PaintState) {
-        if self.drag.is_some() {
+        if self.busy() {
             return;
         }
         let root = self.doc.root();
@@ -492,7 +564,7 @@ impl Editor {
     }
 
     pub fn add_shape(&mut self, kind: ShapeKind, world_rect: Rect) -> Option<NodeId> {
-        if self.drag.is_some() {
+        if self.busy() {
             return None;
         }
         let r = world_rect.abs();
@@ -517,7 +589,7 @@ impl Editor {
     /// Adds a 2-unit black line from `from` to `to` (world space) as one undo step and
     /// selects it. None when shorter than 1 unit, non-finite, or while dragging.
     pub fn add_line(&mut self, from: Point, to: Point) -> Option<NodeId> {
-        if self.drag.is_some() {
+        if self.busy() {
             return None;
         }
         let v = to - from;
@@ -552,10 +624,89 @@ impl Editor {
         Some(id)
     }
 
+    /// Adds a text node with its top-left at `world_origin` (unrotated) and box `size`
+    /// (width = wrap width, height measured by the caller) on top of the top-most artboard
+    /// under the origin, else the root; black fill; one undo step; selects it. None for empty
+    /// or invalid props, an invalid size or origin, or while busy.
+    pub fn add_text(&mut self, world_origin: Point, props: TextProps, size: Size) -> Option<NodeId> {
+        if self.busy() || props.content.is_empty() || !valid_text(&props, size) {
+            return None;
+        }
+        if !(world_origin.x.is_finite() && world_origin.y.is_finite()) {
+            return None;
+        }
+        let mut new = NewNode::new(NodeKind::Text, "Text", size);
+        new.transform = Affine::translate(world_origin.to_vec2());
+        new.props = NodeProps::Text(props);
+        new.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
+        self.insert_new(world_origin, new)
+    }
+
+    /// Replaces a text node's props and box size as one undo step. False (no step) when
+    /// unchanged, `node` is not a text node, the values are invalid, or while busy.
+    /// Empty content is allowed.
+    pub fn set_text(&mut self, node: NodeId, props: TextProps, size: Size) -> bool {
+        if self.busy() || !valid_text(&props, size) {
+            return false;
+        }
+        let Some(old) = text_state(&self.doc, node) else { return false };
+        let new = (props, size);
+        if new == old {
+            return false;
+        }
+        set_text_state(&mut self.doc, node, &new);
+        let sel = self.selection.clone();
+        self.commit(vec![Op::SetText { node, old, new }], sel.clone(), sel);
+        true
+    }
+
+    /// Starts a typing session on text node `node`: `update_text_edit` calls change the
+    /// document live; `commit_text_edit` records them as ONE undo step, `cancel_text_edit`
+    /// restores the original exactly. False when `node` is not a text node or while busy.
+    pub fn begin_text_edit(&mut self, node: NodeId) -> bool {
+        if self.busy() {
+            return false;
+        }
+        let Some(orig) = text_state(&self.doc, node) else { return false };
+        self.text_edit = Some(TextEdit { node, orig });
+        true
+    }
+
+    /// False (document unchanged) when no session is active or the values are invalid.
+    pub fn update_text_edit(&mut self, props: TextProps, size: Size) -> bool {
+        let Some(edit) = &self.text_edit else { return false };
+        if !valid_text(&props, size) {
+            return false;
+        }
+        set_text_state(&mut self.doc, edit.node, &(props, size));
+        true
+    }
+
+    /// Ends the session; one undo step if anything changed.
+    pub fn commit_text_edit(&mut self) {
+        let Some(edit) = self.text_edit.take() else { return };
+        let Some(new) = text_state(&self.doc, edit.node) else { return };
+        if new != edit.orig {
+            let sel = self.selection.clone();
+            self.commit(vec![Op::SetText { node: edit.node, old: edit.orig, new }], sel.clone(), sel);
+        }
+    }
+
+    pub fn cancel_text_edit(&mut self) {
+        if let Some(edit) = self.text_edit.take() {
+            set_text_state(&mut self.doc, edit.node, &edit.orig);
+        }
+    }
+
+    /// The node of the active text-edit session.
+    pub fn text_editing(&self) -> Option<NodeId> {
+        self.text_edit.as_ref().map(|e| e.node)
+    }
+
     /// Copies each selected subtree just above its original, offset by (10,10) in world
     /// space; one undo step; the copies become the selection.
     pub fn duplicate_selection(&mut self) {
-        if self.drag.is_some() {
+        if self.busy() {
             return;
         }
         let (mut ops, mut copies) = (Vec::new(), Vec::new());
@@ -597,7 +748,7 @@ impl Editor {
     }
 
     pub fn nudge(&mut self, world_delta: Vec2) {
-        if self.drag.is_some() {
+        if self.busy() {
             return;
         }
         self.begin_move();
@@ -612,7 +763,7 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.drag.is_some() {
+        if self.busy() {
             return false;
         }
         let Some(step) = self.undo.pop() else { return false };
@@ -625,7 +776,7 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.drag.is_some() {
+        if self.busy() {
             return false;
         }
         let Some(step) = self.redo.pop() else { return false };

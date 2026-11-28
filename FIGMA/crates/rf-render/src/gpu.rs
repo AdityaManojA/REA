@@ -157,6 +157,16 @@ fn instance(backend: BackendChoice, window: Option<Arc<dyn SurfaceWindow>>) -> w
     wgpu::Instance::new(desc)
 }
 
+/// What `Renderer::render_with`'s callback may draw with: the current surface texture's view.
+pub struct FrameTarget<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub view: &'a wgpu::TextureView,
+    /// Physical pixels.
+    pub size: (u32, u32),
+}
+
 /// Owns the GPU device, the vello renderer and the window surface.
 pub struct Renderer {
     window: Arc<dyn SurfaceWindow>,
@@ -258,8 +268,35 @@ impl Renderer {
         Err(RenderError::Surface("surface stayed outdated after reconfiguring".into()))
     }
 
+    /// The device, for creating resources that draw onto the window (e.g. a UI renderer).
+    pub fn device(&self) -> &wgpu::Device {
+        &self.gpu.device
+    }
+
+    /// Format of the window surface textures that `render_with`'s callback draws onto.
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.config.format
+    }
+
+    /// Physical size of the surface in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
     /// Renders `scene` to the window. Skips silently when the window is occluded.
     pub fn render(&mut self, scene: &Scene, background: Color) -> Result<(), RenderError> {
+        self.render_with(scene, background, |_| Vec::new())
+    }
+
+    /// Like `render`, then lets `on_top` record more drawing onto the surface texture (after
+    /// the scene is blitted, before the frame is presented), e.g. a UI pass with `LoadOp::Load`.
+    /// Command buffers it returns are submitted before its own encoder's commands.
+    pub fn render_with(
+        &mut self,
+        scene: &Scene,
+        background: Color,
+        on_top: impl FnOnce(FrameTarget<'_>) -> Vec<wgpu::CommandBuffer>,
+    ) -> Result<(), RenderError> {
         let Some(frame) = self.acquire()? else {
             return Ok(());
         };
@@ -268,7 +305,14 @@ impl Renderer {
         let surface_view = frame.texture.create_view(&Default::default());
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.blitter.copy(&self.gpu.device, &mut encoder, &self.target_view, &surface_view);
-        self.gpu.queue.submit([encoder.finish()]);
+        let extra = on_top(FrameTarget {
+            device: &self.gpu.device,
+            queue: &self.gpu.queue,
+            encoder: &mut encoder,
+            view: &surface_view,
+            size: (w, h),
+        });
+        self.gpu.queue.submit(extra.into_iter().chain([encoder.finish()]));
         self.gpu.queue.present(frame);
         Ok(())
     }

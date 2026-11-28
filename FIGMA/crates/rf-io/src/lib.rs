@@ -1,7 +1,7 @@
 //! File I/O for rf documents: validated JSON load/save and PNG encoding.
 
 use kurbo::{PathEl, Rect};
-use rf_model::{Document, Node, NodeId, NodeProps};
+use rf_model::{Document, Node, NodeId, NodeProps, MAX_FONT_SIZE, MAX_TEXT_CHARS, MIN_FONT_SIZE};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
@@ -201,6 +201,12 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
             if !ok {
                 return Err(bad(format!("node {id:?}: non-finite path point")));
             }
+        }
+        NodeProps::Text(t) if !t.is_valid() => {
+            return Err(bad(format!(
+                "node {id:?}: text needs a font size in {MIN_FONT_SIZE}..={MAX_FONT_SIZE} \
+                 and at most {MAX_TEXT_CHARS} chars"
+            )));
         }
         _ => {}
     }

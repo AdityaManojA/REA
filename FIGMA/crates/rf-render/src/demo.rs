@@ -1,7 +1,7 @@
 //! A fixed document with one node of each drawable kind, used by the app and tests.
 
 use kurbo::{Affine, BezPath, Size};
-use rf_model::{Color, Document, NewNode, NodeId, NodeKind, NodeProps, Paint, Stroke};
+use rf_model::{Color, Document, NewNode, NodeId, NodeKind, NodeProps, Paint, Stroke, TextProps};
 
 fn solid(r: f32, g: f32, b: f32) -> Paint {
     Paint::Solid(Color { r, g, b, a: 1.0 })
@@ -70,6 +70,14 @@ pub fn demo_document() -> Document {
     vector.fills = vec![solid(0.56, 0.27, 0.68)];
     vector.strokes = vec![stroke(0.25, 0.08, 0.35, 2.0)];
     add(&mut doc, frame, vector);
+
+    // Text box: 560 wide; height measured from the system font (an estimate without one).
+    let title = TextProps::new("rf \u{2014} a small vector editor", 40.0);
+    let box_size = crate::measure_text(&title, 560.0);
+    let mut text = node(NodeKind::Text, "Title", 40.0, 450.0, box_size.width, box_size.height);
+    text.props = NodeProps::Text(title);
+    text.fills = vec![solid(0.10, 0.10, 0.12)];
+    add(&mut doc, frame, text);
 
     // Nested groups, each rotated, to exercise transform composition.
     let mut outer = node(NodeKind::Group, "Rotated group", 760.0, 420.0, 0.0, 0.0);

@@ -62,6 +62,45 @@ pub enum NodeProps {
     Line,
     /// In local coordinates.
     Vector { path: BezPath },
+    /// Fill colour comes from the node's `fills`. The node's `size` is the layout box:
+    /// width is the wrap width, height is derived from the laid-out text by the caller.
+    Text(TextProps),
+}
+
+/// Inclusive font-size range accepted by the editor and on load.
+pub const MIN_FONT_SIZE: f64 = 1.0;
+pub const MAX_FONT_SIZE: f64 = 2000.0;
+/// Maximum text content length in chars (Unicode scalar values).
+pub const MAX_TEXT_CHARS: usize = 100_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// Plain, single-style text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextProps {
+    pub content: String,
+    pub font_size: f64,
+    pub align: TextAlign,
+}
+
+impl TextProps {
+    pub fn new(content: impl Into<String>, font_size: f64) -> Self {
+        TextProps { content: content.into(), font_size, align: TextAlign::Left }
+    }
+
+    /// Font size finite and within `MIN_FONT_SIZE..=MAX_FONT_SIZE`, content at most
+    /// `MAX_TEXT_CHARS` chars. Empty content is valid.
+    pub fn is_valid(&self) -> bool {
+        self.font_size.is_finite()
+            && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size)
+            && self.content.chars().count() <= MAX_TEXT_CHARS
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,9 +148,9 @@ impl NewNode {
             NodeKind::Vector => NodeProps::Vector {
                 path: BezPath::new(),
             },
+            NodeKind::Text => NodeProps::Text(TextProps::new("", 16.0)),
             NodeKind::Frame
             | NodeKind::Image
-            | NodeKind::Text
             | NodeKind::Group
             | NodeKind::Instance
             | NodeKind::Symbol => NodeProps::None,
@@ -373,7 +412,7 @@ pub fn local_path(node: &Node) -> BezPath {
     let h = node.size.height;
     let rect = kurbo::Rect::new(0.0, 0.0, w, h);
     match &node.props {
-        NodeProps::None => rect.to_path(PATH_TOLERANCE),
+        NodeProps::None | NodeProps::Text(_) => rect.to_path(PATH_TOLERANCE),
         NodeProps::RoundedRect { radii } => {
             let r = RoundedRectRadii::new(radii[0], radii[1], radii[2], radii[3]);
             RoundedRect::from_rect(rect, r).to_path(PATH_TOLERANCE)
@@ -555,8 +594,34 @@ mod tests {
         let mut l = NewNode::new(NodeKind::Line, "l", Size::new(50.0, 0.0));
         l.transform = Affine::translate((7.0, 8.0)) * Affine::rotate(-2.5);
         d.insert(a, 2, l).unwrap();
+        let mut t = NewNode::new(NodeKind::Text, "t", Size::new(120.0, 40.0));
+        t.props = NodeProps::Text(TextProps {
+            content: "Hello\nworld \u{e9}\u{1F600}".into(),
+            font_size: 24.5,
+            align: TextAlign::Center,
+        });
+        t.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
+        let t = d.insert(a, 3, t).unwrap();
         let json = serde_json::to_string(&d).unwrap();
         let back: Document = serde_json::from_str(&json).unwrap();
         assert_eq!(back, d);
+        assert!(matches!(&back.get(t).unwrap().props, NodeProps::Text(p) if p.align == TextAlign::Center));
+    }
+
+    #[test]
+    fn text_props_validity_and_box_path() {
+        assert!(TextProps::new("", 1.0).is_valid());
+        assert!(TextProps::new("x", 2000.0).is_valid());
+        for fs in [0.5, 2000.5, f64::NAN, f64::INFINITY] {
+            assert!(!TextProps::new("x", fs).is_valid(), "{fs}");
+        }
+        assert!(TextProps::new("\u{e9}".repeat(MAX_TEXT_CHARS), 12.0).is_valid()); // chars, not bytes
+        assert!(!TextProps::new("a".repeat(MAX_TEXT_CHARS + 1), 12.0).is_valid());
+        let mut d = Document::new(1);
+        let n = NewNode::new(NodeKind::Text, "t", Size::new(30.0, 12.0));
+        assert!(matches!(n.props, NodeProps::Text(_)));
+        let id = d.insert(d.root(), 0, n).unwrap();
+        let bb = local_path(d.get(id).unwrap()).bounding_box();
+        assert_eq!((bb.x0, bb.y0, bb.x1, bb.y1), (0.0, 0.0, 30.0, 12.0));
     }
 }

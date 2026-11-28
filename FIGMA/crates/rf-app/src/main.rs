@@ -1,33 +1,42 @@
-//! rf phase 2: a window that renders the demo document and edits it: select, move,
-//! resize, create shapes, delete, undo. Input logic lives in `input.rs`.
+//! rf: a window that renders a document and edits it: select, move, resize, create shapes,
+//! delete, undo, files. Canvas input logic lives in `input.rs`; the panels around the
+//! canvas (egui) in `ui.rs`, their property edits in `props.rs`.
 //!
-//! Redraws happen only when input changes something or the window changes.
+//! Redraws happen only when input changes something, the window changes, or the UI asks.
 
+mod canvas;
 mod export;
 mod files;
 mod input;
+mod layers;
+mod props;
+mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
+use canvas::{canvas_gets, Routed};
 use files::Unsaved;
-use input::{file_action, Button, FileAction, Input, KeyIn, Mods, Tool};
-use kurbo::{Point, Vec2};
+use input::{file_action, Button, FileAction, Input, KeyIn, Mods};
+use kurbo::{Point, Rect, Vec2};
+use props::Props;
 use rf_editor::Editor;
 use rf_render::{build_overlay, build_scene, demo_document, BackendChoice, Renderer};
 use rf_scene::Viewport;
-use vello::peniko::Color;
+use ui::{Action, Gui};
 use vello::Scene;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 const USAGE: &str = "usage: rf [--backend auto|vulkan|dx12|gl]";
-const BACKGROUND: Color = Color::from_rgba8(232, 232, 236, 255);
+/// Canvas area before the first UI frame has measured it (only its origin matters).
+const NO_PANELS: Rect = Rect::new(0.0, 0.0, 1200.0, 800.0);
 /// Logical pixels scrolled per wheel notch.
 const LINE_PX: f64 = 40.0;
 
@@ -38,6 +47,14 @@ struct App {
     scene: Scene,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
+    gui: Option<Gui>,
+    props: Props,
+    /// Area between the panels, logical pixels; `input.view`'s pan includes its offset.
+    canvas: Rect,
+    /// When the UI asked to be redrawn (tooltips, animations); `None` = only on input.
+    repaint_at: Option<Instant>,
+    /// The pointer was over the UI at the last move.
+    pointer_on_ui: bool,
     error: Option<String>,
     modifiers: ModifiersState,
     title: String,
@@ -51,11 +68,16 @@ impl App {
     fn new(backend: BackendChoice) -> Self {
         Self {
             backend,
-            input: Input::new(Editor::new(demo_document()), initial_view()),
+            input: Input::new(Editor::new(demo_document()), canvas::initial_view(NO_PANELS)),
             scale: 1.0,
             scene: Scene::new(),
             window: None,
             renderer: None,
+            gui: None,
+            props: Props::default(),
+            canvas: NO_PANELS,
+            repaint_at: None,
+            pointer_on_ui: false,
             error: None,
             modifiers: ModifiersState::empty(),
             title: String::new(),
@@ -144,9 +166,10 @@ impl App {
     }
 
     fn install(&mut self, doc: rf_model::Document, path: Option<PathBuf>) {
+        self.props = Props::default();
         self.input.editor.replace_document(doc);
-        self.input.view = initial_view();
-        self.input.tool = Tool::Select;
+        self.input.view = canvas::initial_view(self.canvas);
+        self.input.tool = input::Tool::Select;
         self.path = path;
     }
 
@@ -181,6 +204,7 @@ impl App {
 
     fn run_file_action(&mut self, action: FileAction) {
         // Never write or replace a document that is mid-drag.
+        self.props.end(&mut self.input.editor);
         self.input.cancel();
         match action {
             FileAction::Save => _ = self.save(false),
@@ -195,28 +219,92 @@ impl App {
         }
     }
 
+    /// Applies one UI action; true when something visible changed.
+    fn apply(&mut self, action: Action) -> bool {
+        let ed = &mut self.input.editor;
+        if !matches!(action, Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture) {
+            self.props.end(ed);
+        }
+        match action {
+            Action::File(a) => self.run_file_action(a),
+            Action::Undo => _ = ed.undo(),
+            Action::Redo => _ = ed.redo(),
+            Action::Tool(t) => self.input.tool = t,
+            Action::ZoomOut => canvas::zoom_by(&mut self.input.view, self.canvas, 1.0 / canvas::ZOOM_STEP),
+            Action::ZoomIn => canvas::zoom_by(&mut self.input.view, self.canvas, canvas::ZOOM_STEP),
+            Action::Zoom100 => canvas::zoom_to(&mut self.input.view, self.canvas, 1.0),
+            Action::Fit => {
+                if let Some(v) = canvas::document_bounds(ed.doc()).and_then(|b| canvas::fit(b, self.canvas)) {
+                    self.input.view = v;
+                }
+            }
+            Action::Select { id, add } => _ = layers::select_node(ed, id, add),
+            Action::Geometry { field, value, dragging } => self.props.set_geometry(ed, field, value, dragging),
+            Action::Paint { edit, dragging } => self.props.set_paint(ed, edit, dragging),
+            Action::EndGesture => {
+                let active = self.props.is_active();
+                self.props.end(ed);
+                return active;
+            }
+        }
+        true
+    }
+
     fn render(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(renderer) = &mut self.renderer else { return };
+        let (Some(renderer), Some(gui), Some(window)) = (&mut self.renderer, &mut self.gui, &self.window) else {
+            return;
+        };
+        self.props.sync(&self.input.editor);
+        let model = ui::Model {
+            editor: &self.input.editor,
+            tool: self.input.tool,
+            zoom: self.input.view.zoom,
+            file_name: files::display_name(self.path.as_deref()),
+            dirty: self.input.editor.is_dirty(),
+        };
+        let (frame, repaint) = gui.run(window, &model);
+        if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
+            self.input.view = canvas::reanchor(self.input.view, self.canvas, frame.canvas);
+            self.canvas = frame.canvas;
+        }
         let view = self.input.view;
         let physical = Viewport { pan: view.pan * self.scale, zoom: view.zoom * self.scale };
         self.scene.reset();
         build_scene(self.input.editor.doc(), &physical, &mut self.scene);
         build_overlay(&self.input.overlay(), &physical, &mut self.scene);
-        if let Err(e) = renderer.render(&self.scene, BACKGROUND) {
+        let drawn = renderer.render_with(&self.scene, ui::CANVAS, |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
+        if let Err(e) = drawn {
             return self.fail(event_loop, e.to_string());
         }
-        let title = files::window_title(self.path.as_deref(), self.input.editor.is_dirty(), &self.input.title());
+        let title = files::window_title(self.path.as_deref(), self.input.editor.is_dirty());
         if title != self.title {
-            if let Some(w) = &self.window {
-                w.set_title(&title);
-            }
+            window.set_title(&title);
             self.title = title;
         }
+        self.repaint_at = repaint.and_then(|d| Instant::now().checked_add(d));
+        // Applied after drawing so dialogs never open mid-frame; the next frame shows them.
+        let mut changed = false;
+        for a in frame.actions {
+            changed |= self.apply(a);
+        }
+        let after_dialog = self.after_dialogs();
+        if changed || after_dialog {
+            self.redraw();
+        }
     }
-}
 
-fn initial_view() -> Viewport {
-    Viewport { pan: Vec2::new(40.0, 40.0), zoom: 1.0 }
+    fn ui_wants(&self) -> canvas::UiWants {
+        self.gui.as_ref().map_or_else(Default::default, |g| g.wants(self.input.cursor(), self.canvas))
+    }
+
+    /// Canvas gets `event` (per `canvas_gets`); a property gesture ends first.
+    fn route(&mut self, event: Routed) -> bool {
+        let ok = canvas_gets(event, self.ui_wants());
+        if ok {
+            self.props.end(&mut self.input.editor);
+        }
+        ok
+    }
 }
 
 /// Wheel delta in logical pixels. A notched wheel scrolls `LINE_PX` per notch, vertically,
@@ -262,6 +350,7 @@ impl ApplicationHandler for App {
         match Renderer::new(window.clone(), size.width, size.height, self.backend) {
             Ok(r) => {
                 eprintln!("rf: rendering with {}", r.adapter_info());
+                self.gui = Some(Gui::new(&window, r.device(), r.surface_format()));
                 self.renderer = Some(r);
             }
             Err(e) => return self.fail(event_loop, e.to_string()),
@@ -270,7 +359,35 @@ impl ApplicationHandler for App {
         self.window = Some(window);
     }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        match self.repaint_at {
+            Some(t) if t <= Instant::now() => {
+                self.repaint_at = None;
+                self.redraw();
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let ui_repaint = match (&mut self.gui, &self.window) {
+            // egui asks to repaint on every redraw: passing that on would never stop drawing.
+            _ if matches!(event, WindowEvent::RedrawRequested) => false,
+            (Some(g), Some(w)) => g.on_event(w, &event),
+            _ => false,
+        };
+        // Pointer moves over the bare canvas need no UI repaint (egui asks for one on every
+        // move); moves over, onto or off the panels do, for hover feedback.
+        let ui_repaint = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let p = Point::new(position.x / self.scale, position.y / self.scale);
+                let on_ui = self.ui_wants().pointer || !self.canvas.contains(p);
+                ui_repaint && (std::mem::replace(&mut self.pointer_on_ui, on_ui) || on_ui)
+            }
+            _ => ui_repaint,
+        };
         let changed = match event {
             WindowEvent::CloseRequested => {
                 if self.confirm_discard() {
@@ -300,10 +417,14 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
                 if event.logical_key == Key::Named(NamedKey::Space) {
-                    self.input.space(pressed);
+                    // A release always reaches the canvas so Space cannot stick.
+                    if !pressed || self.route(Routed::Space) {
+                        self.input.space(pressed);
+                    }
                     false
                 } else {
                     match key_in(&event.logical_key) {
+                        Some(k) if pressed && !self.route(Routed::Key(k, self.mods())) => false,
                         Some(k) if pressed => match file_action(k, self.mods()) {
                             // Held keys repeat; one press must open one dialog.
                             Some(_) if event.repeat => false,
@@ -326,30 +447,34 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
-                    MouseButton::Left => Button::Left,
-                    MouseButton::Middle => Button::Middle,
-                    _ => return,
+                    MouseButton::Left => Some(Button::Left),
+                    MouseButton::Middle => Some(Button::Middle),
+                    _ => None,
                 };
                 let at = self.input.cursor();
-                match state {
-                    ElementState::Pressed => self.input.pointer_down(at, button, self.mods()),
-                    ElementState::Released => self.input.pointer_up(at, button),
+                match (state, button) {
+                    (_, None) => false,
+                    (ElementState::Pressed, Some(b)) => {
+                        self.route(Routed::PointerDown) && self.input.pointer_down(at, b, self.mods())
+                    }
+                    // Releases always reach the canvas: a drag started there must end.
+                    (ElementState::Released, Some(b)) => self.input.pointer_up(at, b),
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let p = Point::new(position.x / self.scale, position.y / self.scale);
                 self.input.pointer_move(p)
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if self.route(Routed::Wheel) => {
                 let shift = self.modifiers.shift_key() && !self.modifiers.control_key();
                 let d = scroll_delta(delta, self.scale, shift);
                 self.input.wheel(d, self.modifiers.control_key())
             }
-            WindowEvent::PinchGesture { delta, .. } => self.input.pinch(delta),
+            WindowEvent::PinchGesture { delta, .. } if self.route(Routed::Wheel) => self.input.pinch(delta),
             _ => false,
         };
         let after_dialog = self.after_dialogs();
-        if changed || after_dialog {
+        if changed || after_dialog || ui_repaint {
             self.redraw();
         }
     }

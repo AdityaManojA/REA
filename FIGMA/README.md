@@ -1,13 +1,19 @@
 # rf
 
-An original vector design editor written in Rust. Status: **phase 2: select, move,
-resize, create shapes, delete, undo, save/open, PNG export**. Opens the demo document in a
-window (vello on wgpu). No toolbar or panels yet; the file name (`*` = unsaved changes),
-tool, zoom and undo/redo availability are shown in the window title.
+An original vector design editor written in Rust. Status: **phase 3: UI panels** on top of
+select, move, resize, create shapes, delete, undo, save/open, PNG export. Opens the demo
+document in a window (vello on wgpu; panels drawn with egui in the same frame).
+
+UI: left toolbar (Select, Rectangle, Ellipse, Line); top bar (file name, `*` = unsaved,
+New/Open/Save/Export, Undo/Redo, zoom − % + 100% Fit); right panel with Properties (X Y W H
+of the selection, editable, one undo step per drag or typed value; fill and stroke colour,
+stroke on/off and width; rotation and corner radius shown read-only; "Mixed" across a
+multi-selection) and Layers (front-most first; click selects, Shift+click adds/removes).
+Keys typed into a field stay in the field; only Ctrl+S/O/N and Ctrl+Shift+S/E pass through.
 
 Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `rf-editor`
 (selection, drags, commands, undo), `rf-render` (document and overlay to vello, GPU),
-`rf-io` (`.rf` files, PNG encoding), `rf-app` (the `rf` window, input and file dialogs).
+`rf-io` (`.rf` files, PNG encoding), `rf-app` (the `rf` window, input, UI, file dialogs).
 
 ## Build and run on Windows 11
 
@@ -48,12 +54,14 @@ version are refused rather than guessed at; saves are atomic (temp file, then re
 
 An artboard is a frame directly under the document root: its empty area acts as canvas.
 Limitations: resizing a rotated shape skews it (lines are rebuilt and stay plain
-segments); shapes are not re-parented when moved in or out of an artboard.
+segments); shapes are not re-parented when moved in or out of an artboard. From the panel a
+fill can be added but not removed, and visibility/lock are shown but not editable (no
+editor calls yet); a layer row selects only a node that a canvas click could reach.
 
 ## Not verified
 
 - File dialogs, the unsaved-changes prompt and PNG export have not been run on Windows
   (only the logic and the offscreen render are tested, on Linux).
-- On-screen editing has not been run: it was developed on a headless Linux machine.
-  Input logic is unit-tested without a window; phase 1 (view, pan, zoom) ran on Windows.
+- On-screen editing and the UI panels have not been seen: developed headless on Linux.
+  Input, layout, clicks and one off-screen egui-wgpu frame are tested without a window.
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.
