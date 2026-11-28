@@ -279,6 +279,39 @@ impl Document {
         Ok(removed)
     }
 
+    /// Re-inserts a subtree previously returned by [`Document::remove`] (subtree root first,
+    /// ids, parent links and child order preserved) as child `index` of its original parent.
+    /// Errors leave the document unchanged: no nodes or a missing parent (`UnknownNode`),
+    /// `index` too large, a node id already present (`WouldCreateCycle`), or a subtree whose
+    /// nodes do not all link only to nodes inside the subtree (`UnknownNode`).
+    pub fn restore(&mut self, nodes: Vec<Node>, index: usize) -> Result<(), ModelError> {
+        let top = nodes.first().ok_or(ModelError::UnknownNode)?;
+        let top_id = top.id;
+        let parent = top.parent.ok_or(ModelError::UnknownNode)?;
+        let p = self.nodes.get(&parent).ok_or(ModelError::UnknownNode)?;
+        if index > p.children.len() {
+            return Err(ModelError::IndexOutOfBounds);
+        }
+        let ids: std::collections::HashSet<NodeId> = nodes.iter().map(|n| n.id).collect();
+        if ids.len() != nodes.len() || ids.iter().any(|id| self.nodes.contains_key(id)) {
+            return Err(ModelError::WouldCreateCycle);
+        }
+        let closed = nodes[1..]
+            .iter()
+            .all(|n| n.parent.is_some_and(|q| ids.contains(&q)))
+            && nodes.iter().all(|n| n.children.iter().all(|c| ids.contains(c)));
+        if !closed {
+            return Err(ModelError::UnknownNode);
+        }
+        for n in nodes {
+            self.nodes.insert(n.id, n);
+        }
+        if let Some(p) = self.nodes.get_mut(&parent) {
+            p.children.insert(index, top_id);
+        }
+        Ok(())
+    }
+
     /// Moves `id` under `new_parent`. `index` is the position among the new parent's
     /// children after `id` has been detached from them.
     pub fn reparent(
@@ -462,6 +495,27 @@ mod tests {
         d.reparent(a, r, 1).unwrap();
         assert_eq!(d.children(r), &[c, a]);
         assert_eq!(d.reparent(a, r, 2), Err(ModelError::IndexOutOfBounds));
+    }
+
+    #[test]
+    fn restore_round_trips_and_validates() {
+        let (mut d, a, b, c) = doc3();
+        let r = d.root();
+        let extra = d.insert(r, 1, nn("x")).unwrap();
+        let before = d.clone();
+        let removed = d.remove(b).unwrap();
+        assert!(d.get(c).is_none());
+        let mut bad = d.clone();
+        assert_eq!(bad.restore(vec![], 0), Err(ModelError::UnknownNode));
+        assert_eq!(bad.restore(removed.clone(), 5), Err(ModelError::IndexOutOfBounds));
+        assert_eq!(bad.restore(vec![removed[1].clone()], 0), Err(ModelError::UnknownNode));
+        assert_eq!(bad.restore(vec![removed[0].clone()], 0), Err(ModelError::UnknownNode));
+        assert_eq!(bad, d); // failed restores changed nothing
+        d.restore(removed.clone(), 0).unwrap();
+        assert_eq!(d, before);
+        assert_eq!(d.restore(removed, 0), Err(ModelError::WouldCreateCycle));
+        assert_eq!(d.children(a), &[b]);
+        assert_eq!(d.children(r), &[a, extra]);
     }
 
     #[test]

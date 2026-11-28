@@ -71,3 +71,25 @@ fn offscreen_render_pixels() {
     assert_eq!(px(25, 25), [255, 0, 0, 255], "inside the red square");
     assert_eq!(px(55, 55), [0, 0, 255, 255], "background");
 }
+
+/// The selection outline is a 1 px blue line on the bounds edge, drawn over the document.
+#[test]
+fn offscreen_overlay_selection_outline() {
+    let mut scene = Scene::new();
+    build_scene(&fixture(), &VIEW, &mut scene);
+    let overlay = Overlay { selection: Some(kurbo::Rect::new(10.0, 10.0, 40.0, 40.0)), ..Default::default() };
+    build_overlay(&overlay, &VIEW, &mut scene);
+    let bg = vello::peniko::Color::from_rgba8(0, 0, 0, 255);
+    let pixels = match render_offscreen(BackendChoice::Auto, &scene, 64, 64, bg) {
+        Ok(p) => p,
+        Err(RenderError::NoAdapter(_)) => {
+            println!("SKIPPED: no GPU adapter");
+            return;
+        }
+        Err(e) => panic!("offscreen render failed: {e}"),
+    };
+    let px = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+    assert_eq!(px(10, 18), [24, 119, 242, 255], "left edge of the selection outline");
+    assert_eq!(px(25, 25), [255, 0, 0, 255], "interior is untouched");
+    assert_eq!(px(25, 10), [255, 255, 255, 255], "top-middle handle is white");
+}

@@ -1554,11 +1554,21 @@ name = "rf-app"
 version = "0.1.0"
 dependencies = [
  "kurbo",
+ "rf-editor",
  "rf-model",
  "rf-render",
  "rf-scene",
  "vello",
  "winit",
+]
+
+[[package]]
+name = "rf-editor"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "rf-model",
+ "rf-scene",
 ]
 
 [[package]]

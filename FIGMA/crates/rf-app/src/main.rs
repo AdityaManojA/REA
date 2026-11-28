@@ -1,13 +1,17 @@
-//! rf phase 1: a window that renders the demo document, with pan and zoom.
+//! rf phase 2: a window that renders the demo document and edits it: select, move,
+//! resize, create shapes, delete, undo. Input logic lives in `input.rs`.
 //!
-//! Redraws happen only when input changes the view or the window changes.
+//! Redraws happen only when input changes something or the window changes.
+
+mod input;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use input::{Button, Input, KeyIn, Mods};
 use kurbo::{Point, Vec2};
-use rf_model::Document;
-use rf_render::{build_scene, demo_document, BackendChoice, Renderer};
+use rf_editor::Editor;
+use rf_render::{build_overlay, build_scene, demo_document, BackendChoice, Renderer};
 use rf_scene::Viewport;
 use vello::peniko::Color;
 use vello::Scene;
@@ -22,43 +26,32 @@ const USAGE: &str = "usage: rf [--backend auto|vulkan|dx12|gl]";
 const BACKGROUND: Color = Color::from_rgba8(232, 232, 236, 255);
 /// Logical pixels scrolled per wheel notch.
 const LINE_PX: f64 = 40.0;
-/// Zoom factor per logical pixel of Ctrl+scroll: exp(40 * 0.0025) ≈ 1.105 per notch.
-const ZOOM_PER_PX: f64 = 0.0025;
 
 struct App {
     backend: BackendChoice,
-    doc: Document,
-    /// In logical pixels; scaled by the window's scale factor at render time.
-    view: Viewport,
+    input: Input,
     scale: f64,
     scene: Scene,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     error: Option<String>,
     modifiers: ModifiersState,
-    space_down: bool,
-    left_down: bool,
-    middle_down: bool,
-    /// Last cursor position, logical pixels.
-    cursor: Point,
+    title: String,
 }
 
 impl App {
     fn new(backend: BackendChoice) -> Self {
+        let view = Viewport { pan: Vec2::new(40.0, 40.0), zoom: 1.0 };
         Self {
             backend,
-            doc: demo_document(),
-            view: Viewport { pan: Vec2::new(40.0, 40.0), zoom: 1.0 },
+            input: Input::new(Editor::new(demo_document()), view),
             scale: 1.0,
             scene: Scene::new(),
             window: None,
             renderer: None,
             error: None,
             modifiers: ModifiersState::empty(),
-            space_down: false,
-            left_down: false,
-            middle_down: false,
-            cursor: Point::ZERO,
+            title: String::new(),
         }
     }
 
@@ -73,19 +66,42 @@ impl App {
         }
     }
 
-    fn panning(&self) -> bool {
-        self.middle_down || (self.space_down && self.left_down)
+    fn mods(&self) -> Mods {
+        Mods { shift: self.modifiers.shift_key(), ctrl: self.modifiers.control_key() }
     }
 
     fn render(&mut self, event_loop: &ActiveEventLoop) {
         let Some(renderer) = &mut self.renderer else { return };
-        let physical = Viewport { pan: self.view.pan * self.scale, zoom: self.view.zoom * self.scale };
+        let view = self.input.view;
+        let physical = Viewport { pan: view.pan * self.scale, zoom: view.zoom * self.scale };
         self.scene.reset();
-        build_scene(&self.doc, &physical, &mut self.scene);
+        build_scene(self.input.editor.doc(), &physical, &mut self.scene);
+        build_overlay(&self.input.overlay(), &physical, &mut self.scene);
         if let Err(e) = renderer.render(&self.scene, BACKGROUND) {
-            self.fail(event_loop, e.to_string());
+            return self.fail(event_loop, e.to_string());
+        }
+        let title = self.input.title();
+        if title != self.title {
+            if let Some(w) = &self.window {
+                w.set_title(&title);
+            }
+            self.title = title;
         }
     }
+}
+
+/// Maps a winit key to the input state machine's key, if it is one we use.
+fn key_in(key: &Key) -> Option<KeyIn> {
+    Some(match key {
+        Key::Named(NamedKey::Escape) => KeyIn::Escape,
+        Key::Named(NamedKey::Delete | NamedKey::Backspace) => KeyIn::Delete,
+        Key::Named(NamedKey::ArrowLeft) => KeyIn::Left,
+        Key::Named(NamedKey::ArrowRight) => KeyIn::Right,
+        Key::Named(NamedKey::ArrowUp) => KeyIn::Up,
+        Key::Named(NamedKey::ArrowDown) => KeyIn::Down,
+        Key::Character(s) => KeyIn::Char(s.chars().next()?.to_ascii_lowercase()),
+        _ => return None,
+    })
 }
 
 impl ApplicationHandler for App {
@@ -100,6 +116,7 @@ impl ApplicationHandler for App {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("could not create a window: {e}")),
         };
+        eprintln!("rf: window created");
         self.scale = window.scale_factor();
         let size = window.inner_size();
         match Renderer::new(window.clone(), size.width, size.height, self.backend) {
@@ -114,64 +131,74 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+        let changed = match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+                false
+            }
             WindowEvent::Resized(size) => {
                 if let Some(r) = &mut self.renderer {
                     r.resize(size.width, size.height);
                 }
-                self.redraw();
+                true
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 // winit follows this with a Resized event carrying the new physical size.
                 self.scale = scale_factor;
-                self.redraw();
+                true
             }
-            WindowEvent::RedrawRequested => self.render(event_loop),
-            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::RedrawRequested => {
+                self.render(event_loop);
+                false
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+                false
+            }
             WindowEvent::KeyboardInput { event, .. } => {
+                let pressed = event.state == ElementState::Pressed;
                 if event.logical_key == Key::Named(NamedKey::Space) {
-                    self.space_down = event.state == ElementState::Pressed;
+                    self.input.space(pressed);
+                    false
+                } else {
+                    match key_in(&event.logical_key) {
+                        Some(k) if pressed => self.input.key(k, self.mods()),
+                        _ => false,
+                    }
                 }
             }
             WindowEvent::Focused(false) => {
-                self.space_down = false;
-                self.left_down = false;
-                self.middle_down = false;
+                self.input.blur();
+                true
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let down = state == ElementState::Pressed;
-                match button {
-                    MouseButton::Left => self.left_down = down,
-                    MouseButton::Middle => self.middle_down = down,
-                    _ => {}
+                let button = match button {
+                    MouseButton::Left => Button::Left,
+                    MouseButton::Middle => Button::Middle,
+                    _ => return,
+                };
+                let at = self.input.cursor();
+                match state {
+                    ElementState::Pressed => self.input.pointer_down(at, button, self.mods()),
+                    ElementState::Released => self.input.pointer_up(at, button),
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let p = Point::new(position.x / self.scale, position.y / self.scale);
-                if self.panning() {
-                    self.view.pan += p - self.cursor;
-                    self.redraw();
-                }
-                self.cursor = p;
+                self.input.pointer_move(p)
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(x, y) => Vec2::new(x as f64, y as f64) * LINE_PX,
                     MouseScrollDelta::PixelDelta(p) => Vec2::new(p.x, p.y) / self.scale,
                 };
-                if self.modifiers.control_key() {
-                    self.view.zoom_about(self.cursor, (d.y * ZOOM_PER_PX).exp());
-                } else {
-                    self.view.pan += d;
-                }
-                self.redraw();
+                self.input.wheel(d, self.modifiers.control_key())
             }
-            WindowEvent::PinchGesture { delta, .. } => {
-                self.view.zoom_about(self.cursor, 1.0 + delta);
-                self.redraw();
-            }
-            _ => {}
+            WindowEvent::PinchGesture { delta, .. } => self.input.pinch(delta),
+            _ => false,
+        };
+        if changed {
+            self.redraw();
         }
     }
 }
@@ -204,6 +231,8 @@ fn main() -> ExitCode {
             return if msg.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) };
         }
     };
+    // Startup progress goes to stderr so a hard crash can be located from the log.
+    eprintln!("rf: starting ({backend:?})");
     let event_loop = match EventLoop::new() {
         Ok(l) => l,
         Err(e) => {

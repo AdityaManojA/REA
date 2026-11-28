@@ -16,4 +16,4 @@ findings.
 ## Status
 
 - Research: desktop shell analysed. The editor engine was not observable from the installed app.
-- Build: phase 1 of 7 (render-only canvas) is in `FIGMA/`. Its tests pass on Linux; it has not yet been run on screen or compiled on Windows.
+- Build: phase 2 of 4 is in `FIGMA/`: canvas, select, move, resize, shape tools, delete, undo. It builds and runs on Windows 11 with the MSVC toolchain; the editing tools have not yet been tried on screen.

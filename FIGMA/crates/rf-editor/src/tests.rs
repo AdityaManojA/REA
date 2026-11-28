@@ -1,0 +1,631 @@
+use super::*;
+use std::f64::consts::FRAC_PI_2;
+
+fn grey() -> Color {
+    Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }
+}
+
+fn shape(doc: &mut Document, parent: NodeId, x: f64, y: f64, w: f64, h: f64) -> NodeId {
+    let mut n = NewNode::new(NodeKind::Frame, "n", Size::new(w, h));
+    n.transform = Affine::translate((x, y));
+    n.fills.push(Paint::Solid(grey()));
+    let idx = doc.children(parent).len();
+    doc.insert(parent, idx, n).unwrap()
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn rect_close(a: Rect, b: Rect) -> bool {
+    close(a.x0, b.x0) && close(a.y0, b.y0) && close(a.x1, b.x1) && close(a.y1, b.y1)
+}
+
+fn snapshot(d: &Document) -> Vec<Node> {
+    let mut out = Vec::new();
+    let mut st = vec![d.root()];
+    while let Some(id) = st.pop() {
+        let n = d.get(id).unwrap();
+        out.push(n.clone());
+        st.extend(n.children.iter().rev());
+    }
+    assert_eq!(out.len(), d.len(), "orphaned nodes");
+    out
+}
+
+fn bounds(e: &Editor, id: NodeId) -> Rect {
+    world_bounds(e.doc(), id).unwrap()
+}
+
+/// Two fills-only boxes a (0,0,50,50), b (100,0,50,50).
+fn two() -> (Editor, NodeId, NodeId) {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let a = shape(&mut d, r, 0.0, 0.0, 50.0, 50.0);
+    let b = shape(&mut d, r, 100.0, 0.0, 50.0, 50.0);
+    (Editor::new(d), a, b)
+}
+
+#[test]
+fn click_select_toggle_and_clear() {
+    let (mut e, a, b) = two();
+    e.click(Point::new(10.0, 10.0), 0.0, false);
+    assert_eq!(e.selection(), &[a]);
+    e.click(Point::new(110.0, 10.0), 0.0, false);
+    assert_eq!(e.selection(), &[b]);
+    e.click(Point::new(10.0, 10.0), 0.0, true);
+    assert_eq!(e.selection(), &[b, a]);
+    e.click(Point::new(110.0, 10.0), 0.0, true);
+    assert_eq!(e.selection(), &[a]);
+    e.click(Point::new(500.0, 500.0), 0.0, true);
+    assert_eq!(e.selection(), &[a]);
+    e.click(Point::new(500.0, 500.0), 0.0, false);
+    assert!(e.selection().is_empty());
+    assert!(!e.can_undo(), "selection changes are not history");
+}
+
+#[test]
+fn marquee_skips_locked_invisible_and_includes_nested() {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let a = shape(&mut d, r, 0.0, 0.0, 10.0, 10.0);
+    let locked = shape(&mut d, r, 20.0, 0.0, 10.0, 10.0);
+    let hidden = shape(&mut d, r, 40.0, 0.0, 10.0, 10.0);
+    d.get_mut(locked).unwrap().locked = true;
+    d.get_mut(hidden).unwrap().visible = false;
+    let p = shape(&mut d, r, 200.0, 0.0, 100.0, 100.0);
+    let k = shape(&mut d, p, 10.0, 10.0, 10.0, 10.0);
+    let mut e = Editor::new(d);
+    e.select_in_rect(Rect::new(-5.0, -5.0, 60.0, 15.0), false);
+    assert_eq!(e.selection(), &[a]);
+    e.select_in_rect(Rect::new(215.0, 15.0, 218.0, 18.0), false);
+    assert_eq!(e.selection(), &[p, k]); // nested node hit even though inside its parent
+    e.select_in_rect(Rect::new(-5.0, -5.0, 15.0, 15.0), true);
+    assert_eq!(e.selection(), &[p, k, a]);
+    e.select_in_rect(Rect::new(15.0, 15.0, -5.0, -5.0), false); // reversed corners
+    assert_eq!(e.selection(), &[a]);
+    e.select_in_rect(Rect::new(-50.0, -50.0, -40.0, -40.0), false);
+    assert!(e.selection().is_empty());
+}
+
+#[test]
+fn move_child_in_rotated_scaled_parent() {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let p = shape(&mut d, r, 0.0, 0.0, 50.0, 50.0);
+    d.get_mut(p).unwrap().transform =
+        Affine::translate((100.0, 50.0)) * Affine::rotate(FRAC_PI_2) * Affine::scale(2.0);
+    let k = shape(&mut d, p, 10.0, 0.0, 10.0, 10.0);
+    let mut e = Editor::new(d);
+    let before = bounds(&e, k);
+    let parent_before = e.doc().get(p).unwrap().clone();
+    let c = before.center();
+    e.click(c, 0.0, false);
+    assert_eq!(e.selection(), &[k]);
+    e.begin_move();
+    e.update_drag(Vec2::new(30.0, 30.0)); // intermediate update must not accumulate
+    e.update_drag(Vec2::new(7.0, 3.0));
+    e.end_drag();
+    let after = bounds(&e, k);
+    assert!(rect_close(after, before + Vec2::new(7.0, 3.0)), "{after:?} vs {before:?}");
+    assert_eq!(e.doc().get(p).unwrap(), &parent_before);
+    assert_eq!(e.doc().get(k).unwrap().size, Size::new(10.0, 10.0));
+}
+
+#[test]
+fn ancestor_and_descendant_move_once() {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let p = shape(&mut d, r, 10.0, 10.0, 100.0, 100.0);
+    let k = shape(&mut d, p, 5.0, 5.0, 10.0, 10.0);
+    let mut e = Editor::new(d);
+    let (pb, kb) = (bounds(&e, p), bounds(&e, k));
+    e.select_in_rect(Rect::new(0.0, 0.0, 300.0, 300.0), false);
+    assert_eq!(e.selection(), &[p, k]);
+    e.begin_move();
+    e.update_drag(Vec2::new(10.0, -4.0));
+    e.end_drag();
+    let d = Vec2::new(10.0, -4.0);
+    assert!(rect_close(bounds(&e, p), pb + d));
+    assert!(rect_close(bounds(&e, k), kb + d), "descendant moved twice or not at all");
+    assert!(e.undo());
+    assert!(!e.can_undo());
+    assert!(rect_close(bounds(&e, k), kb));
+}
+
+fn opposite(h: Handle) -> Handle {
+    match h {
+        Handle::TopLeft => Handle::BottomRight,
+        Handle::Top => Handle::Bottom,
+        Handle::TopRight => Handle::BottomLeft,
+        Handle::Right => Handle::Left,
+        Handle::BottomRight => Handle::TopLeft,
+        Handle::Bottom => Handle::Top,
+        Handle::BottomLeft => Handle::TopRight,
+        Handle::Left => Handle::Right,
+    }
+}
+
+fn pos(b: Rect, h: Handle) -> Point {
+    handle_positions(b).into_iter().find(|(x, _)| *x == h).unwrap().1
+}
+
+fn styled_rect() -> (Editor, NodeId) {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let mut n = NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(40.0, 20.0));
+    n.transform = Affine::translate((100.0, 100.0));
+    n.props = rf_model::NodeProps::RoundedRect { radii: [4.0, 3.0, 2.0, 1.0] };
+    n.fills.push(Paint::Solid(grey()));
+    n.strokes.push(Stroke { paint: Paint::Solid(grey()), width: 3.0 });
+    let id = d.insert(r, 0, n).unwrap();
+    let mut e = Editor::new(d);
+    e.click(Point::new(120.0, 110.0), 0.0, false);
+    assert_eq!(e.selection(), &[id]);
+    (e, id)
+}
+
+#[test]
+fn resize_every_handle_keeps_anchor_and_stroke() {
+    let all = [
+        Handle::TopLeft, Handle::Top, Handle::TopRight, Handle::Right,
+        Handle::BottomRight, Handle::Bottom, Handle::BottomLeft, Handle::Left,
+    ];
+    for h in all {
+        let (mut e, id) = styled_rect();
+        let old = bounds(&e, id);
+        let before = e.doc().get(id).unwrap().clone();
+        e.begin_resize(h);
+        e.update_drag(Vec2::new(10.0, 5.0));
+        e.end_drag();
+        let new = bounds(&e, id);
+        let anchor = pos(old, opposite(h));
+        let p = pos(new, opposite(h));
+        assert!(close(anchor.x, p.x) && close(anchor.y, p.y), "{h:?}: anchor moved {anchor:?} -> {p:?}");
+        let n = e.doc().get(id).unwrap();
+        assert_eq!(n.strokes, before.strokes, "{h:?}");
+        assert_eq!(n.props, before.props, "{h:?}");
+        assert_eq!((n.transform.as_coeffs()[0], n.transform.as_coeffs()[3]), (1.0, 1.0));
+        let moved = pos(new, h) - pos(old, h);
+        let expect = match h {
+            Handle::Top | Handle::Bottom => Vec2::new(0.0, 5.0),
+            Handle::Left | Handle::Right => Vec2::new(10.0, 0.0),
+            _ => Vec2::new(10.0, 5.0),
+        };
+        assert!(close(moved.x, expect.x) && close(moved.y, expect.y), "{h:?}: {moved:?}");
+        assert!(e.undo());
+        assert_eq!(e.doc().get(id).unwrap(), &before);
+    }
+}
+
+#[test]
+fn resize_clamps_at_one_unit_and_never_flips() {
+    let (mut e, id) = styled_rect();
+    let old = bounds(&e, id);
+    e.begin_resize(Handle::BottomRight);
+    e.update_drag(Vec2::new(-1000.0, -1000.0));
+    e.end_drag();
+    let b = bounds(&e, id);
+    assert!(close(b.width(), 1.0) && close(b.height(), 1.0), "{b:?}");
+    assert!(close(b.x0, old.x0) && close(b.y0, old.y0));
+
+    let (mut e, id) = styled_rect();
+    let old = bounds(&e, id);
+    e.begin_resize(Handle::TopLeft);
+    e.update_drag(Vec2::new(1000.0, 1000.0));
+    e.end_drag();
+    let b = bounds(&e, id);
+    assert!(close(b.width(), 1.0) && close(b.height(), 1.0), "{b:?}");
+    assert!(close(b.x1, old.x1) && close(b.y1, old.y1));
+
+    let (mut e, id) = styled_rect();
+    let old = bounds(&e, id);
+    e.begin_resize(Handle::Left);
+    e.update_drag(Vec2::new(1000.0, 77.0));
+    e.end_drag();
+    let b = bounds(&e, id);
+    assert!(close(b.width(), 1.0) && close(b.height(), old.height()), "{b:?}");
+    assert!(close(b.x1, old.x1));
+    assert!(e.doc().get(id).unwrap().size.width >= 1.0);
+}
+
+#[test]
+fn resize_rotated_node_keeps_anchor_in_world() {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let id = shape(&mut d, r, 0.0, 0.0, 40.0, 20.0);
+    d.get_mut(id).unwrap().transform = Affine::translate((100.0, 100.0)) * Affine::rotate(0.5);
+    let mut e = Editor::new(d);
+    e.select_in_rect(Rect::new(0.0, 0.0, 400.0, 400.0), false);
+    assert_eq!(e.selection(), &[id]);
+    let old = bounds(&e, id);
+    e.begin_resize(Handle::BottomRight);
+    e.update_drag(Vec2::new(10.0, 6.0));
+    e.end_drag();
+    let new = bounds(&e, id);
+    assert!(close(new.x0, old.x0) && close(new.y0, old.y0), "{old:?} -> {new:?}");
+    assert!(close(new.width(), old.width() + 10.0) && close(new.height(), old.height() + 6.0));
+
+    let before = e.doc().get(id).unwrap().clone();
+    let old = bounds(&e, id);
+    e.begin_resize(Handle::TopLeft);
+    e.update_drag(Vec2::new(-8.0, -3.0));
+    e.end_drag();
+    let new = bounds(&e, id);
+    assert!(close(new.x1, old.x1) && close(new.y1, old.y1));
+    assert_ne!(e.doc().get(id).unwrap(), &before);
+}
+
+#[test]
+fn resize_multi_selection_scales_about_anchor() {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let a = shape(&mut d, r, 0.0, 0.0, 10.0, 10.0);
+    let b = shape(&mut d, r, 30.0, 0.0, 10.0, 10.0);
+    let mut e = Editor::new(d);
+    e.select_in_rect(Rect::new(-1.0, -1.0, 50.0, 20.0), false);
+    assert_eq!(e.selection_bounds(), Some(Rect::new(0.0, 0.0, 40.0, 10.0)));
+    e.begin_resize(Handle::BottomRight);
+    e.update_drag(Vec2::new(40.0, 10.0));
+    e.end_drag();
+    assert!(rect_close(bounds(&e, a), Rect::new(0.0, 0.0, 20.0, 20.0)));
+    assert!(rect_close(bounds(&e, b), Rect::new(60.0, 0.0, 80.0, 20.0)));
+    assert!(e.undo());
+    assert!(rect_close(bounds(&e, b), Rect::new(30.0, 0.0, 40.0, 10.0)));
+}
+
+#[test]
+fn drag_is_one_undo_step_and_cancel_restores() {
+    let (mut e, a, _) = two();
+    e.click(Point::new(10.0, 10.0), 0.0, false);
+    let original = e.doc().clone();
+    e.begin_move();
+    assert!(e.is_dragging());
+    for i in 1..=20 {
+        e.update_drag(Vec2::new(i as f64, 2.0 * i as f64));
+    }
+    assert!(!e.can_undo(), "nothing recorded mid-drag");
+    e.end_drag();
+    assert!(!e.is_dragging());
+    assert!(rect_close(bounds(&e, a), Rect::new(20.0, 40.0, 70.0, 90.0)));
+    assert!(e.undo());
+    assert!(!e.can_undo());
+    assert_eq!(e.doc(), &original);
+    assert!(e.redo());
+    assert!(rect_close(bounds(&e, a), Rect::new(20.0, 40.0, 70.0, 90.0)));
+
+    // cancel
+    let before = e.doc().clone();
+    let undo_state = (e.can_undo(), e.can_redo());
+    e.begin_resize(Handle::Right);
+    e.update_drag(Vec2::new(33.0, 0.0));
+    e.cancel_drag();
+    assert!(!e.is_dragging());
+    assert_eq!(e.doc(), &before);
+    assert_eq!((e.can_undo(), e.can_redo()), undo_state);
+    e.begin_move();
+    e.cancel_drag();
+    e.begin_move();
+    e.end_drag(); // no update: no change, no step
+    assert!(e.undo()); // only the earlier move
+    assert!(!e.can_undo());
+}
+
+#[test]
+fn drag_without_selection_does_nothing() {
+    let (mut e, _, _) = two();
+    e.begin_move();
+    assert!(!e.is_dragging());
+    e.update_drag(Vec2::new(5.0, 5.0));
+    e.end_drag();
+    assert!(!e.can_undo());
+}
+
+fn nested() -> (Editor, NodeId, NodeId, NodeId, NodeId, NodeId) {
+    let mut d = Document::new(1);
+    let r = d.root();
+    let a = shape(&mut d, r, 0.0, 0.0, 10.0, 10.0);
+    let p = shape(&mut d, r, 50.0, 50.0, 100.0, 100.0);
+    d.get_mut(p).unwrap().transform = Affine::translate((50.0, 50.0)) * Affine::rotate(0.3);
+    let k1 = shape(&mut d, p, 5.0, 5.0, 10.0, 10.0);
+    let k2 = shape(&mut d, p, 30.0, 5.0, 10.0, 10.0);
+    let k3 = shape(&mut d, p, 60.0, 5.0, 10.0, 10.0);
+    let _g = shape(&mut d, k2, 1.0, 1.0, 3.0, 3.0);
+    let b = shape(&mut d, r, 300.0, 0.0, 10.0, 10.0);
+    let _ = (k1, k3);
+    (Editor::new(d), a, p, k2, b, k1)
+}
+
+#[test]
+fn delete_undo_restores_identical_document() {
+    let (mut e, a, p, k2, b, k1) = nested();
+    let original = e.doc().clone();
+    // delete a nested node with children, a top-level node, and (b) another top-level node
+    e.select_in_rect(Rect::new(-1.0, -1.0, 1.0, 1.0), false);
+    assert_eq!(e.selection(), &[a]);
+    e.click(Point::new(305.0, 5.0), 0.0, true);
+    assert_eq!(e.selection(), &[a, b]);
+    e.delete_selection();
+    assert!(e.doc().get(a).is_none() && e.doc().get(b).is_none());
+    assert!(e.selection().is_empty());
+    assert!(e.undo());
+    assert_eq!(e.doc(), &original);
+    assert_eq!(e.selection(), &[a, b]);
+
+    // ancestor and descendant selected: only one remove, whole subtree comes back
+    e.clear_selection();
+    e.select_in_rect(Rect::new(0.0, 0.0, 1000.0, 1000.0), false);
+    assert!(e.selection().contains(&p) && e.selection().contains(&k2));
+    e.delete_selection();
+    assert_eq!(e.doc().len(), 1);
+    assert!(e.undo());
+    assert_eq!(e.doc(), &original);
+    assert_eq!(e.doc().children(p).len(), 3);
+    assert_eq!(e.doc().children(p)[0], k1);
+    assert!(e.selection().iter().all(|id| e.doc().get(*id).is_some()));
+}
+
+#[test]
+fn delete_undo_redo() {
+    let (mut e, a, _p, k2, _b, _k1) = nested();
+    let original = e.doc().clone();
+    e.click(Point::new(5.0, 5.0), 0.0, false);
+    e.delete_selection();
+    let after = e.doc().clone();
+    assert!(after.get(a).is_none());
+    assert!(e.undo());
+    assert_eq!(e.doc(), &original);
+    assert!(e.redo());
+    assert_eq!(e.doc(), &after);
+    assert!(e.selection().is_empty());
+    assert!(e.undo());
+    assert_eq!(e.selection(), &[a]);
+
+    // a middle child with its own child
+    e.clear_selection();
+    let c = bounds(&e, k2).center();
+    e.click(Point::new(c.x + 0.0, c.y + 0.0), 0.0, false);
+    let victim = e.selection()[0];
+    e.delete_selection();
+    assert!(e.doc().get(victim).is_none());
+    assert!(e.undo());
+    assert_eq!(e.doc(), &original);
+}
+
+#[test]
+fn set_fill_and_stroke_undo() {
+    let (mut e, a, b) = two();
+    e.select_in_rect(Rect::new(-1.0, -1.0, 500.0, 500.0), false);
+    let original = e.doc().clone();
+    let red = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    e.set_fill(red);
+    for id in [a, b] {
+        assert_eq!(e.doc().get(id).unwrap().fills, vec![Paint::Solid(red)]);
+    }
+    e.set_fill(red); // no-op: records nothing
+    let st = Stroke { paint: Paint::Solid(red), width: 4.0 };
+    e.set_stroke(Some(st.clone()));
+    assert_eq!(e.doc().get(a).unwrap().strokes, vec![st]);
+    e.set_stroke(None);
+    assert!(e.doc().get(a).unwrap().strokes.is_empty());
+    assert!(e.undo() && e.undo() && e.undo());
+    assert_eq!(e.doc(), &original);
+    assert!(!e.undo(), "the repeated set_fill must not have added a step");
+    assert!(e.redo());
+    assert_eq!(e.doc().get(b).unwrap().fills, vec![Paint::Solid(red)]);
+}
+
+#[test]
+fn add_shape_undo_redo_and_degenerate() {
+    let mut e = Editor::new(Document::new(1));
+    let original = snapshot(e.doc());
+    assert_eq!(e.add_shape(ShapeKind::Rectangle, Rect::new(5.0, 5.0, 5.5, 5.5)), None);
+    assert_eq!(e.add_shape(ShapeKind::Line, Rect::new(5.0, 5.0, 5.0, 5.0)), None);
+    assert!(!e.can_undo());
+    let r = e.add_shape(ShapeKind::Rectangle, Rect::new(60.0, 40.0, 10.0, 10.0)).unwrap(); // reversed
+    let l = e.add_shape(ShapeKind::Line, Rect::new(0.0, 0.0, 30.0, 40.0)).unwrap();
+    let el = e.add_shape(ShapeKind::Ellipse, Rect::new(0.0, 0.0, 20.0, 20.0)).unwrap();
+    let root = e.doc().root();
+    assert_eq!(e.doc().children(root), &[r, l, el]);
+    assert_eq!(e.selection(), &[el]);
+    let rn = e.doc().get(r).unwrap();
+    assert_eq!(rn.kind, NodeKind::RoundedRectangle);
+    assert_eq!(rn.size, Size::new(50.0, 30.0));
+    assert_eq!(rn.transform, Affine::translate((10.0, 10.0)));
+    assert_eq!(rn.fills, vec![Paint::Solid(grey())]);
+    assert!(rn.strokes.is_empty());
+    let ln = e.doc().get(l).unwrap();
+    assert!(ln.fills.is_empty());
+    assert_eq!(ln.strokes.len(), 1);
+    assert_eq!(ln.strokes[0].width, 2.0);
+    assert_eq!(ln.strokes[0].paint, Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
+
+    let full = snapshot(e.doc());
+    assert!(e.undo());
+    assert!(e.doc().get(el).is_none());
+    assert_eq!(e.selection(), &[l]); // selection before the undone step
+    assert!(e.undo() && e.undo());
+    assert_eq!(snapshot(e.doc()), original);
+    assert!(e.selection().is_empty());
+    assert!(e.redo() && e.redo() && e.redo());
+    assert_eq!(snapshot(e.doc()), full);
+    assert_eq!(e.selection(), &[el]);
+    assert!(!e.redo());
+}
+
+#[test]
+fn new_step_clears_redo() {
+    let (mut e, _a, _b) = two();
+    e.add_shape(ShapeKind::Ellipse, Rect::new(0.0, 0.0, 10.0, 10.0)).unwrap();
+    assert!(e.undo());
+    assert!(e.can_redo());
+    e.add_shape(ShapeKind::Ellipse, Rect::new(0.0, 0.0, 20.0, 20.0)).unwrap();
+    assert!(!e.can_redo());
+    assert!(!e.redo());
+}
+
+#[test]
+fn noops_record_nothing_and_root_is_protected() {
+    let (mut e, a, _) = two();
+    e.nudge(Vec2::new(5.0, 5.0)); // nothing selected
+    e.delete_selection();
+    e.set_fill(grey());
+    e.set_stroke(None);
+    assert!(!e.can_undo());
+    e.click(Point::new(5.0, 5.0), 0.0, false);
+    e.nudge(Vec2::ZERO);
+    e.nudge(Vec2::new(f64::NAN, 0.0));
+    e.set_fill(grey()); // already grey
+    assert!(!e.can_undo());
+    e.nudge(Vec2::new(1.0, 2.0));
+    assert!(rect_close(bounds(&e, a), Rect::new(1.0, 2.0, 51.0, 52.0)));
+    assert!(e.undo());
+    // marquee never selects the root, and the root cannot be deleted
+    e.select_in_rect(Rect::new(-1e6, -1e6, 1e6, 1e6), false);
+    assert!(!e.selection().contains(&e.doc().root()));
+    e.delete_selection();
+    assert_eq!(e.doc().len(), 1);
+}
+
+#[test]
+fn undo_restores_selection_and_ignores_input_during_drag() {
+    let (mut e, a, b) = two();
+    e.click(Point::new(10.0, 10.0), 0.0, false);
+    e.click(Point::new(110.0, 10.0), 0.0, true);
+    assert_eq!(e.selection(), &[a, b]);
+    e.nudge(Vec2::new(3.0, 0.0));
+    e.clear_selection();
+    assert!(e.undo());
+    assert_eq!(e.selection(), &[a, b]);
+    e.begin_move();
+    e.click(Point::new(500.0, 500.0), 0.0, false);
+    e.delete_selection();
+    assert_eq!(e.add_shape(ShapeKind::Ellipse, Rect::new(0.0, 0.0, 9.0, 9.0)), None);
+    assert!(!e.undo() && !e.redo());
+    assert_eq!(e.selection(), &[a, b]);
+    e.cancel_drag();
+    assert!(e.redo());
+}
+
+#[test]
+fn handles() {
+    let b = Rect::new(10.0, 20.0, 30.0, 60.0);
+    let hs = handle_positions(b);
+    assert_eq!(hs[0], (Handle::TopLeft, Point::new(10.0, 20.0)));
+    assert_eq!(hs[3], (Handle::Right, Point::new(30.0, 40.0)));
+    assert_eq!(hs[5], (Handle::Bottom, Point::new(20.0, 60.0)));
+    for (h, p) in hs {
+        assert_eq!(handle_at(b, p, 0.0), Some(h));
+        assert_eq!(handle_at(b, p + Vec2::new(2.0, -2.0), 4.0), Some(h));
+    }
+    assert_eq!(handle_at(b, Point::new(20.0, 40.0), 4.0), None);
+    assert_eq!(handle_at(b, Point::new(f64::NAN, 0.0), 4.0), None);
+    // tiny box: nearest handle wins
+    let t = Rect::new(0.0, 0.0, 2.0, 2.0);
+    assert_eq!(handle_at(t, Point::new(0.1, 0.1), 5.0), Some(Handle::TopLeft));
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    fn f(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (self.next() % 100_000) as f64 / 100_000.0 * (hi - lo)
+    }
+    fn pt(&mut self) -> Point {
+        Point::new(self.f(-20.0, 420.0), self.f(-20.0, 420.0))
+    }
+}
+
+#[test]
+fn random_command_sequence_undoes_and_redoes_exactly() {
+    let (mut e, ..) = nested();
+    let original = snapshot(e.doc());
+    let mut rng = Lcg(0x5eed);
+    let handles = [
+        Handle::TopLeft, Handle::Top, Handle::TopRight, Handle::Right,
+        Handle::BottomRight, Handle::Bottom, Handle::BottomLeft, Handle::Left,
+    ];
+    let mut steps = 0usize;
+    for i in 0..200 {
+        let recorded_before = e.undo.len();
+        match rng.next() % 13 {
+            0 | 1 => {
+                let (p, add) = (rng.pt(), rng.next().is_multiple_of(2));
+                e.click(p, 3.0, add);
+            }
+            2 => {
+                let (a, b) = (rng.pt(), rng.pt());
+                let add = rng.next().is_multiple_of(2);
+                e.select_in_rect(Rect::from_points(a, b), add);
+            }
+            3 | 4 => {
+                e.begin_move();
+                for _ in 0..3 {
+                    let d = Vec2::new(rng.f(-60.0, 60.0), rng.f(-60.0, 60.0));
+                    e.update_drag(d);
+                }
+                e.end_drag();
+            }
+            5 | 6 => {
+                let h = handles[(rng.next() % 8) as usize];
+                e.begin_resize(h);
+                for _ in 0..3 {
+                    let d = Vec2::new(rng.f(-80.0, 80.0), rng.f(-80.0, 80.0));
+                    e.update_drag(d);
+                }
+                e.end_drag();
+            }
+            7 => {
+                let snap = snapshot(e.doc());
+                e.begin_move();
+                e.update_drag(Vec2::new(rng.f(-50.0, 50.0), 9.0));
+                e.cancel_drag();
+                assert_eq!(snapshot(e.doc()), snap, "cancel at step {i}");
+            }
+            8 => e.delete_selection(),
+            9 => {
+                let c = Color { r: rng.f(0.0, 1.0) as f32, g: 0.2, b: 0.4, a: 1.0 };
+                e.set_fill(c);
+            }
+            10 => {
+                let w = rng.f(0.5, 6.0);
+                let s = (!rng.next().is_multiple_of(3)).then(|| Stroke { paint: Paint::Solid(grey()), width: w });
+                e.set_stroke(s);
+            }
+            11 => {
+                let kind = [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Line][(rng.next() % 3) as usize];
+                let (a, b) = (rng.pt(), rng.pt());
+                e.add_shape(kind, Rect::from_points(a, b));
+            }
+            _ => {
+                let d = Vec2::new(rng.f(-5.0, 5.0), rng.f(-5.0, 5.0));
+                e.nudge(d);
+            }
+        }
+        steps += e.undo.len().saturating_sub(recorded_before);
+        for id in e.selection() {
+            assert!(*id != e.doc().root() && e.doc().get(*id).is_some(), "stale selection at {i}");
+        }
+        assert_eq!(snapshot(e.doc()).len(), e.doc().len());
+    }
+    assert!(steps > 40, "sequence too tame: {steps} steps");
+    let after = snapshot(e.doc());
+    let mut undone = 0;
+    while e.undo() {
+        undone += 1;
+        for id in e.selection() {
+            assert!(e.doc().get(*id).is_some(), "stale selection during undo");
+        }
+    }
+    assert_eq!(undone, steps);
+    assert_eq!(snapshot(e.doc()), original);
+    for _ in 0..undone {
+        assert!(e.redo());
+    }
+    assert!(!e.redo());
+    assert_eq!(snapshot(e.doc()), after);
+}

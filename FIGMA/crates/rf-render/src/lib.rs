@@ -2,8 +2,10 @@
 
 mod demo;
 mod gpu;
+mod overlay;
 
 pub use demo::demo_document;
+pub use overlay::{build_overlay, Draft, Overlay, HANDLE_PX, SELECTION_BLUE};
 pub use gpu::{render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
 
 use kurbo::Affine;
