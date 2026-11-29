@@ -32,7 +32,7 @@ STATUS = RUN / "status.json"
 ALIVE = RUN / "alive.txt"
 EXE = ROOT / "target" / "release" / ("rf.exe" if os.name == "nt" else "rf")
 BACKENDS = {"auto", "dx12", "vulkan", "gl"}
-RUNNER_VERSION = 2
+RUNNER_VERSION = 3
 POLL_SECONDS = 1.0
 JOB_TIMEOUT_SECONDS = 60 * 60
 
@@ -266,7 +266,26 @@ class Runner:
         elif action == "stop":
             self.report(req, "done", stopped=self.stop_app())
         elif action == "test":
-            self.start_job(req, CARGO_TEST)
+            # Optional: "package" (a crate in crates/), "filter" (a test name pattern),
+            # "verbose" (one thread, show test output).
+            command = ["cargo", "test"]
+            package = req.get("package")
+            if package is not None:
+                if not isinstance(package, str) or not (ROOT / "crates" / package / "Cargo.toml").is_file() \
+                        or not package.replace("-", "").isalnum():
+                    return self.report(req, "refused", reason="package must be a crate folder name under crates/")
+                command += ["-p", package]
+            else:
+                command.append("--workspace")
+            command.append("--")
+            pattern = req.get("filter")
+            if pattern is not None:
+                if not isinstance(pattern, str) or not pattern.replace("_", "").replace(":", "").isalnum():
+                    return self.report(req, "refused", reason="filter may contain only letters, digits, _ and :")
+                command.append(pattern)
+            if req.get("verbose"):
+                command += ["--test-threads=1", "--nocapture"]
+            self.start_job(req, command)
         elif action == "release":
             script = ROOT / "build-release.cmd"
             if os.name != "nt" or not script.exists():

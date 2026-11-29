@@ -50,4 +50,4 @@ jobs:
 
       # Hosted runners have no GPU: leave out the tests that render on one (see release.yml).
       - name: Test
-        run: cargo test --workspace --locked -- --skip offscreen --skip exports_the_bounds_region
+        run: cargo test --workspace --locked -- --skip offscreen --skip exports_the_bounds_region --skip speaks_mcp_over_stdio

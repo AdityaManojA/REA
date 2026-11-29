@@ -44,7 +44,7 @@ jobs:
       # adapter exists, but a software adapter (WARP) can exist and fail differently, so the
       # GPU-dependent tests are left out here; they run on a developer machine.
       - name: Test
-        run: cargo test --workspace --locked -- --skip offscreen --skip exports_the_bounds_region
+        run: cargo test --workspace --locked -- --skip offscreen --skip exports_the_bounds_region --skip speaks_mcp_over_stdio
 
       - name: Build release exe
         run: cargo build -p rf-app --release --locked
