@@ -84,6 +84,7 @@ pub enum Icon {
     Star,
     Line,
     Text,
+    Pen,
 }
 
 pub const TOOLS: &[ToolButton] = &[
@@ -95,6 +96,7 @@ pub const TOOLS: &[ToolButton] = &[
     ToolButton { tool: Tool::Star, name: "Star", shortcut: "", icon: Icon::Star },
     ToolButton { tool: Tool::Line, name: "Line", shortcut: "L", icon: Icon::Line },
     ToolButton { tool: Tool::Text, name: "Text", shortcut: "T", icon: Icon::Text },
+    ToolButton { tool: Tool::Pen, name: "Pen", shortcut: "P", icon: Icon::Pen },
 ];
 
 fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
@@ -131,6 +133,13 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
         Icon::Text => {
             p.line_segment([r.left_top(), r.right_top()], s);
             p.line_segment([r.center_top(), r.center_bottom()], s);
+        }
+        Icon::Pen => {
+            // A nib: a point at the bottom, shoulders, a slit and a hole.
+            let at = |x: f32, y: f32| Pos2::new(r.left() + x * r.width(), r.top() + y * r.height());
+            p.add(Shape::closed_line(vec![at(0.5, 1.0), at(0.15, 0.45), at(0.35, 0.0), at(0.65, 0.0), at(0.85, 0.45)], s));
+            p.line_segment([at(0.5, 1.0), at(0.5, 0.5)], s);
+            p.circle_stroke(at(0.5, 0.42), 1.5, s);
         }
     }
 }
@@ -587,8 +596,8 @@ fn properties(ui: &mut Ui, s: &Summary, focus_text: bool, out: &mut Vec<Action>)
         }
     });
     shape_section(ui, s, out);
-    if let Some((id, props)) = &s.text {
-        text_section(ui, *id, props, focus_text, out);
+    if let Some((id, view)) = &s.text {
+        text_section(ui, *id, view, focus_text, out);
     }
 
     paint_panel::appearance(ui, &s.appearance, out);
@@ -659,10 +668,13 @@ fn number_with_rect(ui: &mut Ui, value: f64, mixed: bool, speed: f64, min: f64, 
 }
 
 /// Content, font size and alignment of the single selected text node. The field's focus
-/// opens and commits the text-edit session; each change is applied live.
-fn text_section(ui: &mut Ui, id: NodeId, props: &TextProps, focus: bool, out: &mut Vec<Action>) {
+/// opens and commits the text-edit session; each change is applied live. Character styles
+/// show the selection's while the text is edited on the canvas ("Mixed" where they differ)
+/// and apply to it.
+fn text_section(ui: &mut Ui, id: NodeId, view: &crate::text::TextView, focus: bool, out: &mut Vec<Action>) {
+    let (props, mixed) = (&view.props, &view.mixed);
     ui.add_space(4.0);
-    ui.label(egui::RichText::new("Text").strong());
+    ui.label(egui::RichText::new(if view.editing { "Text (selection)" } else { "Text" }).strong());
     let mut content = props.content.clone();
     let field = egui::TextEdit::multiline(&mut content).id_salt(("rf-text", id)).desired_rows(3).desired_width(f32::INFINITY);
     let resp = ui.add(field);
@@ -685,14 +697,44 @@ fn text_section(ui: &mut Ui, id: NodeId, props: &TextProps, focus: bool, out: &m
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Size").color(TEXT_WEAK));
         let edit = |v, dragging| Action::TextStyle { id, edit: TextEdit::FontSize(v), dragging };
-        out.extend(number(ui, props.font_size, false, 0.5, rf_model::MIN_FONT_SIZE, edit));
+        let r = number_with_rect(ui, props.font_size, mixed.font_size, 0.5, rf_model::MIN_FONT_SIZE, edit, out);
+        test_rect(ui, "font size", r);
         ui.label(egui::RichText::new("Letter").color(TEXT_WEAK)).on_hover_text("Letter spacing");
         let edit = |v: f64, dragging| Action::TextStyle { id, edit: TextEdit::LetterSpacing(v as f32), dragging };
-        let r = number_with_rect(ui, f64::from(props.letter_spacing), false, 0.1, -f64::from(rf_model::MAX_SPACING), edit, out);
+        let r = number_with_rect(ui, f64::from(props.letter_spacing), mixed.letter_spacing, 0.1, -f64::from(rf_model::MAX_SPACING), edit, out);
         test_rect(ui, "letter", r);
     });
-    text_layout_rows(ui, id, props, out);
-    typography(ui, id, props, out);
+    text_colour_row(ui, id, view, out);
+    text_layout_rows(ui, id, props, mixed, out);
+    typography(ui, id, props, mixed, out);
+}
+
+/// The characters' colour: while editing on the canvas a colour for the selection; else,
+/// when parts of the text have their own colours, "Mixed" and a reset to the node's fills.
+fn text_colour_row(ui: &mut Ui, id: NodeId, view: &crate::text::TextView, out: &mut Vec<Action>) {
+    if !view.editing && !view.mixed.fill && view.props.runs.iter().all(|r| r.style.fill.is_none()) {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Colour").color(TEXT_WEAK)).on_hover_text("Colour of these characters");
+        if view.editing {
+            let start = view.fill.unwrap_or(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+            let mut c32 = to_c32(start);
+            let r = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend);
+            test_rect(ui, "text colour", r.rect);
+            if r.changed() && c32 != to_c32(start) {
+                out.push(Action::TextStyle { id, edit: TextEdit::Fill(Some(from_c32(c32))), dragging: false });
+            }
+        }
+        if view.mixed.fill {
+            ui.label(egui::RichText::new("Mixed").color(TEXT_WEAK));
+        }
+        let r = ui.button("Reset").on_hover_text("Use the layer's fill");
+        test_rect(ui, "text colour reset", r.rect);
+        if r.clicked() {
+            out.push(Action::TextStyle { id, edit: TextEdit::Fill(None), dragging: false });
+        }
+    });
 }
 
 /// One row of mutually exclusive choices; a click on another one becomes a text style.
@@ -712,7 +754,7 @@ fn choices<T: Copy + PartialEq>(ui: &mut Ui, label: &str, id: NodeId, current: T
 
 /// Alignment, line height, paragraph spacing, case, decoration, vertical alignment and
 /// auto-resize mode of the single selected text node.
-fn text_layout_rows(ui: &mut Ui, id: NodeId, props: &TextProps, out: &mut Vec<Action>) {
+fn text_layout_rows(ui: &mut Ui, id: NodeId, props: &TextProps, mixed: &rf_model::MixedStyle, out: &mut Vec<Action>) {
     use rf_model::{LineHeight, TextAutoResize as R, TextCase as C, TextVerticalAlign as V};
     let aligns = [(TextAlign::Left, "Left", "align left"), (TextAlign::Center, "Centre", "align centre"), (TextAlign::Right, "Right", "align right"), (TextAlign::Justify, "Justify", "align justify")];
     choices(ui, "Align", id, props.align, &aligns, TextEdit::Align, out);
@@ -768,15 +810,18 @@ fn text_layout_rows(ui: &mut Ui, id: NodeId, props: &TextProps, out: &mut Vec<Ac
             }
         }
         ui.add_space(6.0);
-        let r = ui.selectable_label(props.underline, egui::RichText::new("U").underline()).on_hover_text("Underline");
+        // Mixed shows as off; a click turns it on everywhere.
+        let underline = props.underline && !mixed.underline;
+        let r = ui.selectable_label(underline, egui::RichText::new("U").underline()).on_hover_text(if mixed.underline { "Underline (mixed)" } else { "Underline" });
         test_rect(ui, "underline", r.rect);
         if r.clicked() {
-            out.push(Action::TextStyle { id, edit: TextEdit::Underline(!props.underline), dragging: false });
+            out.push(Action::TextStyle { id, edit: TextEdit::Underline(!underline), dragging: false });
         }
-        let r = ui.selectable_label(props.strikethrough, egui::RichText::new("S").strikethrough()).on_hover_text("Strikethrough");
+        let strike = props.strikethrough && !mixed.strikethrough;
+        let r = ui.selectable_label(strike, egui::RichText::new("S").strikethrough()).on_hover_text(if mixed.strikethrough { "Strikethrough (mixed)" } else { "Strikethrough" });
         test_rect(ui, "strikethrough", r.rect);
         if r.clicked() {
-            out.push(Action::TextStyle { id, edit: TextEdit::Strikethrough(!props.strikethrough), dragging: false });
+            out.push(Action::TextStyle { id, edit: TextEdit::Strikethrough(!strike), dragging: false });
         }
     });
     let valign = [(V::Top, "Top", "valign top"), (V::Middle, "Middle", "valign middle"), (V::Bottom, "Bottom", "valign bottom")];
@@ -804,7 +849,7 @@ fn weight_name(w: u16) -> String {
 
 /// Family picker (searchable; bundled families first), weight and italic of the single
 /// selected text node. Entries are drawn in the UI font, not previewed in their own face.
-fn typography(ui: &mut Ui, id: NodeId, props: &TextProps, out: &mut Vec<Action>) {
+fn typography(ui: &mut Ui, id: NodeId, props: &TextProps, mixed: &rf_model::MixedStyle, out: &mut Vec<Action>) {
     let shown = if props.family.is_empty() { rf_render::DEFAULT_FAMILY } else { props.family.as_str() };
     let listed = crate::props::family_info(&props.family);
     // An unlisted family renders in the default family, so offer the default's styles.
@@ -812,7 +857,13 @@ fn typography(ui: &mut Ui, id: NodeId, props: &TextProps, out: &mut Vec<Action>)
     let style = |edit| Action::TextStyle { id, edit, dragging: false };
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Font").color(TEXT_WEAK));
-        let label = if listed.is_some() { shown.to_owned() } else { format!("{shown} (missing)") };
+        let label = if mixed.family {
+            "Mixed".to_owned()
+        } else if listed.is_some() {
+            shown.to_owned()
+        } else {
+            format!("{shown} (missing)")
+        };
         let opened = ui.make_persistent_id(("rf-font-open", id));
         let combo = egui::ComboBox::from_id_salt(("rf-font", id))
             .selected_text(label)
@@ -836,7 +887,8 @@ fn typography(ui: &mut Ui, id: NodeId, props: &TextProps, out: &mut Vec<Action>)
     ui.horizontal(|ui| {
         if info.weights.len() > 1 {
             ui.label(egui::RichText::new("Weight").color(TEXT_WEAK));
-            let combo = egui::ComboBox::from_id_salt(("rf-weight", id)).selected_text(weight_name(props.weight)).width(104.0).show_ui(ui, |ui| {
+            let weight = if mixed.weight { "Mixed".to_owned() } else { weight_name(props.weight) };
+            let combo = egui::ComboBox::from_id_salt(("rf-weight", id)).selected_text(weight).width(104.0).show_ui(ui, |ui| {
                 for &w in &info.weights {
                     let r = ui.selectable_label(w == props.weight, weight_name(w));
                     test_rect(ui, &format!("weight {w}"), r.rect);
@@ -847,9 +899,10 @@ fn typography(ui: &mut Ui, id: NodeId, props: &TextProps, out: &mut Vec<Action>)
             });
             test_rect(ui, "weight", combo.response.rect);
         }
-        let mut italic = props.italic;
+        let mut italic = props.italic && !mixed.italic;
+        let label = if mixed.italic { "Italic (mixed)" } else { "Italic" };
         let r = ui
-            .add_enabled(info.has_italic || props.italic, egui::Checkbox::new(&mut italic, "Italic"))
+            .add_enabled(info.has_italic || props.italic, egui::Checkbox::new(&mut italic, label))
             .on_disabled_hover_text("This family has no italic");
         test_rect(ui, "italic", r.rect);
         if r.changed() {
@@ -929,7 +982,13 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
     let (strong, weak) = if row.visible { (TEXT, TEXT_WEAK) } else { (TEXT_WEAK.gamma_multiply(0.7), TEXT_WEAK.gamma_multiply(0.5)) };
     let mut x = rect.left() + 4.0 + row.depth as f32 * INDENT;
     let icon = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), egui::vec2(11.0, 11.0));
-    paint_kind_icon(p, icon, row.kind, weak);
+    if row.mask {
+        // A mask: a ring around a dot.
+        p.circle_stroke(icon.center(), 5.0, Stroke::new(1.2, weak));
+        p.circle_filled(icon.center(), 2.5, weak);
+    } else {
+        paint_kind_icon(p, icon, row.kind, weak);
+    }
     x = icon.right() + 6.0;
     let text = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(eye.left() - 4.0, rect.bottom()));
     let mut resp = resp;
@@ -951,6 +1010,17 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
     if resp.double_clicked() {
         pages_panel::start_rename(ui, row.id, &row.name);
     }
+    resp.context_menu(|ui| {
+        let r = ui.button(if row.mask { "Remove mask" } else { "Use as mask" });
+        test_rect(ui, "layer mask", r.rect);
+        if r.clicked() {
+            if !selected {
+                out.push(Action::Select { id: row.id, add: false });
+            }
+            out.push(Action::Edit(EditCmd::Mask));
+            ui.close();
+        }
+    });
     resp
 }
 
@@ -1105,6 +1175,9 @@ pub struct Gui {
     ctx: egui::Context,
     state: egui_winit::State,
     pub painter: UiPainter,
+    /// The caret of the text edited on the canvas (logical pixels): the input method is on
+    /// and its candidate window goes there.
+    pub ime_caret: Option<kurbo::Rect>,
 }
 
 impl Gui {
@@ -1120,7 +1193,7 @@ impl Gui {
             window.theme(),
             Some(max_side),
         );
-        Self { ctx, state, painter: UiPainter::new(device, format) }
+        Self { ctx, state, painter: UiPainter::new(device, format), ime_caret: None }
     }
 
     /// The UI context (the palette, find and version panels keep their state in it).
@@ -1148,7 +1221,17 @@ impl Gui {
         let mut raw = self.state.take_egui_input(window);
         keep_tab_for_the_canvas(&self.ctx, &mut raw);
         let mut frame = None;
-        let mut full = self.ctx.run_ui(raw, |ui| frame = Some(panels(ui, model)));
+        let ime = self.ime_caret;
+        let mut full = self.ctx.run_ui(raw, |ui| {
+            frame = Some(panels(ui, model));
+            if let Some(r) = ime {
+                let rect = Rect::from_min_max(Pos2::new(r.x0 as f32, r.y0 as f32), Pos2::new(r.x1 as f32, r.y1 as f32));
+                // A focused panel field keeps its own.
+                ui.ctx().output_mut(|o| {
+                    o.ime.get_or_insert(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect, cursor_rect: rect, should_interrupt_composition: false });
+                });
+            }
+        });
         release_button_focus(&self.ctx);
         let repaint = full.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
         self.state.handle_platform_output(window, std::mem::take(&mut full.platform_output));

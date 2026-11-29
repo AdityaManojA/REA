@@ -4,6 +4,8 @@ use kurbo::{Affine, ParamCurveNearest, Point, Rect, Shape, Vec2};
 use rf_model::{local_path, stroke_contains, strokes_bounds, Document, Node, NodeId, NodeKind, NodeProps};
 
 pub mod snap;
+mod mask;
+pub use mask::{masked_out, masks_of};
 
 const MIN_ZOOM: f64 = 0.02;
 const MAX_ZOOM: f64 = 256.0;
@@ -181,8 +183,12 @@ pub fn clips(node: &Node) -> bool {
 }
 
 /// True when `world_point` lies outside the outline of an ancestor of `id` that clips its
-/// content (or of one whose transform cannot be inverted): that part of `id` is not drawn.
+/// content (or of one whose transform cannot be inverted), or outside a mask that clips `id`
+/// (see [`masked_out`]): that part of `id` is not drawn.
 pub fn clipped_out(doc: &Document, id: NodeId, world_point: Point) -> bool {
+    if masked_out(doc, id, world_point) {
+        return true;
+    }
     let mut cur = doc.get(id).and_then(|n| n.parent);
     while let Some(a) = cur.and_then(|c| doc.get(c)) {
         if clips(a) {

@@ -388,6 +388,11 @@ pub struct TextIn {
     /// Default on create: width_and_height, or height when `w` is given. Giving `w` to an
     /// auto-width text switches it to height; `h` needs fixed.
     pub auto_resize: Option<AutoResize>,
+    /// Mixed styles: replaces every run ([] = one style throughout). Without it a content
+    /// change keeps the styles of the unchanged start and end, and font_size, family,
+    /// weight, italic, letter_spacing, underline or strikethrough given here apply to all
+    /// the text (dropping runs' own values for them).
+    pub runs: Option<Vec<crate::TextRun>>,
 }
 
 // ---- read tools ----
@@ -494,6 +499,9 @@ pub struct TextOut {
     pub strikethrough: bool,
     pub vertical_align: VerticalAlign,
     pub auto_resize: AutoResize,
+    /// Mixed styles (none: one style throughout).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<crate::TextRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -525,6 +533,9 @@ pub struct NodeInfo {
     pub corner_radius: Option<[f64; 4]>,
     /// Frames only: children show only inside the frame.
     pub clips_content: Option<bool>,
+    /// Used as a mask: not drawn; its outline clips the siblings above it (listed only when true).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mask: bool,
     /// Layers only: how the node follows its parent frame's resize.
     pub constraints: Option<ConstraintsIo>,
     /// Shadows and blurs, in drawing order.
@@ -653,6 +664,9 @@ pub struct UpdateParams {
     pub corner_radius: Option<f64>,
     /// Frame only.
     pub clips_content: Option<bool>,
+    /// Use as a mask: the node is not drawn and its outline clips the siblings above it
+    /// (rect, ellipse, polygon, star, vector or image).
+    pub mask: Option<bool>,
     /// Either axis or both; the other keeps its value.
     pub constraints: Option<ConstraintsIo>,
     /// Replaces the node's shadows and blurs (at most 8; [] = none).

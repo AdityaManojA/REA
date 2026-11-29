@@ -211,6 +211,7 @@ impl App {
         self.input.editor.replace_document(doc);
         self.input.view = canvas::initial_view(self.canvas);
         self.input.reset_page_views();
+        self.input.forget_vector_state();
         self.input.tool = input::Tool::Select;
         self.path = path;
         self.untitled = None;
@@ -312,7 +313,7 @@ impl App {
                     ed.begin_text_edit(id);
                 }
                 if let Some((mut p, _)) = text::text_props(ed, id) {
-                    p.content = content;
+                    p.set_content(content);
                     text::apply(ed, id, p);
                 }
             }
@@ -387,6 +388,7 @@ impl App {
             marks,
             assistant: self.assistant.indicator(),
         };
+        gui.ime_caret = self.input.text_caret_rect();
         let (frame, repaint) = gui.run(window, &model);
         if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
             self.input.view = canvas::reanchor(self.input.view, self.canvas, frame.canvas);
@@ -399,6 +401,9 @@ impl App {
         let (doc, page) = (self.input.editor.doc(), self.input.editor.current_page());
         build_page_scene(doc, page, &physical, &mut self.scene);
         build_overlay(&overlay, &physical, &mut self.scene);
+        if let Some(marks) = self.input.text_marks(Instant::now()) {
+            rf_render::build_text_edit_overlay(doc, &marks, &physical, self.scale, &mut self.scene);
+        }
         let drawn = renderer.render_with(&self.scene, page_background(doc, page), |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
         if let Err(e) = drawn {
             return self.fail(event_loop, e.to_string());
@@ -409,6 +414,10 @@ impl App {
             self.title = title;
         }
         self.repaint_at = repaint.and_then(|d| Instant::now().checked_add(d));
+        // The caret blinks while a text is edited on the canvas.
+        if let Some(blink) = self.input.next_blink(Instant::now()) {
+            self.repaint_at = Some(self.repaint_at.map_or(blink, |t| t.min(blink)));
+        }
         // Applied after drawing so dialogs never open mid-frame; the next frame shows them.
         let mut changed = false;
         for a in frame.actions {
@@ -567,6 +576,9 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                 self.modifiers = m.state();
                 self.input.set_mods(self.mods())
             }
+            // While a text is edited on the canvas its keys go to it first.
+            WindowEvent::KeyboardInput { event, .. } if self.text_key_event(&event).is_some() => true,
+            WindowEvent::Ime(ime) => self.text_ime_event(&ime),
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
                 if event.logical_key == Key::Named(NamedKey::Space) {
@@ -745,8 +757,7 @@ mod tests {
     fn ui_actions_commit_an_open_text_session_first_except_the_fields_own() {
         let mut app = App::new(BackendChoice::Auto);
         let ed = &mut app.input.editor;
-        let t = text::create(ed, Point::new(-900.0, -900.0), None).unwrap();
-        ed.commit_text_edit();
+        let t = text::create_with(ed, Point::new(-900.0, -900.0), "Text");
         let other = layers::rows(ed.doc(), ed.current_page()).into_iter().find(|r| r.id != t).unwrap().id;
         let steps = |app: &mut App| {
             let mut n = 0;

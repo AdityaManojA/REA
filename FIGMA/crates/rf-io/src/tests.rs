@@ -703,3 +703,39 @@ fn effects_round_trip_and_old_files_load_without_them() {
     assert!(!text.contains("effects"));
     assert!(document_from_str(&text).unwrap().get(id).unwrap().effects.is_empty());
 }
+
+#[test]
+fn mixed_style_runs_round_trip_and_are_checked_on_load() {
+    use rf_model::StyleEdit;
+    let mut p = TextProps::new("Hello w\u{f6}rld", 12.0);
+    p.apply_style(0..5, &StyleEdit::Weight(700));
+    p.apply_style(6..9, &StyleEdit::Fill(Some(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })));
+    p.apply_style(6..12, &StyleEdit::Family("Roboto".into()));
+    assert_eq!(p.runs.len(), 3);
+    let d = text_doc(p.clone());
+    assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
+    // A single-style text writes no runs, and files without them load with none.
+    let mut plain = text_value(TextProps::new("x", 12.0));
+    assert!(nodes_mut(&mut plain)[2]["props"]["Text"].get("runs").is_none());
+    assert_eq!(load_value(&plain).unwrap(), text_doc(TextProps::new("x", 12.0)));
+    let run = |start: usize, end: usize, weight: u16| serde_json::json!({"start": start, "end": end, "style": {"weight": weight}});
+    let bad = [
+        serde_json::json!([run(0, 8, 700)]),                // inside the \u{f6}
+        serde_json::json!([run(0, 99, 700)]),               // past the end
+        serde_json::json!([run(0, 5, 700), run(3, 6, 600)]), // overlapping
+        serde_json::json!([run(3, 6, 600), run(0, 2, 700)]), // unsorted
+        serde_json::json!([run(0, 2, 700), run(2, 4, 700)]), // not merged
+        serde_json::json!([run(0, 2, 50)]),                  // weight out of range
+        serde_json::json!([run(2, 2, 700)]),                 // empty
+        serde_json::json!([{"start": 0, "end": 2, "style": {}}]),
+        serde_json::json!([{"start": 0, "end": 2, "style": {"font_size": 0.5}}]),
+    ];
+    for runs in bad {
+        let mut v = text_value(p.clone());
+        nodes_mut(&mut v)[2]["props"]["Text"]["runs"] = runs.clone();
+        assert_invalid(load_value(&v));
+    }
+    let mut v = text_value(p);
+    nodes_mut(&mut v)[2]["props"]["Text"]["runs"] = serde_json::json!([{"start": "a", "end": 2, "style": {}}]);
+    assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
+}

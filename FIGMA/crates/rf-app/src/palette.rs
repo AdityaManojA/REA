@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use egui::{Align2, Key, Modifiers, RichText};
-use rf_editor::{AlignMode, Axis, Editor, ZOrder};
+use rf_editor::{AlignMode, Axis, BoolOp, Editor, ZOrder};
 use rf_model::NodeId;
 
 use crate::files::IoCmd;
@@ -42,6 +42,8 @@ pub enum When {
     Always,
     /// Something is selected (one layer aligns to its container).
     Selection,
+    /// At least two nodes are selected (boolean operations).
+    Two,
     /// At least three nodes are selected (distribute).
     Three,
     CanUndo,
@@ -56,6 +58,7 @@ impl When {
         match self {
             When::Always => true,
             When::Selection => n > 0,
+            When::Two => n >= 2,
             When::Three => n >= 3,
             When::CanUndo => ed.can_undo(),
             When::CanRedo => ed.can_redo(),
@@ -114,6 +117,13 @@ pub fn commands() -> Vec<Command> {
         c("arrange.back", "Send to back", "[", Selection, edit(EditCmd::Order(ZOrder::Back))),
         c("arrange.flip_h", "Flip horizontal", "Shift+H", Selection, edit(EditCmd::Flip(Axis::Horizontal))),
         c("arrange.flip_v", "Flip vertical", "Shift+V", Selection, edit(EditCmd::Flip(Axis::Vertical))),
+        c("shape.union", "Union selection", "Ctrl+Alt+U", Two, edit(EditCmd::Boolean(BoolOp::Union))),
+        c("shape.subtract", "Subtract selection", "", Two, edit(EditCmd::Boolean(BoolOp::Subtract))),
+        c("shape.intersect", "Intersect selection", "Ctrl+Alt+I", Two, edit(EditCmd::Boolean(BoolOp::Intersect))),
+        c("shape.exclude", "Exclude selection", "Ctrl+Alt+X", Two, edit(EditCmd::Boolean(BoolOp::Exclude))),
+        c("shape.flatten", "Flatten selection", "Ctrl+E", Selection, edit(EditCmd::Flatten)),
+        c("shape.outline_stroke", "Outline stroke", "Ctrl+Shift+O", Selection, edit(EditCmd::OutlineStroke)),
+        c("shape.mask", "Use as mask (on or off)", "Ctrl+Alt+M", Selection, edit(EditCmd::Mask)),
         c("align.left", "Align left", "Alt+A", Selection, edit(EditCmd::Align(AlignMode::Left))),
         c("align.hcenter", "Align horizontal centres", "Alt+H", Selection, edit(EditCmd::Align(AlignMode::HCenter))),
         c("align.right", "Align right", "Alt+D", Selection, edit(EditCmd::Align(AlignMode::Right))),
@@ -130,6 +140,7 @@ pub fn commands() -> Vec<Command> {
         c("tool.star", "Star tool", "", Always, A::Tool(Tool::Star)),
         c("tool.line", "Line tool", "L", Always, A::Tool(Tool::Line)),
         c("tool.text", "Text tool", "T", Always, A::Tool(Tool::Text)),
+        c("tool.pen", "Pen tool", "P", Always, A::Tool(Tool::Pen)),
         c("view.zoom_in", "Zoom in", "Ctrl+=", Always, A::ZoomIn),
         c("view.zoom_out", "Zoom out", "Ctrl+-", Always, A::ZoomOut),
         c("view.zoom_100", "Zoom to 100%", "Ctrl+0", Always, A::Zoom100),

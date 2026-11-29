@@ -62,7 +62,7 @@ fn shortcuts() {
 fn table_covers_every_command() {
     let cmds = commands();
     let has = |a: &Action| cmds.iter().any(|c| c.action == *a);
-    let tools = [Tool::Select, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text];
+    let tools = [Tool::Select, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text, Tool::Pen];
     let files = [FileAction::New, FileAction::Open, FileAction::Save, FileAction::SaveAs, FileAction::ExportPng];
     let aligns = [AlignMode::Left, AlignMode::HCenter, AlignMode::Right, AlignMode::Top, AlignMode::VMiddle, AlignMode::Bottom];
     let orders = [ZOrder::Forward, ZOrder::Backward, ZOrder::Front, ZOrder::Back];
@@ -73,10 +73,12 @@ fn table_covers_every_command() {
     edits.extend(orders.map(EditCmd::Order));
     edits.extend(axes.map(EditCmd::Flip));
     edits.extend(axes.map(EditCmd::Distribute));
+    edits.extend(rf_editor::BoolOp::ALL.map(EditCmd::Boolean));
+    edits.extend([EditCmd::Mask, EditCmd::Flatten, EditCmd::OutlineStroke]);
     // Exhaustive: a new variant of any of these enums must be listed above.
     for t in tools {
         match t {
-            Tool::Select | Tool::Frame | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text => {}
+            Tool::Select | Tool::Frame | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text | Tool::Pen => {}
         }
     }
     for f in files {
@@ -87,6 +89,7 @@ fn table_covers_every_command() {
     for e in &edits {
         match e {
             EditCmd::Align(_) | EditCmd::Distribute(_) | EditCmd::Flip(_) | EditCmd::Order(_) | EditCmd::Group | EditCmd::Ungroup | EditCmd::Duplicate | EditCmd::Delete => {}
+            EditCmd::Boolean(_) | EditCmd::Mask | EditCmd::Flatten | EditCmd::OutlineStroke => {}
         }
     }
     for v in views {

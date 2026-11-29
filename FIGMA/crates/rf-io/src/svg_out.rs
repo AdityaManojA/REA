@@ -29,10 +29,11 @@ pub fn export_svg(doc: &Document, ids: &[NodeId], scale: f64) -> Result<String, 
         return Err(bad("invalid scale"));
     }
     let mut w = Writer { doc, defs: String::new(), body: String::new(), next: 0 };
-    for &id in &tops {
-        let parent = doc.get(id).and_then(|n| n.parent).and_then(|p| rf_scene::world_transform(doc, p)).unwrap_or(Affine::IDENTITY);
-        w.node(id, parent, 1);
-    }
+    let placed: Vec<(NodeId, Affine)> = tops
+        .iter()
+        .map(|&id| (id, doc.get(id).and_then(|n| n.parent).and_then(|p| rf_scene::world_transform(doc, p)).unwrap_or(Affine::IDENTITY)))
+        .collect();
+    w.siblings(&placed, 1);
     let (bw, bh) = (bounds.width().max(1e-3), bounds.height().max(1e-3));
     let mut out = String::new();
     let _ = writeln!(
@@ -202,13 +203,34 @@ impl Writer<'_> {
             }
             None => depth + 1,
         };
-        for c in n.children.clone() {
-            self.node(c, Affine::IDENTITY, inner);
-        }
+        let kids: Vec<(NodeId, Affine)> = n.children.iter().map(|c| (*c, Affine::IDENTITY)).collect();
+        self.siblings(&kids, inner);
         if clip.is_some() {
             self.line(depth + 1, "</g>");
         }
         self.line(depth, "</g>");
+    }
+
+    /// Sibling nodes in order, each with the transform above its own. A visible mask among
+    /// them is not drawn: the siblings after it go into a group clipped to its outline.
+    fn siblings(&mut self, ids: &[(NodeId, Affine)], depth: usize) {
+        let mut open = 0;
+        for &(id, parent) in ids {
+            match self.doc.get(id) {
+                Some(m) if m.is_mask && m.visible => {
+                    let clip = self.id("mask");
+                    let d = path_d(&rf_model::local_path(m));
+                    let t = matrix(parent * m.transform);
+                    let _ = writeln!(self.defs, r#"    <clipPath id="{clip}"><path transform="{t}" d="{d}"/></clipPath>"#);
+                    self.line(depth + open, &format!(r#"<g clip-path="url(#{clip})" data-mask="{}">"#, esc(&m.name)));
+                    open += 1;
+                }
+                _ => self.node(id, parent, depth + open),
+            }
+        }
+        for k in (0..open).rev() {
+            self.line(depth + k, "</g>");
+        }
     }
 
     /// The node's outline as an element, without paint attributes.

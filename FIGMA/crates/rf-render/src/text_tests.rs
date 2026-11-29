@@ -246,6 +246,8 @@ fn cache_tells_every_field_apart() {
         TextProps { strikethrough: true, ..base.clone() },
         TextProps { vertical_align: TextVerticalAlign::Bottom, ..base.clone() },
         TextProps { auto_resize: TextAutoResize::Fixed, ..base.clone() },
+        TextProps { runs: vec![rf_model::StyleRun { start: 0, end: 2, style: rf_model::RunStyle { weight: Some(700), ..Default::default() } }], ..base.clone() },
+        TextProps { runs: vec![rf_model::StyleRun { start: 0, end: 3, style: rf_model::RunStyle { weight: Some(700), ..Default::default() } }], ..base.clone() },
     ];
     l.layout_cached(&base, 100.0);
     l.layout_cached(&base, 100.0);

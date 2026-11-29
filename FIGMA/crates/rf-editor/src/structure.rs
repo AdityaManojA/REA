@@ -6,12 +6,12 @@ use kurbo::{Affine, Point, Rect, Shape, Size};
 use rf_model::{local_path, Constraints, Document, NodeId, NodeKind, NodeProps, TextAutoResize, TextProps};
 use rf_scene::{clipped_out, draw_order_in, is_artboard, is_page_or_root, world_transform};
 
-/// (clip content, constraints)
-pub(crate) type Structure = (bool, Constraints);
+/// (clip content, constraints, used as a mask)
+pub(crate) type Structure = (bool, Constraints, bool);
 
 pub(crate) fn set_structure(doc: &mut Document, id: NodeId, s: Structure) {
     if let Some(n) = doc.get_mut(id) {
-        (n.clips_content, n.constraints) = s;
+        (n.clips_content, n.constraints, n.is_mask) = s;
     } else {
         debug_assert!(false, "history refers to a missing node");
     }
@@ -149,8 +149,8 @@ impl Editor {
     /// `id` is not a frame, nothing changes, or while busy.
     pub fn set_clips_content(&mut self, id: NodeId, on: bool) -> bool {
         let Some(n) = self.doc.get(id).filter(|n| n.kind == NodeKind::Frame) else { return false };
-        let old = (n.clips_content, n.constraints);
-        self.set_structure(id, old, (on, old.1))
+        let old = (n.clips_content, n.constraints, n.is_mask);
+        self.set_structure(id, old, (on, old.1, old.2))
     }
 
     /// Sets the constraints of layer `id` (how it follows its parent frame's resize) as one
@@ -161,11 +161,11 @@ impl Editor {
             return false;
         }
         let Some(n) = self.doc.get(id) else { return false };
-        let old = (n.clips_content, n.constraints);
-        self.set_structure(id, old, (old.0, constraints))
+        let old = (n.clips_content, n.constraints, n.is_mask);
+        self.set_structure(id, old, (old.0, constraints, old.2))
     }
 
-    fn set_structure(&mut self, id: NodeId, old: Structure, new: Structure) -> bool {
+    pub(crate) fn set_structure(&mut self, id: NodeId, old: Structure, new: Structure) -> bool {
         if self.busy() || old == new {
             return false;
         }

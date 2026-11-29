@@ -13,7 +13,7 @@
 use kurbo::{Rect, Vec2};
 use rf_editor::{Editor, Handle};
 use rf_model::{
-    Color, LineHeight, Node, NodeId, NodeProps, TextAlign, TextAutoResize, TextCase, TextProps,
+    Color, LineHeight, Node, NodeId, NodeProps, StyleEdit, TextAlign, TextAutoResize, TextCase, TextProps,
     TextVerticalAlign, MAX_LINE_HEIGHT_PERCENT, MAX_LINE_HEIGHT_PX, MAX_SPACING,
 };
 use rf_scene::world_transform;
@@ -74,8 +74,8 @@ pub struct Summary {
     pub point_count: Value<u32>,
     /// Inner-radius ratio over stars only.
     pub star_ratio: Value<f64>,
-    /// The node and its text when exactly one text node is selected.
-    pub text: Option<(NodeId, TextProps)>,
+    /// The node and what its text section shows when exactly one text node is selected.
+    pub text: Option<(NodeId, text::TextView)>,
 }
 
 fn selected_nodes(ed: &Editor) -> Vec<&Node> {
@@ -123,7 +123,7 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
             _ => None,
         })),
         text: match nodes[..] {
-            [n] => text::text_props(ed, n.id).map(|(p, _)| (n.id, p)),
+            [n] => text::text_view(ed, n.id).map(|v| (n.id, v)),
             _ => None,
         },
     })
@@ -176,6 +176,25 @@ pub enum TextEdit {
     /// Re-fits the box: auto width measures the text unwrapped, auto height keeps the width,
     /// fixed keeps the box.
     AutoResize(TextAutoResize),
+    /// The characters' own colour (`None`: back to the node's fills).
+    Fill(Option<Color>),
+}
+
+impl TextEdit {
+    /// The character-style change this is (clamped), or `None` for a paragraph setting.
+    fn char_style(&self) -> Option<StyleEdit> {
+        Some(match self.clone() {
+            TextEdit::FontSize(v) => StyleEdit::FontSize(v.clamp(rf_model::MIN_FONT_SIZE, rf_model::MAX_FONT_SIZE)),
+            TextEdit::Family(f) => StyleEdit::Family(f),
+            TextEdit::Weight(w) => StyleEdit::Weight(w.clamp(rf_model::MIN_FONT_WEIGHT, rf_model::MAX_FONT_WEIGHT)),
+            TextEdit::Italic(i) => StyleEdit::Italic(i),
+            TextEdit::LetterSpacing(v) => StyleEdit::LetterSpacing(v.clamp(-MAX_SPACING, MAX_SPACING)),
+            TextEdit::Underline(u) => StyleEdit::Underline(u),
+            TextEdit::Strikethrough(st) => StyleEdit::Strikethrough(st),
+            TextEdit::Fill(c) => StyleEdit::Fill(c),
+            _ => return None,
+        })
+    }
 }
 
 /// In-progress property gesture, if any.
@@ -259,8 +278,10 @@ impl Props {
         }
     }
 
-    /// Changes the font size or alignment of text node `id`: inside its open text-edit
-    /// session if there is one, else as one undo step per gesture.
+    /// Changes a text style of text node `id`: inside its open text-edit session if there is
+    /// one, else as one undo step per gesture. Character styles apply to the selection when
+    /// `id` is edited on the canvas (at a caret: to what is typed next), else to the whole
+    /// text (dropping that property's style runs).
     pub fn set_text_style(&mut self, ed: &mut Editor, id: NodeId, edit: TextEdit, dragging: bool) {
         let bad = match edit {
             TextEdit::FontSize(v) => !v.is_finite(),
@@ -274,15 +295,29 @@ impl Props {
         self.end_geometry(ed);
         self.end_paint(ed);
         let Some((mut props, _)) = text::text_props(ed, id) else { return };
-        match edit {
-            TextEdit::FontSize(v) => props.font_size = v.clamp(rf_model::MIN_FONT_SIZE, rf_model::MAX_FONT_SIZE),
-            TextEdit::Align(a) => props.align = a,
-            TextEdit::Family(f) => {
-                props.family = f;
+        if let Some(style) = edit.char_style() {
+            if ed.canvas_text_node() == Some(id) {
+                ed.text_style(&style, &text::fit);
+                return;
+            }
+            match style {
+                StyleEdit::Fill(Some(_)) => _ = props.apply_style(0..props.content.len(), &style),
+                _ => _ = props.apply_style_to_all(&style),
+            }
+            if matches!(style, StyleEdit::Family(_)) {
                 fit_style_to_family(&mut props);
             }
-            TextEdit::Weight(w) => props.weight = w.clamp(rf_model::MIN_FONT_WEIGHT, rf_model::MAX_FONT_WEIGHT),
-            TextEdit::Italic(i) => props.italic = i,
+        }
+        match edit {
+            TextEdit::FontSize(_)
+            | TextEdit::Family(_)
+            | TextEdit::Weight(_)
+            | TextEdit::Italic(_)
+            | TextEdit::LetterSpacing(_)
+            | TextEdit::Underline(_)
+            | TextEdit::Strikethrough(_)
+            | TextEdit::Fill(_) => {}
+            TextEdit::Align(a) => props.align = a,
             TextEdit::LineHeight(lh) => {
                 props.line_height = match lh {
                     LineHeight::Auto => LineHeight::Auto,
@@ -290,11 +325,8 @@ impl Props {
                     LineHeight::Percent(v) => LineHeight::Percent(v.clamp(1.0, MAX_LINE_HEIGHT_PERCENT)),
                 }
             }
-            TextEdit::LetterSpacing(v) => props.letter_spacing = v.clamp(-MAX_SPACING, MAX_SPACING),
             TextEdit::ParagraphSpacing(v) => props.paragraph_spacing = v.clamp(0.0, MAX_SPACING),
             TextEdit::Case(c) => props.case = c,
-            TextEdit::Underline(u) => props.underline = u,
-            TextEdit::Strikethrough(st) => props.strikethrough = st,
             TextEdit::VerticalAlign(v) => props.vertical_align = v,
             TextEdit::AutoResize(m) => props.auto_resize = m,
         }
@@ -585,8 +617,7 @@ mod tests {
     #[test]
     fn font_size_drag_is_one_step_and_folds_into_an_open_session() {
         let (mut ed, _, _) = setup();
-        let t = text::create(&mut ed, kurbo::Point::new(300.0, 300.0), None).unwrap();
-        ed.commit_text_edit();
+        let t = text::create_with(&mut ed, kurbo::Point::new(300.0, 300.0), "Text");
         let base = undo_depth(&mut ed);
         let mut p = Props::default();
         for s in [30.0, 40.0, 50.0] {
@@ -595,7 +626,7 @@ mod tests {
         assert!(p.is_active() && ed.text_editing() == Some(t));
         p.end(&mut ed);
         assert_eq!(ed.text_editing(), None);
-        assert_eq!(summarize(&ed).unwrap().text.unwrap().1.font_size, 50.0);
+        assert_eq!(summarize(&ed).unwrap().text.unwrap().1.props.font_size, 50.0);
         assert_eq!(undo_depth(&mut ed), base + 1);
         // Typed alignment while a typing session is open joins that session.
         ed.begin_text_edit(t);
@@ -603,14 +634,43 @@ mod tests {
         assert_eq!(ed.text_editing(), Some(t), "the typing session stays open");
         ed.commit_text_edit();
         assert_eq!(undo_depth(&mut ed), base + 2);
-        assert_eq!(summarize(&ed).unwrap().text.unwrap().1.align, TextAlign::Right);
+        assert_eq!(summarize(&ed).unwrap().text.unwrap().1.props.align, TextAlign::Right);
+    }
+
+    #[test]
+    fn character_styles_go_to_the_selection_while_editing_on_the_canvas_else_to_all() {
+        use rf_editor::TextSel;
+        let (mut ed, _, _) = setup();
+        let t = text::create_with(&mut ed, kurbo::Point::new(300.0, 300.0), "Hello world");
+        let base = undo_depth(&mut ed);
+        let mut p = Props::default();
+        ed.begin_canvas_text(t, TextSel { anchor: 0, focus: 5, upstream: false });
+        p.set_text_style(&mut ed, t, TextEdit::Weight(700), false);
+        p.set_text_style(&mut ed, t, TextEdit::Fill(Some(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })), false);
+        // A paragraph setting still applies to the node, inside the same session.
+        p.set_text_style(&mut ed, t, TextEdit::Align(TextAlign::Center), false);
+        assert_eq!(ed.canvas_text_node(), Some(t), "the edit stays open");
+        let v = summarize(&ed).unwrap().text.unwrap().1;
+        assert!(v.editing && !v.mixed.any());
+        assert_eq!((v.props.weight, v.fill.unwrap().r, v.props.align), (700, 1.0, TextAlign::Center));
+        ed.commit_text_edit();
+        assert_eq!(undo_depth(&mut ed), base + 1, "one step for the whole edit");
+        let v = summarize(&ed).unwrap().text.unwrap().1;
+        assert!(v.mixed.weight && v.mixed.fill);
+        // Not editing: the whole text, and the runs of that property go.
+        p.set_text_style(&mut ed, t, TextEdit::Weight(300), false);
+        let v = summarize(&ed).unwrap().text.unwrap().1;
+        assert!(!v.mixed.weight && v.mixed.fill);
+        assert_eq!(v.props.weight, 300);
+        p.set_text_style(&mut ed, t, TextEdit::Fill(None), false);
+        assert!(text::text_props(&ed, t).unwrap().0.runs.is_empty());
+        assert_eq!(undo_depth(&mut ed), base + 3);
     }
 
     #[test]
     fn family_weight_and_italic_are_one_step_each_and_refit_the_box() {
         let (mut ed, _, _) = setup();
-        let t = text::create(&mut ed, kurbo::Point::new(300.0, 300.0), None).unwrap();
-        ed.commit_text_edit();
+        let t = text::create_with(&mut ed, kurbo::Point::new(300.0, 300.0), "Text");
         let base = undo_depth(&mut ed);
         let mut p = Props::default();
         let state = |ed: &Editor| {

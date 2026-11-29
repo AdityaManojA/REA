@@ -63,11 +63,11 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 |---|---|---|
 | Nested frames, clip content, reparenting by drag, sections | M | Done except sections (layers list drag to reorder or nest) |
 | Constraints | S | Done (left, right, both, centre, scale per axis; through groups and nested frames) |
-| Pen tool and point editing | M | Planned |
-| Boolean operations (union, subtract, intersect, exclude) | M | Planned |
-| Masks | M | Planned |
+| Pen tool and point editing | M | Done (corner and smooth points, close, finish; edit mode: move points and handles, Alt breaks symmetry, insert on a segment, delete, corner/smooth toggle; one path per vector node, no vector networks) |
+| Boolean operations (union, subtract, intersect, exclude) | M | Done, destructive (the result replaces the inputs as one vector; curves flattened within 0.01 and refitted); flatten and outline stroke too; live boolean groups planned |
+| Masks | M | Done (shape outline, not alpha; clips the layers above it in its parent; window, PNG, MCP render, hit-testing, SVG as `<clipPath>`) |
 | Drop shadow, inner shadow, layer blur, background blur | M–L | Done (up to 8 per node, in the window, PNG export, MCP render and SVG where filters match; background blur is stored and editable but not drawn yet) |
-| On-canvas text editing with a caret; mixed styles in one text layer | L | Planned |
+| On-canvas text editing with a caret; mixed styles in one text layer | L | Done (caret, selection, keyboard, clipboard, in-edit undo, input methods; style runs in files and MCP; bidi caret movement basic) |
 
 ## Wave 4 — layout system and reuse
 
@@ -96,5 +96,5 @@ scripting and plugins.
 ## Known technical risks
 
 - Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
-- The boolean-operations library is early beta and its repository is archived.
-- Auto layout, components and on-canvas text editing are each large pieces of custom work.
+- Boolean operations use `i_overlay` on flattened outlines; the result's curves are refitted, so a boolean of curves is close to, not exactly, the original curves (within about 0.02 units).
+- Auto layout and components are each large pieces of custom work.

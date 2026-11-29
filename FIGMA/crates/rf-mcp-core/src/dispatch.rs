@@ -104,7 +104,7 @@ pub const GET_TREE: &str = concat!(
 pub const GET_NODES: &str = concat!(
     "Full properties of up to 50 nodes: bounds, local size, rotation (degrees), fills and strokes ",
     "(bottom to top; hex, or a paint object for gradients / paint opacity), opacity, blend_mode, ",
-    "corner radii, clips_content (frames), constraints, text properties, line end points, children, flags.",
+    "corner radii, clips_content (frames), mask (when used as one), constraints, text properties, line end points, children, flags.",
     coords!()
 );
 pub const GET_SELECTION: &str = concat!("Ids and union bounds of the current selection (in the app: what the user has selected now).", coords!());
@@ -121,8 +121,8 @@ pub const CREATE: &str = concat!(
     coords!()
 );
 pub const UPDATE: &str = concat!(
-    "Change one node: any of x, y, w, h (new bounding box), ",
-    "rotation (degrees), corner_radius, clips_content, constraints, fill(s), stroke(s), opacity, ",
+    "Change one node: any of x, y, w, h (bounding box), ",
+    "rotation (degrees), corner_radius, clips_content, mask, constraints, fill(s), stroke(s), opacity, ",
     "blend_mode (as in create), name, visible, locked, text {content, ",
     "font_size, family, weight, italic, align, line_height (\"auto\"/\"120%\"/\"28px\"), letter_spacing, ",
     "paragraph_spacing, case, underline, strikethrough, vertical_align, auto_resize}. Text: w = wrap ",
@@ -141,6 +141,13 @@ pub const DELETE: &str =
 pub const DUPLICATE: &str = concat!(
     "Copy up to 50 nodes (with children) just above the originals, offset by dx, dy (default 10, 10). ",
     "Returns the copies' ids. One undo step.",
+    coords!()
+);
+pub const BOOLEAN: &str = concat!(
+    "Combine two or more layers (ids; groups count as their contents; no text or artboards) into one ",
+    "vector node that replaces them, painted like the bottom-most: op union | subtract (bottom-most ",
+    "minus the rest) | intersect | exclude. Curves are flattened (within 0.01) and refitted. One undo ",
+    "step; returns the new id and bounds.",
     coords!()
 );
 pub const UNDO_REDO: &str =
@@ -244,6 +251,7 @@ pub fn list_tools(mode: Mode) -> Vec<ToolSpec> {
         t("arrange", ARRANGE, schema::<ArrangeParams>(), edit(false, false)),
         t("delete", DELETE, schema::<IdsParams>(), edit(true, true)),
         t("duplicate", DUPLICATE, schema::<DuplicateParams>(), edit(false, false)),
+        t("boolean", BOOLEAN, schema::<BooleanParams>(), edit(true, false)),
         t("undo_redo", UNDO_REDO, schema::<UndoRedoParams>(), edit(true, false)),
         t("render", RENDER, schema::<RenderParams>(), READ),
         t("save", SAVE, schema::<NoParams>(), edit(true, true)),
@@ -311,6 +319,7 @@ pub fn call_tool(ctx: &mut Ctx, mode: Mode, name: &str, args: Value) -> ToolOutp
         "arrange" => run!(arrange, ArrangeParams),
         "delete" => run!(delete, IdsParams),
         "duplicate" => run!(duplicate, DuplicateParams),
+        "boolean" => run!(boolean, BooleanParams),
         "undo_redo" => run!(undo_redo, UndoRedoParams),
         "save" => run!(save),
         "export_png" => run!(export_png, ExportPngParams),

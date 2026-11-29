@@ -2,7 +2,7 @@
 //! buttons, modifiers) so it can be tested without a window or GPU.
 
 use kurbo::{Point, Rect, Vec2};
-use rf_editor::{handle_at, AlignMode, Axis, Editor, Handle, ResizeOpts, ShapeKind, ZOrder};
+use rf_editor::{handle_at, AlignMode, Axis, BoolOp, Editor, Handle, ResizeOpts, ShapeKind, ZOrder};
 use rf_model::{Guide, GuideAxis, NodeId};
 use rf_render::{Draft, GuideMark, Overlay};
 use rf_scene::snap::{self, Edges, Snap, SnapTargets};
@@ -10,6 +10,10 @@ use rf_scene::{hit_test_in, is_artboard, is_container, is_page_or_root, node_bou
 use std::time::{Duration, Instant};
 
 use crate::text;
+
+mod vector;
+mod text_input;
+pub use text_input::{ImeIn, TextKey};
 
 /// A press that moves less than this (screen pixels) is a click.
 const CLICK_SLOP_PX: f64 = 3.0;
@@ -47,6 +51,7 @@ pub enum Tool {
     Star,
     Line,
     Text,
+    Pen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,11 +152,19 @@ pub enum EditCmd {
     Ungroup,
     Duplicate,
     Delete,
+    /// Union, subtract, intersect or exclude the selection into one vector.
+    Boolean(BoolOp),
+    /// Use the selection as a mask, or stop.
+    Mask,
+    Flatten,
+    OutlineStroke,
 }
 
 /// Alt+A / D / W / S align left / right / top / bottom, Alt+H / Alt+V horizontal centres /
 /// vertical middles, Alt+Shift+H / V distribute; Shift+H / V flip; Ctrl+] / Ctrl+[ forward /
-/// backward, ] / [ front / back; Ctrl+G group, Ctrl+Shift+G ungroup; Ctrl+D duplicate.
+/// backward, ] / [ front / back; Ctrl+G group, Ctrl+Shift+G ungroup; Ctrl+D duplicate;
+/// Ctrl+Alt+U / I / X union / intersect / exclude, Ctrl+Alt+M mask, Ctrl+E flatten,
+/// Ctrl+Shift+O outline stroke.
 pub fn edit_command(key: KeyIn, mods: Mods) -> Option<EditCmd> {
     let KeyIn::Char(c) = key else { return None };
     Some(match (c, mods.ctrl, mods.shift, mods.alt) {
@@ -172,6 +185,12 @@ pub fn edit_command(key: KeyIn, mods: Mods) -> Option<EditCmd> {
         ('g', true, false, false) => EditCmd::Group,
         ('g', true, true, false) => EditCmd::Ungroup,
         ('d', true, false, false) => EditCmd::Duplicate,
+        ('u', true, false, true) => EditCmd::Boolean(BoolOp::Union),
+        ('i', true, false, true) => EditCmd::Boolean(BoolOp::Intersect),
+        ('x', true, false, true) => EditCmd::Boolean(BoolOp::Exclude),
+        ('m', true, false, true) => EditCmd::Mask,
+        ('e', true, false, false) => EditCmd::Flatten,
+        ('o', true, true, false) => EditCmd::OutlineStroke,
         _ => return None,
     })
 }
@@ -324,6 +343,10 @@ pub struct Input {
     /// The page `view` belongs to, and the views of the other pages shown before.
     view_page: NodeId,
     views: std::collections::HashMap<NodeId, Viewport>,
+    /// The pen tool's path in progress and vector edit mode (`input/vector.rs`).
+    vector: vector::VectorState,
+    /// On-canvas text editing: blink, selecting drags, multi-clicks (`input/text_input.rs`).
+    text: text_input::CanvasText,
 }
 
 impl Input {
@@ -347,6 +370,8 @@ impl Input {
             guide_sel: None,
             view_page,
             views: std::collections::HashMap::new(),
+            vector: vector::VectorState::default(),
+            text: text_input::CanvasText::default(),
         }
     }
 
@@ -376,10 +401,15 @@ impl Input {
     /// action except text edits (`App::apply`).
     pub fn end_text_edit(&mut self) {
         self.editor.commit_text_edit();
+        self.text = text_input::CanvasText::default();
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
         self.end_text_edit();
+        if tool != Tool::Pen {
+            self.finish_pen();
+        }
+        self.leave_vector_edit();
         self.tool = tool;
     }
 
@@ -473,6 +503,13 @@ impl Input {
         for m in self.measurements() {
             o.measures.push(m.line);
             labels.push(Label { at: m.line.midpoint(), text: length_text(m.value), kind: LabelKind::Measure });
+        }
+        if let Some(v) = self.vector_marks() {
+            // Edit mode shows the points instead of the selection box.
+            if self.vector_editing().is_some() {
+                o.selection = None;
+            }
+            o.vector = Some(v);
         }
         (o, labels)
     }
@@ -861,6 +898,9 @@ impl Input {
         }
         self.mods = mods;
         self.notice = None;
+        if let Some(redraw) = self.text_pointer_down(screen, button, mods) {
+            return redraw;
+        }
         self.end_text_edit();
         if button == Button::Middle || self.space {
             self.gesture = Gesture::Pan(button);
@@ -868,6 +908,11 @@ impl Input {
         }
         let world = self.world(screen);
         self.guide_sel = None;
+        if self.ruler_axis(screen).is_none() {
+            if let Some(redraw) = self.vector_down(screen, world, mods) {
+                return redraw;
+            }
+        }
         let tool = if self.ruler_axis(screen).is_some() { None } else { Some(self.tool) };
         let press = match tool {
             None => Press::Guide { axis: self.ruler_axis(screen).unwrap_or(GuideAxis::X), index: None },
@@ -878,7 +923,8 @@ impl Input {
             Some(Tool::Star) => Press::Draw(ShapeKind::Star),
             Some(Tool::Line) => Press::Draw(ShapeKind::Line),
             Some(Tool::Text) => Press::Text,
-            Some(Tool::Select) => self.select_press(world, mods),
+            // The pen's presses are taken by `vector_down`.
+            Some(Tool::Select | Tool::Pen) => self.select_press(world, mods),
         };
         if matches!(press, Press::Draw(_) | Press::Frame | Press::Text) {
             // A new shape goes into the artboard under its press point, else the top level.
@@ -922,6 +968,14 @@ impl Input {
 
     pub fn pointer_move(&mut self, screen: Point) -> bool {
         let last = std::mem::replace(&mut self.cursor, screen);
+        if let Some(redraw) = self.text_pointer_move(screen) {
+            return redraw;
+        }
+        if self.gesture == Gesture::Idle {
+            if let Some(redraw) = self.vector_move(screen) {
+                return redraw;
+            }
+        }
         match self.gesture {
             // Alt measurements follow the pointer.
             Gesture::Idle => self.mods.alt && !self.editor.selection().is_empty(),
@@ -960,6 +1014,14 @@ impl Input {
 
     pub fn pointer_up(&mut self, screen: Point, button: Button) -> bool {
         self.pointer_move(screen);
+        if let Some(redraw) = self.text_pointer_up(button) {
+            return redraw;
+        }
+        if self.gesture == Gesture::Idle {
+            if let Some(redraw) = self.vector_up(screen, button) {
+                return redraw;
+            }
+        }
         match self.gesture {
             Gesture::Pan(b) if b == button => self.gesture = Gesture::Idle,
             Gesture::Left { start, press, dragging, mods } if button == Button::Left => {
@@ -996,7 +1058,9 @@ impl Input {
                         let r = self.text_rect(start, screen);
                         let width = dragging.then_some(r.width());
                         let at = if dragging { r.origin() } else { self.snap_point(a).0 };
-                        self.focus_text = text::create(&mut self.editor, at, width).is_some();
+                        if text::create(&mut self.editor, at, width).is_some() {
+                            self.text = text_input::CanvasText::default();
+                        }
                         self.tool = Tool::Select;
                     }
                     _ => {}
@@ -1026,6 +1090,9 @@ impl Input {
     /// Double-click with Select: on a selected group or frame, steps into it (selects its
     /// child under `world`); otherwise `open_text_at`.
     fn double_click_at(&mut self, world: Point) {
+        if self.enter_vector_edit_at(Some(world)) {
+            return;
+        }
         if let Some(child) = self.child_at(world) {
             self.editor.select_ids(&[child], false);
             return;
@@ -1045,11 +1112,14 @@ impl Input {
     }
 
     /// Enter: into the single selected group or frame (its child under the cursor, else all
-    /// its visible, unlocked children); on a text node, the text field takes the keyboard.
+    /// its visible, unlocked children); on a text node, edits it on the canvas (all selected).
     fn step_in(&mut self) {
+        if self.enter_vector_edit_at(None) {
+            return;
+        }
         let &[one] = self.editor.selection() else { return };
         if text::text_props(&self.editor, one).is_some() {
-            self.focus_text = true;
+            self.begin_text_at(one, None);
             return;
         }
         let doc = self.editor.doc();
@@ -1112,21 +1182,25 @@ impl Input {
             EditCmd::Ungroup => _ = ed.ungroup_selection(),
             EditCmd::Duplicate => ed.duplicate_selection(),
             EditCmd::Delete => ed.delete_selection(),
+            EditCmd::Boolean(op) => self.notice = ed.boolean_selection(op).err().map(|e| e.to_string()),
+            EditCmd::Mask => self.notice = ed.toggle_mask_selection().err().map(|e| e.to_string()),
+            EditCmd::Flatten => self.notice = ed.flatten_selection().err().map(|e| e.to_string()),
+            EditCmd::OutlineStroke => self.notice = ed.outline_stroke_selection().err().map(|e| e.to_string()),
         }
     }
 
-    /// Double-click with Select: a text node under `world` is selected and its text field
-    /// asked to take the keyboard.
+    /// Double-click with Select: a text node under `world` is edited on the canvas with the
+    /// caret at `world`.
     fn open_text_at(&mut self, world: Point) {
         let hit = hit_test_in(self.editor.doc(), self.editor.current_page(), world, self.px_to_world(HIT_PX));
         if let Some(id) = hit.filter(|id| text::text_props(&self.editor, *id).is_some()) {
-            self.editor.select_ids(&[id], false);
-            self.focus_text = true;
+            self.begin_text_at(id, Some(world));
         }
     }
 
     /// Cancels any gesture in progress; used for Esc and when the window loses focus.
     pub fn cancel(&mut self) {
+        self.vector_cancel();
         if self.editor.is_dragging() {
             self.editor.cancel_drag();
         }
@@ -1139,6 +1213,7 @@ impl Input {
         self.space = false;
         self.mods = Mods::default();
         self.cancel();
+        self.text_pointer_up(Button::Left);
     }
 
     pub fn space(&mut self, down: bool) {
@@ -1148,6 +1223,9 @@ impl Input {
     pub fn key(&mut self, key: KeyIn, mods: Mods) -> bool {
         self.end_text_edit();
         self.notice = None;
+        if let Some(redraw) = self.vector_key(key, mods) {
+            return redraw;
+        }
         if let Some(t) = view_toggle(key, mods) {
             self.toggle(t);
             return true;
@@ -1246,6 +1324,7 @@ impl Input {
             'o' => Tool::Ellipse,
             'l' => Tool::Line,
             't' => Tool::Text,
+            'p' => Tool::Pen,
             '0'..='9' => {
                 // Layer opacity: 1 = 10% ... 9 = 90%, 0 = 100%.
                 let d = c as u32 - '0' as u32;

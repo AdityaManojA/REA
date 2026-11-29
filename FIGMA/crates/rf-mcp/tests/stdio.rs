@@ -98,7 +98,7 @@ fn speaks_mcp_over_stdio() {
     assert_eq!(
         names,
         [
-            "add_page", "arrange", "batch", "create", "delete", "doc_summary", "duplicate", "export", "export_png",
+            "add_page", "arrange", "batch", "boolean", "create", "delete", "doc_summary", "duplicate", "export", "export_png",
             "get_nodes", "get_selection", "get_tree", "import_svg", "list_pages", "render", "save", "set_page",
             "set_selection", "undo_redo", "update"
         ]

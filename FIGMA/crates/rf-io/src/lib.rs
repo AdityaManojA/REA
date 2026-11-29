@@ -3,7 +3,7 @@
 use kurbo::{PathEl, Rect};
 use rf_model::{
     Document, Node, NodeId, NodeProps, MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_LINE_HEIGHT_PERCENT,
-    MAX_LINE_HEIGHT_PX, MAX_POINT_COUNT, MAX_SPACING, MAX_STAR_RATIO, MAX_TEXT_CHARS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
+    MAX_LINE_HEIGHT_PX, MAX_POINT_COUNT, MAX_SPACING, MAX_STAR_RATIO, MAX_STYLE_RUNS, MAX_TEXT_CHARS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
     MIN_POINT_COUNT, MIN_STAR_RATIO,
 };
 use rf_model::{Paint, MAX_GRADIENT_STOPS, MAX_PAINTS, MIN_GRADIENT_STOPS};
@@ -259,7 +259,8 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
                  at most {MAX_TEXT_CHARS} chars, a weight in {MIN_FONT_WEIGHT}..={MAX_FONT_WEIGHT}, \
                  a family name of at most {MAX_FAMILY_CHARS} chars, a line height above 0 and at most \
                  {MAX_LINE_HEIGHT_PX} px or {MAX_LINE_HEIGHT_PERCENT} %, letter spacing within \
-                 ±{MAX_SPACING} and paragraph spacing in 0..={MAX_SPACING}"
+                 ±{MAX_SPACING}, paragraph spacing in 0..={MAX_SPACING} and at most {MAX_STYLE_RUNS} \
+                 sorted, non-overlapping style runs on char boundaries with valid values"
             )));
         }
         _ => {}
@@ -536,6 +537,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         clips_content: false,
         constraints: rf_model::Constraints::default(),
         effects: Vec::new(),
+        is_mask: false,
     };
     nodes.push(root_node);
     let images = value.get("images").cloned().unwrap_or_else(|| serde_json::json!({}));
@@ -562,5 +564,7 @@ mod image_tests;
 mod structure_tests;
 #[cfg(test)]
 mod svg_tests;
+#[cfg(test)]
+mod mask_tests;
 #[cfg(test)]
 mod stroke_tests;

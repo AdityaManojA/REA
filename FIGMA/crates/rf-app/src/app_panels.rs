@@ -234,8 +234,7 @@ mod tests {
         let p1 = app.input.editor.current_page();
         app.apply(Action::Page(crate::ui::PageCmd::Add));
         let p2 = app.input.editor.current_page();
-        let t = crate::text::create(&mut app.input.editor, kurbo::Point::new(10.0, 10.0), None).unwrap();
-        app.input.editor.commit_text_edit();
+        let t = crate::text::create_with(&mut app.input.editor, kurbo::Point::new(10.0, 10.0), "Text");
         crate::text::apply(&mut app.input.editor, t, rf_model::TextProps::new("needle", 24.0));
         app.apply(Action::Page(crate::ui::PageCmd::Go(p1)));
         let hits = crate::find::find_matches(app.input.editor.doc(), "needle", Default::default());

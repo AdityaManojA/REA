@@ -68,6 +68,9 @@ pub use effect::{
 mod structure;
 pub use structure::{Constraint, Constraints};
 
+mod text_style;
+pub use text_style::{MixedStyle, ResolvedStyle, RunStyle, StyleEdit, StyleRun, MAX_STYLE_RUNS};
+
 mod stroke;
 pub use stroke::{
     effective_align, format_dashes, is_open_path, parse_dashes, stroke_contains, stroke_outline, stroke_parts,
@@ -222,6 +225,9 @@ pub struct TextProps {
     /// Missing in older files: see `legacy_auto_resize`.
     #[serde(default = "legacy_auto_resize")]
     pub auto_resize: TextAutoResize,
+    /// Mixed character styles (see `text_style`); none in older files (one style).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<StyleRun>,
 }
 
 impl TextProps {
@@ -243,13 +249,15 @@ impl TextProps {
             strikethrough: false,
             vertical_align: TextVerticalAlign::Top,
             auto_resize: TextAutoResize::WidthAndHeight,
+            runs: Vec::new(),
         }
     }
 
     /// Font size finite and within `MIN_FONT_SIZE..=MAX_FONT_SIZE`, content at most
     /// `MAX_TEXT_CHARS` chars, weight within `MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT`, family at
     /// most `MAX_FAMILY_CHARS` chars, a valid line height, letter spacing within
-    /// ±`MAX_SPACING` and paragraph spacing within 0..=`MAX_SPACING`. Empty content is valid.
+    /// ±`MAX_SPACING`, paragraph spacing within 0..=`MAX_SPACING` and valid style runs
+    /// (`runs_valid`). Empty content is valid.
     pub fn is_valid(&self) -> bool {
         self.font_size.is_finite()
             && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size)
@@ -261,6 +269,7 @@ impl TextProps {
             && self.letter_spacing.abs() <= MAX_SPACING
             && self.paragraph_spacing.is_finite()
             && (0.0..=MAX_SPACING).contains(&self.paragraph_spacing)
+            && self.runs_valid()
     }
 
     /// `content` in this text's case, as it is laid out.
@@ -343,6 +352,10 @@ pub struct Node {
     /// load with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
+    /// Used as a mask: not drawn itself; its outline clips the siblings above it (later
+    /// children of the same parent). Files written before this field existed load with false.
+    #[serde(default, skip_serializing_if = "structure::is_false")]
+    pub is_mask: bool,
 }
 
 impl Node {
@@ -621,6 +634,7 @@ impl Document {
             clips_content: n.kind == NodeKind::Frame,
             constraints: Constraints::default(),
             effects: Vec::new(),
+            is_mask: false,
         }
     }
 
@@ -1028,6 +1042,7 @@ mod tests {
             strikethrough: true,
             vertical_align: TextVerticalAlign::Bottom,
             auto_resize: TextAutoResize::Fixed,
+            runs: vec![StyleRun { start: 0, end: 5, style: RunStyle { weight: Some(400), ..Default::default() } }],
         });
         t.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
         let t = d.insert(a, 3, t).unwrap();

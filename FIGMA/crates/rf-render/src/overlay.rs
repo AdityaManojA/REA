@@ -69,6 +69,8 @@ pub struct Overlay {
     pub gaps: Vec<Line>,
     /// Alt distance measurements (drawn with end ticks).
     pub measures: Vec<Line>,
+    /// The pen's path in progress or vector edit mode's points.
+    pub vector: Option<crate::vector_overlay::VectorMarks>,
 }
 
 /// A world segment in screen space; horizontal and vertical ones sit on pixel centres so
@@ -199,6 +201,9 @@ pub fn build_overlay(overlay: &Overlay, view: &Viewport, out: &mut Scene) {
                 out.stroke(&line, id, SELECTION_BLUE, None, &Line::new(t * a, t * b));
             }
         }
+    }
+    if let Some(v) = &overlay.vector {
+        crate::vector_overlay::draw(v, view, out);
     }
     if let Some(s) = overlay.selection {
         let r = to_screen(view, s);

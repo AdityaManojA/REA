@@ -863,3 +863,9 @@ mod structure;
 
 /// Shadows and blurs.
 mod effects;
+
+/// Boolean operations and masks.
+mod vectors;
+
+/// Mixed-style text runs on create, update and get.
+mod text_runs;

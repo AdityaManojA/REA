@@ -279,7 +279,7 @@ pub fn apply_replace(ed: &mut Editor, edits: &[(NodeId, String)]) -> bool {
     }
     for (id, content) in edits {
         if let Some((mut p, _)) = crate::text::text_props(ed, *id) {
-            p.content = content.clone();
+            p.set_content(content.clone());
             crate::text::apply(ed, *id, p);
         }
     }

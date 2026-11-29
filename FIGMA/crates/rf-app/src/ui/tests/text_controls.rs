@@ -156,3 +156,23 @@ fn star_count_and_ratio_fields_edit_the_star() {
     assert!(points > 5 && inner_ratio < 0.5, "{points} {inner_ratio}");
     assert_eq!(undo_depth(&mut ed), base + 2, "one step per drag");
 }
+
+#[test]
+fn the_colour_row_shows_for_own_colours_and_while_editing_on_the_canvas() {
+    use rf_editor::TextSel;
+    let (mut ed, t) = with_text();
+    let ctx = ctx();
+    frame(&ctx, &model(&ed), egui::vec2(W, H), vec![]);
+    assert!(rect_of(&ctx, "text colour reset").is_none(), "one colour: no row");
+    let red = rf_model::Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    ed.begin_canvas_text(t, TextSel { anchor: 0, focus: 2, upstream: false });
+    frame(&ctx, &model(&ed), egui::vec2(W, H), vec![]);
+    assert!(rect_of(&ctx, "text colour").is_some(), "editing: a colour for the selection");
+    ed.text_style(&rf_model::StyleEdit::Fill(Some(red)), &crate::text::fit);
+    ed.commit_text_edit();
+    // Not editing, part of the text red: Mixed, and a reset back to the layer's fill.
+    let acts = click_widget(&ctx, &model(&ed), "text colour reset");
+    assert_eq!(acts, [Action::TextStyle { id: t, edit: TextEdit::Fill(None), dragging: false }]);
+    assert_eq!(apply_styles(&mut ed, &acts), 1);
+    assert!(text_of(&ed, t).0.runs.is_empty());
+}

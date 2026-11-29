@@ -5,7 +5,7 @@ An original vector design editor written in Rust. Status: **phase 5: daily-use b
 the panels, text tool, select, move, resize, shapes, undo, save/open and PNG export. Opens
 the demo document in a window (vello on wgpu; panels drawn with egui).
 
-UI: left toolbar (Select, Frame, Rectangle, Ellipse, Polygon, Star, Line, Text); top bar (file name, `*` = unsaved,
+UI: left toolbar (Select, Frame, Rectangle, Ellipse, Polygon, Star, Line, Text, Pen); top bar (file name, `*` = unsaved,
 New/Open/Save/Export, Undo/Redo, Edit menu, cursor X/Y and W×H while dragging or a notice,
 zoom − % + 100% Fit); right panel with **Properties** (align / distribute buttons, X Y W H, rotation, corner radius of rectangles and frames (or each corner), polygon sides / star points and ratio; **Layer**
 opacity and blend mode; **Fill** and **Stroke** lists (up to 16 each, drawn bottom to top; +,
@@ -16,7 +16,8 @@ inner shadow, layer blur, background blur — the last stored but not drawn yet;
 each one undo step per drag or typed value, "Mixed" across a multi-selection, where an edit to
 one item or property keeps the others per node; for one text node: a text field, font size, letter spacing, alignment incl. justify, line
 height (Auto / % / px), paragraph spacing, case, underline, strikethrough, vertical alignment and
-box mode (auto width / auto height / fixed); Clip content (frames) and Constraints (layers in a frame); nothing selected: page background, hints, Shortcuts… = F1), **Pages** (click
+box mode (auto width / auto height / fixed) — while the text is edited on the canvas, font, weight, italic, size, letter spacing,
+underline, strikethrough and a colour row show and change the selection ("Mixed" where it differs), otherwise the whole text; Clip content (frames) and Constraints (layers in a frame); nothing selected: page background, hints, Shortcuts… = F1), **Pages** (click
 switches, double-click renames, +, right-click: duplicate, delete, move, background) and **Layers** of the page (front-most first; click selects any node, even hidden,
 locked or covered; Shift+click adds/removes; eye and lock icons toggle; double-click renames,
 Enter/click away = rename, Esc = cancel; hidden rows dimmed; drag a row to reorder it or onto a frame / group row to put it inside (blue line or outline; one undo step); the two halves scroll apart, drag the line between). Keys typed into a field stay
@@ -39,8 +40,9 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Input | Action |
 |---|---|
 | `V` / `F` / `R` / `O` / `L` / `T`, Esc | Select / Frame / Rectangle / Ellipse / Line / Text tool (Polygon, Star: toolbar); Esc = Select (and steps out of a group, or clears the selection, when nothing is in progress) |
-| Text tool click; drag | New "Text" (24 px) whose box fits its content (auto width); drag = auto height at that width. Typing goes to the panel's text field |
-| Double-click a text; Enter on a selected text | Put the cursor in the panel's text field; Esc or clicking elsewhere commits (one undo step; emptied text is deleted) |
+| Text tool click; drag | New empty text (24 px) edited on the canvas: auto width; drag = that width, height follows. Left empty it leaves no trace |
+| Double-click a text; Enter on a selected text | Edit it on the canvas: caret at the click (Enter: all selected). Esc or a click outside commits (one undo step with the creation; emptied text is deleted) |
+| While editing text | Type (input methods, dead keys); Enter new line; Backspace / Delete (Ctrl: a word); arrows, Ctrl+arrows by word, Home / End, Ctrl+Home / End, Shift extends; click, drag, double-click word, triple-click paragraph, Shift+click; Ctrl+A, Ctrl+C / X / V (plain text); Ctrl+B / I / U on the selection (at a caret: what is typed next); Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z undo inside the edit (by words). Other shortcuts do not fire; Ctrl shortcuts the text does not use commit it first |
 | Click (Shift = add/toggle) | Select the outermost layer under the cursor below the artboard (a group as a whole), or inside the entered group (outlined); empty canvas or artboard area clears |
 | Double-click or Enter on a group / frame | Step in: select its child under the cursor (Enter: else all its children); repeat to go deeper |
 | Esc or Shift+Enter; Ctrl+click | Step out to the parent (Shift+Enter: also to the artboard); select the deepest layer directly |
@@ -52,6 +54,10 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Drag with a shape tool (Shift = equal sides, Alt = from the centre) | Create the shape (inside the artboard under it), then back to Select |
 | Drag with the Frame tool | On empty canvas a new white artboard; inside a frame a nested frame there |
 | Line tool drag (Shift = 45° steps) | Line from press to release |
+| `P` (Pen): click; click-drag; click the first point; Enter, Esc or double-click | Corner point; smooth point with symmetric handles; close the path (grey fill); finish an open path (2 px black stroke). Live preview of the next segment; Backspace or Ctrl+Z removes the last point. One undo step per path |
+| Double-click a vector, or Enter with one selected | Edit its points: drag points (Shift+click adds to the selection) and handles (Alt-drag breaks the symmetry of a smooth point), click a segment to add a point, double-click a point for corner / smooth, Delete removes points (fewer than 2 left removes the layer); Esc, Enter or a click elsewhere leaves. One undo step per drag |
+| Ctrl+Alt+U / I / X; Subtract (quick actions); Ctrl+E; Ctrl+Shift+O | Union / intersect / exclude / subtract (bottom minus the rest) the selection into one vector painted like the bottom layer (groups count as their contents; text refused); flatten; outline stroke. One undo step |
+| Ctrl+Alt+M; right-click a layer row | Use as mask (or stop): the layer is not drawn and clips the layers above it in the same parent (its outline, not its transparency); masks show a ring icon in the Layers list |
 | Delete / Backspace | Delete selection |
 | Ctrl+A; Ctrl+D | Select all shapes (not artboards); duplicate offset by 10,10 |
 | Ctrl+C / X / V; Ctrl+Shift+V | Copy / cut / paste (centred on the cursor over the canvas, else 10,10 off); paste in place |
@@ -92,13 +98,19 @@ selected, pasted into and fitted; Find searches every page. An artboard is a fra
 Limitations: resizing a rotated shape skews it (lines are rebuilt and stay plain
 segments). Frames nest at any depth; new frames clip their content to their (rounded) outline (frames from older files do not),
 for drawing, clicks, PNG and SVG export. Constraints (left / right / left & right / center / scale, and the same vertically) apply
-through groups and nested frames; a text box resized by them becomes fixed. Text is edited in
-the panel, not on the canvas (no caret there), in one style per node with the default
-sans-serif font. Text boxes are auto width, auto height or fixed (files saved before these
+through groups and nested frames; a text box resized by them becomes fixed. Text is edited on
+the canvas (blinking caret and selection at any zoom, rotation and nesting) or in the panel's field; one text can mix
+families, weights, italic, sizes, colours, underline, strikethrough and letter spacing (style runs; files with one style
+load unchanged); alignment, line height, paragraph spacing, case and box stay per text. Right-to-left text moves, selects and
+deletes without breaking it, but bidirectional caret movement is visual within a paragraph only; SVG export writes one style per text.
+Text boxes are auto width, auto height or fixed (files saved before these
 modes get the one their box behaved like).
 Layer opacity and blend modes apply to a node with its children as a whole; gradients live
 in the node's box and scale with it (no on-canvas gradient handles yet). Rotation is set per node about its own centre. Cursor coordinates show only while dragging.
 Resizing a group scales its contents (text too).
+Boolean operations are destructive (no live boolean groups) and work on outlines flattened within 0.01 units whose
+smooth runs are refitted with curves; a boolean result sits unrotated in its parent. Masks clip by the mask layer's outline
+(not its transparency; groups, frames, lines and text cannot be masks); a mask's own paint, opacity and effects are not used.
 Guides (per page, in the file) and layout grids (uniform cells, per frame) are never exported;
 grid colour has no control yet, and a rotated frame's grid is drawn over its bounding box.
 Images are kept as their original bytes (base64 in the file, which may be up to 128 MB): at most 32 MB and
@@ -139,5 +151,6 @@ The app logs to `%LOCALAPPDATA%\rf\rf.log` (release builds have no console windo
   `[` `]` `=` `-` keys on non-US layouts are untested; so are Ctrl+/ and Ctrl+Alt+S (AltGr).
 - On-screen editing, the UI panels and the text tool have not been seen: developed headless
   on Linux. Input, layout, clicks, typing, focus and one off-screen egui-wgpu frame are
-  tested without a window. Font discovery on Windows (system sans-serif) is untested.
+  tested without a window. Font discovery on Windows (system sans-serif) is untested. Input
+  methods (composition, candidate window placement) and dead keys on a real keyboard are untested.
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.

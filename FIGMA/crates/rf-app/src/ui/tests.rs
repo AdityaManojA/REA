@@ -199,8 +199,7 @@ fn an_idle_ui_does_not_ask_for_more_frames() {
 /// The demo document with one text node added and selected (only that one).
 fn with_text() -> (Editor, NodeId) {
     let mut ed = Editor::new(demo_document());
-    let t = crate::text::create(&mut ed, kurbo::Point::new(-500.0, -500.0), None).unwrap();
-    ed.commit_text_edit();
+    let t = crate::text::create_with(&mut ed, kurbo::Point::new(-500.0, -500.0), "Text");
     (ed, t)
 }
 

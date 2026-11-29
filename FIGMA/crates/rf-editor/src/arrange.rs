@@ -73,7 +73,7 @@ pub(crate) fn clone_into(dst: &mut Document, src: &Document, src_id: NodeId, par
         c.effects = n.effects.clone();
         c.layout_grid = n.layout_grid;
         c.guides = n.guides.clone();
-        (c.clips_content, c.constraints) = (n.clips_content, n.constraints);
+        (c.clips_content, c.constraints, c.is_mask) = (n.clips_content, n.constraints, n.is_mask);
     }
     for (i, child) in n.children.iter().enumerate() {
         // Cannot fail for a valid source; a lost child would still be recorded consistently.

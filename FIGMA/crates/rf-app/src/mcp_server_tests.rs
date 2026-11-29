@@ -168,3 +168,35 @@ fn the_indicator_shows_only_while_on_and_the_toggles_emit_the_action() {
     // The palette lists the toggle.
     assert!(crate::palette::commands().iter().any(|c| c.action == Action::AssistantAccess && c.id == "view.assistant"));
 }
+
+#[test]
+fn an_assistant_edit_commits_on_canvas_typing_first_and_sees_its_runs() {
+    use crate::input::TextKey;
+    let mut app = App::new(BackendChoice::Auto);
+    app.install(rf_mcp_core::new_document(), None);
+    app.assistant.toggle(|| true, no_wake(), None).unwrap();
+    let mut cb = crate::clip::Clipboard::new();
+    let none = crate::input::Mods::default();
+    app.input.set_tool(crate::input::Tool::Text);
+    app.input.pointer_down(kurbo::Point::new(300.0, 300.0), crate::input::Button::Left, none);
+    app.input.pointer_up(kurbo::Point::new(300.0, 300.0), crate::input::Button::Left);
+    let t = app.input.editor.canvas_text_node().expect("editing on the canvas");
+    for k in ["Hi", " there"] {
+        app.input.text_key(&TextKey::Text(k.into()), none, &mut cb);
+    }
+    app.input.text_key(&TextKey::Home, none, &mut cb);
+    app.input.text_key(&TextKey::End, crate::input::Mods { shift: true, ..none }, &mut cb);
+    app.input.text_key(&TextKey::Ctrl('b'), crate::input::Mods { ctrl: true, ..none }, &mut cb);
+    let id = rf_mcp_core::format_id(t);
+    let got = ok(&mut app, "get_nodes", json!({"ids":[id]}));
+    assert_eq!(got["nodes"][0]["text"]["runs"][0]["weight"], 700, "reads see the live text: {got}");
+    assert_eq!(app.input.editor.canvas_text_node(), Some(t), "reads leave the edit open");
+    ok(&mut app, "update", json!({"id": id, "text": {"runs": [{"start": 0, "end": 2, "color": "#00FF00"}]}}));
+    assert_eq!(app.input.editor.canvas_text_node(), None, "committed before the edit");
+    let p = crate::text::text_props(&app.input.editor, t).unwrap().0;
+    assert_eq!((p.content.as_str(), p.runs.len()), ("Hi there", 1));
+    assert!(app.input.text_marks(std::time::Instant::now()).is_none(), "no caret left behind");
+    assert!(app.input.editor.undo(), "the assistant's update");
+    assert!(app.input.editor.undo(), "the user's new text with its typing, one step");
+    assert!(app.input.editor.doc().get(t).is_none());
+}

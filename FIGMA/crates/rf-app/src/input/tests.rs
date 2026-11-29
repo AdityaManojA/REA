@@ -348,11 +348,10 @@ fn text_tool_click_makes_an_auto_width_box_and_opens_a_session() {
     let [t] = i.editor.selection() else { panic!("one new node selected") };
     let t = *t;
     let (props, size) = text_of(&i, t);
-    assert_eq!((props.content.as_str(), props.font_size), (crate::text::PLACEHOLDER, 24.0));
+    assert_eq!((props.content.as_str(), props.font_size), ("", 24.0));
     assert!(crate::text::is_auto_width(&props, size));
     assert_eq!(world_bounds(i.editor.doc(), t).unwrap().origin(), Point::new(500.0, 300.0));
-    assert_eq!(i.editor.text_editing(), Some(t));
-    assert!(i.focus_text, "the panel's text field is asked to take the keyboard");
+    assert_eq!(i.editor.canvas_text_node(), Some(t), "typing goes to the canvas");
     assert_eq!(i.tool, Tool::Select);
 }
 
@@ -379,22 +378,19 @@ fn an_open_session_is_committed_before_a_canvas_click_selects_something_else() {
     assert_eq!(i.editor.selection(), &[a], "the click was not swallowed by the session");
     assert_eq!(i.editor.text_editing(), None);
     assert_eq!(text_of(&i, t).0.content, "Typed");
-    // Undo: first the typing (one step), then the creation.
+    // Undo: the creation with its typing, one step.
     assert!(created && i.editor.undo());
-    assert_eq!(text_of(&i, t).0.content, crate::text::PLACEHOLDER);
-    assert!(i.editor.undo());
     assert!(i.editor.doc().get(t).is_none());
 }
 
 #[test]
 fn keys_and_tool_changes_commit_the_session_first() {
     let (mut i, _, _) = setup();
-    i.set_tool(Tool::Text);
-    drag(&mut i, (500.0, 300.0), (500.0, 300.0), NONE);
-    let t = i.editor.selection()[0];
+    let t = crate::text::create_with(&mut i.editor, Point::new(500.0, 300.0), "Text");
+    assert!(i.editor.begin_text_edit(t));
     crate::text::apply(&mut i.editor, t, rf_model::TextProps::new("x", 24.0));
     i.key(KeyIn::Char('z'), CTRL);
-    assert_eq!(text_of(&i, t).0.content, crate::text::PLACEHOLDER, "Ctrl+Z undid the typing");
+    assert_eq!(text_of(&i, t).0.content, "Text", "Ctrl+Z undid the typing");
     assert!(i.editor.begin_text_edit(t));
     i.set_tool(Tool::Rectangle);
     assert_eq!(i.editor.text_editing(), None);
@@ -406,24 +402,21 @@ fn keys_and_tool_changes_commit_the_session_first() {
 }
 
 #[test]
-fn double_click_on_text_selects_it_and_asks_for_the_field() {
+fn double_click_on_text_edits_it_on_the_canvas() {
     let (mut i, a, _) = setup();
-    i.set_tool(Tool::Text);
-    drag(&mut i, (500.0, 300.0), (500.0, 300.0), NONE);
-    let t = i.editor.selection()[0];
-    i.focus_text = false;
+    let t = crate::text::create_with(&mut i.editor, Point::new(500.0, 300.0), "Text");
     i.editor.clear_selection();
     // A double-click on a non-text node only selects it.
     drag(&mut i, (120.0, 120.0), (120.0, 120.0), NONE);
     drag(&mut i, (120.0, 120.0), (120.0, 120.0), NONE);
     assert_eq!(i.editor.selection(), &[a]);
-    assert!(!i.focus_text);
+    assert_eq!(i.editor.canvas_text_node(), None);
     let inside = (505.0, 310.0);
     drag(&mut i, inside, inside, NONE);
-    assert!(!i.focus_text, "a single click does not");
+    assert_eq!(i.editor.canvas_text_node(), None, "a single click does not");
     drag(&mut i, inside, inside, NONE);
     assert_eq!(i.editor.selection(), &[t]);
-    assert!(i.focus_text);
+    assert_eq!(i.editor.canvas_text_node(), Some(t));
 }
 
 #[test]
@@ -499,13 +492,11 @@ fn enter_steps_in_and_shift_enter_steps_out() {
     i.pointer_move((320.0, 120.0).into());
     i.key(KeyIn::Enter, NONE);
     assert_eq!(i.editor.selection(), &[b], "the child under the cursor");
-    // On a text node Enter asks for the text field.
-    i.key(KeyIn::Char('t'), NONE);
-    click_at(&mut i, (500.0, 500.0), NONE);
-    i.end_text_edit();
-    i.focus_text = false;
+    // On a text node Enter edits it on the canvas.
+    let t = crate::text::create_with(&mut i.editor, Point::new(500.0, 500.0), "Text");
+    i.editor.select_ids(&[t], false);
     i.key(KeyIn::Enter, NONE);
-    assert!(i.focus_text);
+    assert_eq!(i.editor.canvas_text_node(), Some(t));
 }
 
 #[test]

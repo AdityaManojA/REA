@@ -10,6 +10,9 @@ mod overlay;
 mod paint;
 mod stroke;
 mod text;
+mod vector_overlay;
+pub use vector_overlay::VectorMarks;
+mod text_caret;
 
 pub use demo::demo_document;
 pub use fonts::{font_families, FontFamilyInfo, DEFAULT_FAMILY};
@@ -17,6 +20,7 @@ pub use overlay::{
     build_overlay, Draft, GridMark, GuideMark, Overlay, GUIDE_ACTIVE, GUIDE_COLOR, HANDLE_PX, MEASURE_COLOR, SELECTION_BLUE, SNAP_COLOR,
 };
 pub use text::{fit_text_box, infer_auto_resize, measure_text, TextLayout, TextLayouter};
+pub use text_caret::{build_text_edit_overlay, with_node_layout, CaretMove, TextEditMarks};
 pub use gpu::{offscreen_device, render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
 pub use image::{decode_image, DecodedImage, MAX_DRAW_SIDE};
 
@@ -88,6 +92,11 @@ pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Op
                 out.pop_layer();
                 return Opened::default();
             }
+            Walk::Mask(t, node) => {
+                // Not drawn: its outline clips the siblings after it (popped by an `End`).
+                out.push_clip_layer(Fill::NonZero, t, &local_path(node));
+                return Opened::default();
+            }
         };
         let is_bare = bare.is_some_and(|(id, _)| id == node.id);
         let inner_only: Vec<rf_model::Effect>;
@@ -129,6 +138,7 @@ pub(crate) fn draw_fills(doc: &Document, t: Affine, node: &Node, text: &mut Text
         for brush in node.fills.iter().filter_map(paint::brush) {
             layout.draw_with_brush_transform(out, t, &brush, bt, Fill::NonZero);
         }
+        layout.draw_run_fills(out, t);
         return;
     }
     let path = local_path(node);
@@ -205,8 +215,12 @@ enum Walk<'a> {
     /// After the children of a node whose visit asked for it (`Opened::after`), inside its
     /// layer and outside its clip.
     After(Affine, &'a Node),
-    /// Pops what a visit opened: after the children, first the clip, then the layer.
+    /// Pops what a visit opened: after the children, first the clip, then the layer; or,
+    /// after the last sibling, what a `Mask` opened.
     End,
+    /// A visible node used as a mask, with its local-to-screen transform: not drawn; it clips
+    /// the siblings that follow it until the `End` after the last of them.
+    Mask(Affine, &'a Node),
 }
 
 /// What a `Walk::Node` visit opened, closed after the node's children.
@@ -232,11 +246,16 @@ fn walk<'a>(doc: &'a Document, roots: &[NodeId], base: Affine, mut visit: impl F
         After(Affine, &'a Node),
         End,
     }
-    let mut stack: Vec<Item> = roots.iter().rev().map(|c| Item::Visit(*c, base)).collect();
+    let mut stack: Vec<Item> = Vec::new();
+    push_siblings(doc, &mut stack, roots, base);
     while let Some(item) = stack.pop() {
         match item {
             Item::Visit(id, parent) => {
                 let Some(node) = doc.get(id) else { continue };
+                if node.is_mask && node.visible {
+                    visit(Walk::Mask(parent * node.transform, node));
+                    continue;
+                }
                 if !node.visible || node.opacity <= 0.0 {
                     continue;
                 }
@@ -252,7 +271,7 @@ fn walk<'a>(doc: &'a Document, roots: &[NodeId], base: Affine, mut visit: impl F
                     stack.push(Item::End);
                 }
                 if opened.descend {
-                    stack.extend(node.children.iter().rev().map(|c| Item::Visit(*c, t)));
+                    push_siblings(doc, &mut stack, &node.children, t);
                 }
             }
             Item::After(t, node) => {
@@ -263,6 +282,14 @@ fn walk<'a>(doc: &'a Document, roots: &[NodeId], base: Affine, mut visit: impl F
             }
         }
     }
+
+    /// Visits of `ids` (siblings under `t`) in order, after one `End` per visible mask among
+    /// them, which closes its clip after the last sibling.
+    fn push_siblings<'a>(doc: &Document, stack: &mut Vec<Item<'a>>, ids: &[NodeId], t: Affine) {
+        let masks = ids.iter().filter(|c| doc.get(**c).is_some_and(|n| n.is_mask && n.visible)).count();
+        stack.extend(std::iter::repeat_with(|| Item::End).take(masks));
+        stack.extend(ids.iter().rev().map(|c| Item::Visit(*c, t)));
+    }
 }
 
 #[cfg(test)]
@@ -271,3 +298,5 @@ mod tests;
 mod stroke_tests;
 #[cfg(test)]
 mod clip_tests;
+#[cfg(test)]
+mod mask_tests;

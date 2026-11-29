@@ -13,7 +13,9 @@ mod effects;
 mod pages;
 mod paints;
 mod render;
+mod shapes;
 mod structure;
+mod text_runs;
 mod types;
 mod view;
 
@@ -22,7 +24,7 @@ use std::path::{Path, PathBuf};
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use rf_editor::{Editor, Handle, ShapeKind};
 use rf_model::{
-    Color, Document, LineHeight, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, TextAlign, TextAutoResize,
+    Color, Document, LineHeight, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, StyleEdit, TextAlign, TextAutoResize,
     TextCase, TextProps, TextVerticalAlign, MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_LINE_HEIGHT_PERCENT,
     MAX_LINE_HEIGHT_PX, MAX_POINT_COUNT, MAX_SPACING, MAX_STAR_RATIO, MAX_TEXT_CHARS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
     MIN_POINT_COUNT, MIN_STAR_RATIO,
@@ -33,6 +35,8 @@ use serde::Serialize;
 
 pub use dispatch::{call_tool, instructions, is_read_only, list_tools, Content, Hints, Mode, ToolOutput, ToolSpec};
 pub use render::{render_rgba, BackendChoice};
+pub use shapes::{BooleanOp, BooleanOut, BooleanParams};
+pub use text_runs::TextRun;
 pub use types::*;
 
 /// Largest accepted coordinate magnitude.
@@ -282,25 +286,27 @@ fn merge_text(base: &TextProps, t: &TextIn) -> ToolResult<TextProps> {
                 "to remove a text node use delete",
             );
         }
-        p.content = c.clone();
+        p.set_content(c.clone());
     }
+    // Character styles given for the text apply to all of it (`apply_style_to_all`).
+    let mut all = Vec::new();
     if let Some(fs) = t.font_size {
-        p.font_size = check_range("text.font_size", fs, MIN_FONT_SIZE, MAX_FONT_SIZE)?;
+        all.push(StyleEdit::FontSize(check_range("text.font_size", fs, MIN_FONT_SIZE, MAX_FONT_SIZE)?));
     }
     if let Some(f) = &t.family {
         if f.chars().count() > MAX_FAMILY_CHARS || f.chars().any(char::is_control) {
             return err("text.family is too long or has control characters", "at most 100 characters; \"\" = default family");
         }
-        p.family = f.trim().to_string();
+        all.push(StyleEdit::Family(f.trim().to_string()));
     }
     if let Some(w) = t.weight {
         if !(MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT).contains(&w) {
             return err(format!("text.weight = {w} is out of range"), "use 100..=900 (400 regular, 700 bold)");
         }
-        p.weight = w;
+        all.push(StyleEdit::Weight(w));
     }
     if let Some(i) = t.italic {
-        p.italic = i;
+        all.push(StyleEdit::Italic(i));
     }
     if let Some(a) = t.align {
         p.align = align_to_model(a);
@@ -310,7 +316,7 @@ fn merge_text(base: &TextProps, t: &TextIn) -> ToolResult<TextProps> {
     }
     let spacing = f64::from(MAX_SPACING);
     if let Some(v) = t.letter_spacing {
-        p.letter_spacing = check_range("text.letter_spacing", v, -spacing, spacing)? as f32;
+        all.push(StyleEdit::LetterSpacing(check_range("text.letter_spacing", v, -spacing, spacing)? as f32));
     }
     if let Some(v) = t.paragraph_spacing {
         p.paragraph_spacing = check_range("text.paragraph_spacing", v, 0.0, spacing)? as f32;
@@ -319,10 +325,16 @@ fn merge_text(base: &TextProps, t: &TextIn) -> ToolResult<TextProps> {
         p.case = case_to_model(c);
     }
     if let Some(u) = t.underline {
-        p.underline = u;
+        all.push(StyleEdit::Underline(u));
     }
     if let Some(st) = t.strikethrough {
-        p.strikethrough = st;
+        all.push(StyleEdit::Strikethrough(st));
+    }
+    for edit in &all {
+        p.apply_style_to_all(edit);
+    }
+    if let Some(runs) = &t.runs {
+        p.runs = text_runs::to_model(&p, runs)?;
     }
     if let Some(v) = t.vertical_align {
         p.vertical_align = valign_to_model(v);
@@ -766,6 +778,7 @@ impl Ctx<'_> {
                 strikethrough: t.strikethrough,
                 vertical_align: valign_from_model(t.vertical_align),
                 auto_resize: resize_from_model(t.auto_resize),
+                runs: text_runs::from_model(t),
             }),
             _ => None,
         };
@@ -792,6 +805,7 @@ impl Ctx<'_> {
             blend_mode: paints::blend_from_model(n.blend_mode),
             corner_radius: structure::corner_radii(n).map(|r| r.map(round3)),
             clips_content: (n.kind == NodeKind::Frame).then_some(n.clips_content),
+            mask: n.is_mask,
             constraints: (n.parent.is_some() && n.kind != NodeKind::Page).then(|| structure::constraints_out(n.constraints)),
             effects: effects::effects_out(&n.effects),
             sides: match n.props {
@@ -1029,8 +1043,12 @@ impl Ctx<'_> {
         if let Some(m) = text_mode {
             check_text_box(m, w.is_some(), h.is_some())?;
         }
+        if p.mask == Some(true) {
+            self.ed.can_be_mask(id).or_else(shapes::shape_err)?;
+        }
         let geometry_or_paint = [x, y, w, h, rotation, radius].iter().any(Option::is_some)
             || p.clips_content.is_some()
+            || p.mask.is_some()
             || p.constraints.is_some()
             || effects.is_some()
             || fill.is_some()
@@ -1041,7 +1059,7 @@ impl Ctx<'_> {
         if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() {
             return err(
                 "nothing to update",
-                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text",
+                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text",
             );
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
@@ -1104,6 +1122,9 @@ impl Ctx<'_> {
             }
             if let Some(c) = p.clips_content {
                 s.ed.set_clips_content(id, c);
+            }
+            if let Some(m) = p.mask {
+                s.ed.set_mask(&[id], m).or_else(shapes::shape_err)?;
             }
             if let Some(c) = p.constraints {
                 s.ed.set_constraints(id, structure::merge(node.constraints, c));

@@ -35,8 +35,8 @@ fn json_of(out: &ToolOutput) -> serde_json::Value {
 fn list_tools_names_schemas_and_modes() {
     let headless: Vec<&str> = list_tools(Mode::Headless).iter().map(|t| t.name).collect();
     let live: Vec<&str> = list_tools(Mode::Live).iter().map(|t| t.name).collect();
-    assert_eq!(headless.len(), 20);
-    assert_eq!(live.len(), 22);
+    assert_eq!(headless.len(), 21);
+    assert_eq!(live.len(), 23);
     assert!(live.ends_with(&["get_viewport", "set_viewport"]) && !headless.contains(&"get_viewport"));
     for t in list_tools(Mode::Live) {
         assert_eq!(t.input_schema["type"], "object", "{}", t.name);

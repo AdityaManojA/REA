@@ -24,7 +24,16 @@ mod effects;
 mod pages;
 mod restore;
 mod structure;
+mod text_edit;
+pub use text_edit::TextSel;
 pub use arrange::{AlignMode, Axis, GroupError, ZOrder};
+mod boolean;
+mod mask;
+mod pen;
+mod vector_edit;
+pub use boolean::{boolean_path, BoolOp, ShapeError};
+pub use pen::{Pen, PenPress};
+pub use vector_edit::{Anchor, Part, PointRef, SegmentHit, SubPath, VectorPath};
 
 const MIN_SIZE: f64 = 1.0;
 const EPS: f64 = 1e-9;
@@ -353,6 +362,8 @@ pub struct ResizeOpts {
 struct TextEdit {
     node: NodeId,
     orig: TextState,
+    /// Caret, selection and in-session undo of on-canvas editing (`text_edit`).
+    canvas: Option<text_edit::CanvasText>,
 }
 
 pub struct Editor {
@@ -1404,16 +1415,17 @@ impl Editor {
             return false;
         }
         let Some(orig) = text_state(&self.doc, node) else { return false };
-        self.text_edit = Some(TextEdit { node, orig });
+        self.text_edit = Some(TextEdit { node, orig, canvas: None });
         true
     }
 
     /// False (document unchanged) when no session is active or the values are invalid.
     pub fn update_text_edit(&mut self, props: TextProps, size: Size) -> bool {
-        let Some(edit) = &self.text_edit else { return false };
-        if !valid_text(&props, size) {
+        if self.text_edit.is_none() || !valid_text(&props, size) {
             return false;
         }
+        self.record_text_step(text_edit::StepKind::Panel);
+        let Some(edit) = &self.text_edit else { return false };
         set_text_state(&mut self.doc, edit.node, &(props, size));
         true
     }
@@ -1421,6 +1433,9 @@ impl Editor {
     /// Ends the session; one undo step if anything changed. A node left with empty content
     /// is deleted in that same step (undo brings it back with its original text).
     pub fn commit_text_edit(&mut self) {
+        if self.commit_created_text() {
+            return;
+        }
         let Some(edit) = self.text_edit.take() else { return };
         let Some(new) = text_state(&self.doc, edit.node) else { return };
         let mut ops = Vec::new();
@@ -1523,7 +1538,7 @@ impl Editor {
         if let Some(c) = self.doc.get_mut(id) {
             (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
             c.layout_grid = n.layout_grid;
-            (c.clips_content, c.constraints) = (n.clips_content, n.constraints);
+            (c.clips_content, c.constraints, c.is_mask) = (n.clips_content, n.constraints, n.is_mask);
             c.export_settings = n.export_settings;
             c.effects = n.effects;
             c.guides = n.guides;

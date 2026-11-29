@@ -27,6 +27,7 @@ y down; `x, y, w, h` is a node's world-space bounding box. Tools work on the cur
 | `doc_summary`, `get_tree`, `get_nodes` | read | overview; paged node rows; full properties |
 | `get_selection` / `set_selection` | read / edit | the selection (not an undo step) |
 | `create`, `update`, `arrange`, `delete`, `duplicate` | edit | one undo step each |
+| `boolean` | edit | union / subtract / intersect / exclude layers into one vector (one undo step); `update` / `get_nodes` also carry `mask` |
 | `batch` | edit | up to 200 edits as ONE undo step, all-or-nothing; `"$N"` = id made by op N |
 | `undo_redo` | edit | undo or redo 1–50 steps |
 | `list_pages`, `set_page`, `add_page` | read / edit | pages |
