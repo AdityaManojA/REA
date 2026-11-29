@@ -672,3 +672,5 @@ fn command_keys_map_without_collisions() {
 /// Frame, polygon and star tools; Shift and Alt while drawing shapes.
 mod shape_tools;
 mod snapping;
+/// Nested frames on the canvas: selection depth, dropping layers into frames, clipping.
+mod structure;

@@ -64,6 +64,8 @@ pub struct Summary {
     pub rotation: Value<f64>,
     /// Fills, strokes, layer opacity and blend mode.
     pub appearance: Appearance,
+    /// Shadows and blurs.
+    pub effects: crate::effects::Effects,
     /// Over rounded rectangles only; all four corners equal, else `Mixed`.
     pub radius: Value<f64>,
     /// Corner radii (tl, tr, br, bl) over rounded rectangles only.
@@ -93,6 +95,8 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
     }));
     let radius = common(nodes.iter().filter_map(|n| match n.props {
         NodeProps::RoundedRect { radii } => Some(radii),
+        // A frame is square until a radius is set.
+        NodeProps::None if n.kind == rf_model::NodeKind::Frame => Some([0.0; 4]),
         _ => None,
     }));
     let radii = radius;
@@ -106,6 +110,7 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
         bounds,
         rotation,
         appearance: appearance::summarize(ed)?,
+        effects: crate::effects::summarize(ed)?,
         radius,
         radii,
         point_count: common(nodes.iter().filter_map(|n| match n.props {
@@ -131,6 +136,8 @@ pub enum PaintEdit {
     Fill(Color),
     /// Fill and stroke lists, layer opacity and blend mode.
     Appearance(AppearanceEdit),
+    /// Shadows and blurs.
+    Effects(crate::effects::EffectEdit),
     /// Rounded rectangles in the selection.
     Radius(f64),
     /// Each corner (tl, tr, br, bl) of the rounded rectangles in the selection.
@@ -365,6 +372,7 @@ fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
     match edit {
         PaintEdit::Fill(c) => ed.set_fill(c),
         PaintEdit::Appearance(e) => appearance::apply(ed, e),
+        PaintEdit::Effects(e) => crate::effects::apply(ed, e),
         PaintEdit::Radius(r) => ed.set_corner_radius(r),
         PaintEdit::Radii(r) => ed.set_corner_radii(r),
         PaintEdit::PointCount(n) => ed.set_point_count(n),

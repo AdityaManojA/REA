@@ -14,6 +14,7 @@ mod appearance;
 #[cfg(test)]
 mod appearance_stroke_tests;
 mod canvas;
+mod effects;
 mod clip;
 mod export;
 mod files;
@@ -322,6 +323,7 @@ impl App {
             Action::View(t) => self.input.toggle(t),
             Action::Panel(a) => return self.panel(a),
             Action::SetGrid { id, grid } => _ = ed.set_layout_grid(id, grid),
+            Action::Structure(e) => _ = e.apply(ed),
             Action::Io(cmd) => return self.run_io(cmd),
             Action::AssistantAccess => return self.toggle_assistant(),
             Action::Page(cmd) => return self.page_cmd(cmd),

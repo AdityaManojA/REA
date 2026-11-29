@@ -42,7 +42,7 @@ fn list_tools_names_schemas_and_modes() {
         assert_eq!(t.input_schema["type"], "object", "{}", t.name);
         assert!(t.input_schema.get("title").is_none());
         assert_eq!(t.annotations.read_only_hint, is_read_only(t.name), "{}", t.name);
-        assert!(t.description.len() < 700);
+        assert!(t.description.len() < 700, "{}: {} chars", t.name, t.description.len());
     }
     let create = list_tools(Mode::Headless).into_iter().find(|t| t.name == "create").unwrap();
     assert_eq!(create.input_schema["properties"]["kind"]["$ref"], "#/$defs/CreateKind");

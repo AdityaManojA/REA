@@ -264,3 +264,39 @@ fn export_then_import_renders_the_same() {
     // Anti-aliased edges may differ slightly; interiors must match.
     assert!(off < 100, "{off} pixels differ by more than 24 (worst {worst})");
 }
+
+#[test]
+fn effects_export_as_filters_where_svg_can_say_the_same() {
+    use rf_model::{Effect, EffectKind};
+    let mut doc = Document::new(1);
+    let page = doc.first_page();
+    let mut n = NewNode::new(NodeKind::Ellipse, "e", Size::new(20.0, 20.0));
+    n.transform = Affine::translate((10.0, 10.0));
+    n.fills = vec![Paint::Solid(Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 })];
+    let id = doc.insert(page, 0, n).unwrap();
+    let shadow = Effect::DropShadow {
+        color: Color { r: 1.0, g: 0.0, b: 0.0, a: 0.5 },
+        offset: Vec2::new(0.0, 30.0),
+        blur: 4.0,
+        spread: 0.0,
+        visible: true,
+        show_behind: false,
+    };
+    doc.get_mut(id).unwrap().effects =
+        vec![shadow, Effect::new(EffectKind::InnerShadow), Effect::LayerBlur { radius: 2.0, visible: true }, Effect::new(EffectKind::BackgroundBlur)];
+    let svg = export_svg(&doc, &[], 1.0).unwrap();
+    assert!(svg.contains(r#"filter="url(#fx1)""#), "{svg}");
+    for part in [r#"<filter id="fx1" filterUnits="userSpaceOnUse""#, r#"stdDeviation="2""#, r#"dy="30""#, "flood-color=\"#ff0000\" flood-opacity=\"0.5\"", r#"operator="out""#, r#"stdDeviation="1" result="lb""#] {
+        assert!(svg.contains(part), "missing {part}: {svg}");
+    }
+    // The view box grows to hold the shadow (30 down, plus 3 sigma = 6 of blur) and the
+    // layer blur (3 around).
+    assert!(svg.contains(r#"viewBox="4 7 32 59""#), "{svg}");
+    // A spread has no clean SVG equivalent: that shadow is left out, and with nothing else, so is the filter.
+    let Effect::DropShadow { color, offset, blur, show_behind, visible, .. } = shadow else { unreachable!() };
+    doc.get_mut(id).unwrap().effects = vec![Effect::DropShadow { color, offset, blur, spread: 3.0, visible, show_behind }];
+    let svg = export_svg(&doc, &[], 1.0).unwrap();
+    assert!(!svg.contains("<filter"), "{svg}");
+    doc.get_mut(id).unwrap().effects = vec![shadow.with_visible(false)];
+    assert!(!export_svg(&doc, &[], 1.0).unwrap().contains("filter"));
+}

@@ -1,7 +1,7 @@
 //! Scene queries over an `rf_model::Document`: transforms, bounds, hit-testing, viewport.
 
 use kurbo::{Affine, ParamCurveNearest, Point, Rect, Shape, Vec2};
-use rf_model::{local_path, stroke_contains, strokes_bounds, Document, NodeId, NodeKind, NodeProps};
+use rf_model::{local_path, stroke_contains, strokes_bounds, Document, Node, NodeId, NodeKind, NodeProps};
 
 pub mod snap;
 
@@ -29,14 +29,34 @@ pub fn world_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
 }
 
 /// World bounds of everything the node itself draws: its outline plus the full extent of
-/// its visible strokes (alignment, caps, joins, arrowheads). Children excluded. Used for
-/// export regions; layout and selection use the geometric [`world_bounds`].
+/// its visible strokes (alignment, caps, joins, arrowheads), grown by its drop shadows and
+/// layer blur (which also cover its visible children's drawing). Children excluded otherwise.
+/// Used for export regions; layout and selection use the geometric [`world_bounds`].
 pub fn visual_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     let t = world_transform(doc, id)?;
     let node = doc.get(id)?;
     let local = local_path(node).bounding_box();
-    let local = strokes_bounds(node).map_or(local, |b| b.union(local));
+    let mut local = strokes_bounds(node).map_or(local, |b| b.union(local));
+    if node.effects.iter().any(|e| e.reach(local).is_some()) && invertible(t) {
+        let kids = node.children.iter().filter(|c| doc.get(**c).is_some_and(|c| c.visible));
+        if let Some(k) = kids.filter_map(|c| subtree_visual_bounds(doc, *c)).reduce(|a, b| a.union(b)) {
+            local = local.union(t.inverse().transform_rect_bbox(k));
+        }
+        local = rf_model::effects_bounds(&node.effects, local);
+    }
     Some(t.transform_rect_bbox(local))
+}
+
+/// [`visual_bounds`] of `id` and its visible descendants together.
+pub fn subtree_visual_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
+    let own = visual_bounds(doc, id)?;
+    let kids = doc.get(id)?.children.iter().filter(|c| doc.get(**c).is_some_and(|c| c.visible));
+    Some(kids.filter_map(|c| subtree_visual_bounds(doc, *c)).fold(own, |a, b| a.union(b)))
+}
+
+fn invertible(t: Affine) -> bool {
+    let d = t.determinant();
+    d.is_finite() && d.abs() > 1e-12
 }
 
 /// True when `id` is a page (a direct child of the document root holding layers).
@@ -97,7 +117,8 @@ pub fn draw_order_in(doc: &Document, page: NodeId) -> Vec<NodeId> {
 /// (or is text: glyphs count as filled) and its outline contains the point, or when the point is
 /// within `tolerance` (world units) of a stroke's drawn region (`rf_model::stroke_contains`:
 /// alignment, caps, dashes' envelope excluded, arrowheads), or of the outline itself when the node
-/// has strokes. Lines count as stroked even with no stroke.
+/// has strokes. Lines count as stroked even with no stroke. Parts outside a clipping frame
+/// (see [`clipped_out`]) are not hit.
 /// Top-level frames (artboards) are hit only on their outline, never by their interior, so
 /// pressing on an artboard's empty area reaches the canvas. Searches the first page; see
 /// [`hit_test_in`].
@@ -111,6 +132,9 @@ pub fn hit_test_in(doc: &Document, page: NodeId, world_point: Point, tolerance: 
     for id in draw_order_in(doc, page).into_iter().rev() {
         let Some(node) = doc.get(id) else { continue };
         if node.locked || node.kind == NodeKind::Group && node.fills.is_empty() && node.strokes.is_empty() {
+            continue;
+        }
+        if clipped_out(doc, id, world_point) {
             continue;
         }
         let Some(world) = world_transform(doc, id) else { continue };
@@ -149,6 +173,28 @@ pub fn hit_test_in(doc: &Document, page: NodeId, world_point: Point, tolerance: 
         }
     }
     None
+}
+
+/// True when `node` clips its children to its outline: a frame with `clips_content`.
+pub fn clips(node: &Node) -> bool {
+    node.kind == NodeKind::Frame && node.clips_content
+}
+
+/// True when `world_point` lies outside the outline of an ancestor of `id` that clips its
+/// content (or of one whose transform cannot be inverted): that part of `id` is not drawn.
+pub fn clipped_out(doc: &Document, id: NodeId, world_point: Point) -> bool {
+    let mut cur = doc.get(id).and_then(|n| n.parent);
+    while let Some(a) = cur.and_then(|c| doc.get(c)) {
+        if clips(a) {
+            let Some(w) = world_transform(doc, a.id) else { return true };
+            let det = w.determinant();
+            if !det.is_finite() || det.abs() < 1e-12 || !local_path(a).contains(w.inverse() * world_point) {
+                return true;
+            }
+        }
+        cur = a.parent;
+    }
+    false
 }
 
 /// World bounds as seen on the canvas: for a group, the union of its visible children's
@@ -553,3 +599,8 @@ mod tests {
 
 #[cfg(test)]
 mod stroke_hit_tests;
+#[cfg(test)]
+mod effect_bounds_tests;
+
+#[cfg(test)]
+mod structure_tests;

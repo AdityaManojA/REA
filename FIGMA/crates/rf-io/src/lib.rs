@@ -222,6 +222,9 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
         }
     }
     validate_appearance(n)?;
+    if n.clips_content && n.kind != rf_model::NodeKind::Frame {
+        return Err(bad(format!("node {id:?}: only frames clip their content")));
+    }
     match &n.props {
         NodeProps::RoundedRect { radii } => {
             if !finite_all(radii) || radii.iter().any(|r| *r < 0.0) {
@@ -278,6 +281,16 @@ fn validate_appearance(n: &Node) -> Result<(), IoError> {
     }
     if !rf_model::valid_opacity(n.opacity) {
         return Err(bad(format!("node {id:?}: opacity must be in 0..=1")));
+    }
+    if !rf_model::valid_effects(&n.effects) {
+        return Err(bad(format!(
+            "node {id:?}: at most {} effects, each with a blur in 0..={}, a spread within ±{}, an offset within \
+             ±{} and colour channels in 0..=1",
+            rf_model::MAX_EFFECTS,
+            rf_model::MAX_EFFECT_BLUR,
+            rf_model::MAX_EFFECT_SPREAD,
+            rf_model::MAX_EFFECT_OFFSET
+        )));
     }
     if n.export_settings.len() > rf_model::MAX_EXPORT_SETTINGS || !n.export_settings.iter().all(rf_model::ExportSetting::is_valid) {
         return Err(bad(format!(
@@ -520,6 +533,9 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         export_settings: Vec::new(),
         layout_grid: None,
         guides: Vec::new(),
+        clips_content: false,
+        constraints: rf_model::Constraints::default(),
+        effects: Vec::new(),
     };
     nodes.push(root_node);
     let images = value.get("images").cloned().unwrap_or_else(|| serde_json::json!({}));
@@ -533,6 +549,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
 mod images;
 pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg, IMAGE_EXTENSIONS};
 mod svg_in;
+mod svg_effects;
 mod svg_out;
 pub use svg_in::{import_svg, import_svg_into, looks_like_svg, unsupported_summary, SvgImport, MAX_SVG_BYTES, MAX_SVG_NODES};
 pub use svg_out::export_svg;
@@ -541,6 +558,8 @@ pub use svg_out::export_svg;
 mod tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod structure_tests;
 #[cfg(test)]
 mod svg_tests;
 #[cfg(test)]

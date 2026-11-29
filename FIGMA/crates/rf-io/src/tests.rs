@@ -669,3 +669,37 @@ fn clipboard_payloads_hold_layers_only() {
     let c = clipboard_from_str(&odd.to_string()).unwrap().unwrap();
     assert_eq!(c.children(c.first_page()).len(), 1);
 }
+
+#[test]
+fn effects_round_trip_and_old_files_load_without_them() {
+    use rf_model::{Effect, EffectKind, MAX_EFFECTS};
+    let mut doc = Document::new(1);
+    let page = doc.first_page();
+    let id = doc.insert(page, 0, rf_model::NewNode::new(rf_model::NodeKind::Ellipse, "e", kurbo::Size::new(10.0, 10.0))).unwrap();
+    let all: Vec<Effect> = EffectKind::ALL.into_iter().map(Effect::new).collect();
+    doc.get_mut(id).unwrap().effects = all.clone();
+    let text = document_to_string(&doc).unwrap();
+    assert_eq!(document_from_str(&text).unwrap().get(id).unwrap().effects, all);
+    // Out-of-range effects in a file are refused on load.
+    let edit = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let nodes = v.pointer_mut("/document/nodes").unwrap().as_array_mut().unwrap();
+        let node = nodes.iter_mut().find(|n| n.get("effects").is_some()).unwrap();
+        f(node.get_mut("effects").unwrap());
+        document_from_str(&v.to_string())
+    };
+    assert!(edit(&|e| e[2]["LayerBlur"]["radius"] = 251.0.into()).is_err());
+    assert!(edit(&|e| e[0]["DropShadow"]["offset"]["x"] = 1e9.into()).is_err());
+    assert!(edit(&|e| e[1]["InnerShadow"]["color"]["a"] = 1.5.into()).is_err());
+    assert!(edit(&|e| {
+        let first = e[0].clone();
+        e.as_array_mut().unwrap().extend(std::iter::repeat_n(first, MAX_EFFECTS));
+    })
+    .is_err());
+    assert!(edit(&|_| {}).is_ok());
+    // A node without effects writes no field, so files from before effects load unchanged.
+    doc.get_mut(id).unwrap().effects.clear();
+    let text = document_to_string(&doc).unwrap();
+    assert!(!text.contains("effects"));
+    assert!(document_from_str(&text).unwrap().get(id).unwrap().effects.is_empty());
+}

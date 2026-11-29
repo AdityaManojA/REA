@@ -138,7 +138,7 @@ fn table_covers_every_command() {
             Action::Page(p) => !matches!(p, PageCmd::Go(_) | PageCmd::Duplicate(Some(_)) | PageCmd::Delete(Some(_)) | PageCmd::Move(Some(_), _)),
             Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
             Action::Select { .. } | Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Rename { .. } => false,
-            Action::SetGrid { .. } => false,
+            Action::SetGrid { .. } | Action::Structure(_) => false,
             Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } => false,
             Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture => false,
         };

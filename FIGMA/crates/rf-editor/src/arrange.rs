@@ -70,8 +70,10 @@ pub(crate) fn clone_into(dst: &mut Document, src: &Document, src_id: NodeId, par
     if let Some(c) = dst.get_mut(id) {
         (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
         c.export_settings = n.export_settings.clone();
+        c.effects = n.effects.clone();
         c.layout_grid = n.layout_grid;
         c.guides = n.guides.clone();
+        (c.clips_content, c.constraints) = (n.clips_content, n.constraints);
     }
     for (i, child) in n.children.iter().enumerate() {
         // Cannot fail for a valid source; a lost child would still be recorded consistently.

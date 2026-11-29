@@ -104,7 +104,7 @@ pub const GET_TREE: &str = concat!(
 pub const GET_NODES: &str = concat!(
     "Full properties of up to 50 nodes: bounds, local size, rotation (degrees), fills and strokes ",
     "(bottom to top; hex, or a paint object for gradients / paint opacity), opacity, blend_mode, ",
-    "corner radii, text properties, line end points, children, flags.",
+    "corner radii, clips_content (frames), constraints, text properties, line end points, children, flags.",
     coords!()
 );
 pub const GET_SELECTION: &str = concat!("Ids and union bounds of the current selection (in the app: what the user has selected now).", coords!());
@@ -114,15 +114,16 @@ pub const CREATE: &str = concat!(
     "Create one node; returns id and bounds. kind: rect | ellipse | polygon (sides) | star (points, ",
     "inner_ratio) | frame (in a frame: nested, else an artboard): x, y, w, h >= 1; line (x1, y1, x2, y2); ",
     "text (x, y, text.content; w wraps; h needs text.auto_resize fixed). ",
-    "Default parent: the top-most artboard containing the node, else the root; or give parent (a frame, ",
-    "group or the root). fill (hex or gradient), stroke {color, width}, fills/strokes; null = none; ",
-    "opacity, blend_mode. ",
-    "One undo step; the new node becomes the selection.",
+    "parent: a frame, group or the root (default: the artboard under the node, else the root). ",
+    "fill (hex or gradient), stroke {color, width}, fills/strokes; null = none; opacity, blend_mode, ",
+    "corner_radius, clips_content (frame), constraints. ",
+    "One undo step; selects it.",
     coords!()
 );
 pub const UPDATE: &str = concat!(
-    "Change one node: any of x, y, w, h (new bounding box), rotation (degrees), corner_radius (rect), ",
-    "fill / fills, stroke / strokes, opacity, blend_mode (as in create), name, visible, locked, text {content, ",
+    "Change one node: any of x, y, w, h (new bounding box), ",
+    "rotation (degrees), corner_radius, clips_content, constraints, fill(s), stroke(s), opacity, ",
+    "blend_mode (as in create), name, visible, locked, text {content, ",
     "font_size, family, weight, italic, align, line_height (\"auto\"/\"120%\"/\"28px\"), letter_spacing, ",
     "paragraph_spacing, case, underline, strikethrough, vertical_align, auto_resize}. Text: w = wrap ",
     "width, h needs fixed. Locked nodes need ",

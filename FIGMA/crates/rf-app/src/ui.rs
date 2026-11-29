@@ -181,6 +181,8 @@ pub enum Action {
     AssistantAccess,
     /// A page command (pages list, palette, Page Up / Page Down).
     Page(PageCmd),
+    /// Clip content, constraints, or a layer moved in the layers list.
+    Structure(StructureEdit),
 }
 
 /// What the panels show: read once per frame from the app.
@@ -590,6 +592,7 @@ fn properties(ui: &mut Ui, s: &Summary, focus_text: bool, out: &mut Vec<Action>)
     }
 
     paint_panel::appearance(ui, &s.appearance, out);
+    effects_panel::section(ui, &s.effects, out);
 }
 
 /// Independent corner radii (behind a toggle) and polygon / star counts and ratio.
@@ -907,9 +910,10 @@ pub(crate) fn record_rect(ui: &Ui, key: &str, rect: Rect) {
 /// the keyboard. Kept in egui's memory between frames.
 type Renaming = (NodeId, String, bool);
 
-fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) {
+/// One row of the layers list; its response (dragging it moves the layer).
+fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, ROW_H), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, ROW_H), Sense::click_and_drag());
     let lock = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(12.0, 12.0));
     let eye = lock.translate(egui::vec2(-18.0, 0.0));
     // Added after the row, so they take the clicks over it.
@@ -947,6 +951,7 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) {
     if resp.double_clicked() {
         pages_panel::start_rename(ui, row.id, &row.name);
     }
+    resp
 }
 
 fn paint_eye(p: &egui::Painter, r: Rect, visible: bool, dim: f32) {
@@ -1153,11 +1158,14 @@ impl Gui {
     }
 }
 
+mod effects_panel;
 mod export_panel;
 mod paint_panel;
 mod pages_panel;
 pub use pages_panel::PageCmd;
 mod stroke_panel;
+mod structure_panel;
+pub use structure_panel::StructureEdit;
 
 #[cfg(test)]
 mod tests;

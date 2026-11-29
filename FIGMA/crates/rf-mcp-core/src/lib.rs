@@ -9,9 +9,11 @@
 //! downward. `x, y, w, h` are a node's world-space bounding box.
 
 mod dispatch;
+mod effects;
 mod pages;
 mod paints;
 mod render;
+mod structure;
 mod types;
 mod view;
 
@@ -788,10 +790,10 @@ impl Ctx<'_> {
             strokes: n.strokes.iter().map(paints::stroke_out).collect(),
             opacity: round3(f64::from(n.opacity)),
             blend_mode: paints::blend_from_model(n.blend_mode),
-            corner_radius: match n.props {
-                NodeProps::RoundedRect { radii } => Some(radii.map(round3)),
-                _ => None,
-            },
+            corner_radius: structure::corner_radii(n).map(|r| r.map(round3)),
+            clips_content: (n.kind == NodeKind::Frame).then_some(n.clips_content),
+            constraints: (n.parent.is_some() && n.kind != NodeKind::Page).then(|| structure::constraints_out(n.constraints)),
+            effects: effects::effects_out(&n.effects),
             sides: match n.props {
                 NodeProps::RegularPolygon { sides } => Some(sides),
                 _ => None,
@@ -854,6 +856,7 @@ impl Ctx<'_> {
         let opacity = paints::opacity_param(p.opacity)?;
         let blend = p.blend_mode.map(paints::blend_to_model);
         let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
+        let effects = effects::effects_param(&p.effects)?;
         let kind = p.kind;
         let is_line = kind == CreateKind::Line;
         let box_fields = [("x", p.x), ("y", p.y), ("w", p.w), ("h", p.h)];
@@ -862,8 +865,11 @@ impl Ctx<'_> {
         if let Some((f, _)) = wrong.iter().find(|(_, v)| v.is_some()) {
             return err(format!("{f} does not apply to kind {kind:?}"), format!("give {other}"));
         }
-        if radius.is_some() && kind != CreateKind::Rect {
-            return err("corner_radius applies to rect only", "remove corner_radius");
+        if radius.is_some() && !matches!(kind, CreateKind::Rect | CreateKind::Frame) {
+            return err("corner_radius applies to rect and frame only", "remove corner_radius");
+        }
+        if p.clips_content.is_some() && kind != CreateKind::Frame {
+            return err("clips_content applies to frame only", "remove clips_content");
         }
         if p.sides.is_some() && kind != CreateKind::Polygon {
             return err("sides applies to polygon only", "remove sides (stars take points)");
@@ -962,6 +968,15 @@ impl Ctx<'_> {
             if let Some(r) = radius {
                 s.ed.set_corner_radius(r);
             }
+            if let Some(c) = p.clips_content {
+                s.ed.set_clips_content(id, c);
+            }
+            if let Some(c) = p.constraints {
+                s.ed.set_constraints(id, structure::merge(rf_model::Constraints::default(), c));
+            }
+            if let Some(e) = effects.clone() {
+                s.ed.set_effects(e);
+            }
             if let Some(c) = point_count {
                 s.ed.set_point_count(c);
             }
@@ -990,6 +1005,7 @@ impl Ctx<'_> {
         let stroke = paints::strokes_param(&p.stroke, &p.strokes)?;
         let opacity = paints::opacity_param(p.opacity)?;
         let blend = p.blend_mode.map(paints::blend_to_model);
+        let effects = effects::effects_param(&p.effects)?;
         let name = p.name.as_deref().map(check_name).transpose()?;
         let node = self.doc().get(id).expect("checked").clone();
         let text = match (&p.text, &node.props) {
@@ -997,8 +1013,11 @@ impl Ctx<'_> {
             (Some(_), _) => return err(format!("{} is a {}, not text", p.id, kind_name(node.kind)), "remove the text field"),
             (None, _) => None,
         };
-        if radius.is_some() && !matches!(node.props, NodeProps::RoundedRect { .. }) {
-            return err(format!("corner_radius applies to rect only; {} is a {}", p.id, kind_name(node.kind)), "remove corner_radius");
+        if radius.is_some() && !structure::has_corners(&node) {
+            return err(format!("corner_radius applies to rect and frame only; {} is a {}", p.id, kind_name(node.kind)), "remove corner_radius");
+        }
+        if p.clips_content.is_some() && node.kind != NodeKind::Frame {
+            return err(format!("clips_content applies to frame only; {} is a {}", p.id, kind_name(node.kind)), "remove clips_content");
         }
         // The text's mode after this call: as asked, else `w` makes an auto-width box wrap.
         let text_mode = match &node.props {
@@ -1011,13 +1030,19 @@ impl Ctx<'_> {
             check_text_box(m, w.is_some(), h.is_some())?;
         }
         let geometry_or_paint = [x, y, w, h, rotation, radius].iter().any(Option::is_some)
+            || p.clips_content.is_some()
+            || p.constraints.is_some()
+            || effects.is_some()
             || fill.is_some()
             || stroke.is_some()
             || opacity.is_some()
             || blend.is_some()
             || text.is_some();
         if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() {
-            return err("nothing to update", "pass at least one of x, y, w, h, rotation, corner_radius, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text");
+            return err(
+                "nothing to update",
+                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text",
+            );
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
             self.unlocked(id)?;
@@ -1076,6 +1101,15 @@ impl Ctx<'_> {
                         notes.push(format!("corner_radius clamped to {} (half the shorter side)", round3(radii[0])));
                     }
                 }
+            }
+            if let Some(c) = p.clips_content {
+                s.ed.set_clips_content(id, c);
+            }
+            if let Some(c) = p.constraints {
+                s.ed.set_constraints(id, structure::merge(node.constraints, c));
+            }
+            if let Some(e) = effects.clone() {
+                s.ed.set_effects(e);
             }
             if let Some(f) = fill.clone() {
                 s.ed.set_fills(f);

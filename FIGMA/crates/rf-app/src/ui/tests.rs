@@ -518,6 +518,8 @@ mod text_controls;
 mod view_menu;
 mod stroke_options;
 mod pages;
+mod structure;
+mod effects;
 
 // ---- appearance: fill / stroke lists, layer opacity, blend ----
 

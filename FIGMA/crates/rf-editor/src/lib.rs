@@ -20,8 +20,10 @@ use rf_model::{
 use rf_scene::{draw_order_in, hit_test_in, is_artboard, is_page_or_root, node_bounds, world_bounds, world_transform};
 
 mod arrange;
+mod effects;
 mod pages;
 mod restore;
+mod structure;
 pub use arrange::{AlignMode, Axis, GroupError, ZOrder};
 
 const MIN_SIZE: f64 = 1.0;
@@ -100,6 +102,9 @@ enum Op {
     /// A page's ruler guides.
     SetGuides { page: NodeId, old: Vec<Guide>, new: Vec<Guide> },
     SetGrid { node: NodeId, old: Option<LayoutGrid>, new: Option<LayoutGrid> },
+    SetEffects { node: NodeId, old: Vec<rf_model::Effect>, new: Vec<rf_model::Effect> },
+    /// Clip content and constraints.
+    SetStructure { node: NodeId, old: structure::Structure, new: structure::Structure },
 }
 
 impl Op {
@@ -117,6 +122,8 @@ impl Op {
             Op::Remove { nodes, .. } => remove(doc, nodes[0].id),
             Op::SetGuides { page, new, .. } => _ = doc.set_page_guides(*page, new.clone()),
             Op::SetGrid { node, new, .. } => set_grid(doc, *node, *new),
+            Op::SetEffects { node, new, .. } => effects::set(doc, *node, new),
+            Op::SetStructure { node, new, .. } => structure::set_structure(doc, *node, *new),
         }
     }
 
@@ -134,6 +141,8 @@ impl Op {
             Op::Remove { nodes, index } => restore(doc, nodes, *index),
             Op::SetGuides { page, old, .. } => _ = doc.set_page_guides(*page, old.clone()),
             Op::SetGrid { node, old, .. } => set_grid(doc, *node, *old),
+            Op::SetEffects { node, old, .. } => effects::set(doc, *node, old),
+            Op::SetStructure { node, old, .. } => structure::set_structure(doc, *node, *old),
         }
     }
 
@@ -145,6 +154,7 @@ impl Op {
             (Op::SetPaint { node: n, new: dst, .. }, Op::SetPaint { node, new, .. }) if node == n => *dst = new.clone(),
             (Op::SetLayer { node: n, new: dst, .. }, Op::SetLayer { node, new, .. }) if node == n => *dst = *new,
             (Op::SetProps { node: n, new: dst, .. }, Op::SetProps { node, new, .. }) if node == n => *dst = new.clone(),
+            (Op::SetEffects { node: n, new: dst, .. }, Op::SetEffects { node, new, .. }) if node == n => *dst = new.clone(),
             _ => return false,
         }
         true
@@ -157,6 +167,7 @@ impl Op {
             Op::SetPaint { old, new, .. } => old == new,
             Op::SetLayer { old, new, .. } => old == new,
             Op::SetProps { old, new, .. } => old == new,
+            Op::SetEffects { old, new, .. } => old == new,
             _ => false,
         }
     }
@@ -325,6 +336,9 @@ struct Drag {
     /// removed again by `cancel_drag`; with the selection before the copy.
     copies: Vec<Op>,
     selection_before: Option<Vec<NodeId>>,
+    /// Resizing one frame: the frame, its size at drag start and everything inside it as it
+    /// was then (children follow by their constraints).
+    constrained: Option<(NodeId, Size, Vec<structure::Saved>)>,
 }
 
 /// Modifiers of a resize drag (`Editor::update_drag_with`).
@@ -621,7 +635,10 @@ impl Editor {
             return;
         }
         let single = self.selection.len() == 1 && targets.len() == 1;
-        self.drag = Some(Drag { kind, targets, bounds, single, copies: Vec::new(), selection_before: None });
+        let frame = targets[0].id;
+        let constrained = (single && matches!(kind, DragKind::Resize(_)) && self.doc.get(frame).is_some_and(|n| n.kind == NodeKind::Frame))
+            .then(|| (frame, targets[0].orig.1, structure::snapshot(&self.doc, frame)));
+        self.drag = Some(Drag { kind, targets, bounds, single, copies: Vec::new(), selection_before: None, constrained });
     }
 
     /// `delta` is the total world-space movement since `begin_*`.
@@ -700,10 +717,27 @@ impl Editor {
                 p.auto_resize = mode;
             }
         }
+        if let Some((frame, old, saved)) = &drag.constrained {
+            // From the state at drag start every time: exact, no drift.
+            structure::restore_saved(&mut self.doc, saved);
+            structure::follow_resize(&mut self.doc, *frame, *old);
+        }
     }
 
     pub fn end_drag(&mut self) {
+        self.finish_drag(None);
+    }
+
+    /// `end_drag` for a drag released at `world`: a move also puts each moved layer into the
+    /// frame under the pointer, or out of its frame onto the page (keeping its place on
+    /// screen), in the same undo step. Artboards stay on the page.
+    pub fn end_drag_at(&mut self, world: Point) {
+        self.finish_drag(Some(world));
+    }
+
+    fn finish_drag(&mut self, drop: Option<Point>) {
         let Some(drag) = self.drag.take() else { return };
+        let ids: Vec<NodeId> = drag.targets.iter().map(|t| t.id).collect();
         let mut ops = drag.copies;
         for t in drag.targets {
             if let Some(n) = self.doc.get(t.id) {
@@ -718,6 +752,12 @@ impl Editor {
                 }
             }
         }
+        if let Some((_, _, saved)) = drag.constrained {
+            ops.extend(structure::changed_ops(&self.doc, saved));
+        }
+        if let Some(world) = drop.filter(|_| matches!(drag.kind, DragKind::Move) && !ops.is_empty()) {
+            ops.extend(self.drop_ops(&ids, world));
+        }
         let sel = self.selection.clone();
         self.commit(ops, drag.selection_before.unwrap_or_else(|| sel.clone()), sel);
     }
@@ -729,6 +769,9 @@ impl Editor {
             if let (Some(p), Some(n)) = (t.orig_text, self.doc.get_mut(t.id)) {
                 n.props = NodeProps::Text(p);
             }
+        }
+        if let Some((_, _, saved)) = &drag.constrained {
+            structure::restore_saved(&mut self.doc, saved);
         }
         for op in drag.copies.iter().rev() {
             op.revert(&mut self.doc);
@@ -982,7 +1025,7 @@ impl Editor {
         self.commit_property(ops);
     }
 
-    /// Sets all four corner radii of the selected rounded rectangles to `r`, clamped to
+    /// Sets all four corner radii of the selected rounded rectangles and frames to `r`, clamped to
     /// 0..=half the shorter side of each. Ignores other nodes and a non-finite `r`.
     pub fn set_corner_radius(&mut self, r: f64) {
         if self.busy() || !r.is_finite() {
@@ -991,7 +1034,7 @@ impl Editor {
         let mut ops = Vec::new();
         for id in self.selection.clone() {
             let Some(n) = self.doc.get(id) else { continue };
-            if !matches!(n.props, NodeProps::RoundedRect { .. }) {
+            if !structure::has_corners(n) {
                 continue;
             }
             let max = (n.size.width.min(n.size.height) / 2.0).max(0.0);
@@ -1004,19 +1047,16 @@ impl Editor {
         self.commit_property(ops);
     }
 
-    /// Sets the corner radii (tl, tr, br, bl) of the selected rounded rectangles, each
+    /// Sets the corner radii (tl, tr, br, bl) of the selected rounded rectangles and frames, each
     /// clamped to 0..=half the shorter side. Ignores other nodes; ignored when any value is
     /// not finite.
     pub fn set_corner_radii(&mut self, radii: [f64; 4]) {
         if radii.iter().any(|r| !r.is_finite()) {
             return;
         }
-        self.edit_shape_props(|n| match n.props {
-            NodeProps::RoundedRect { .. } => {
-                let max = (n.size.width.min(n.size.height) / 2.0).max(0.0);
-                Some(NodeProps::RoundedRect { radii: radii.map(|r| r.clamp(0.0, max)) })
-            }
-            _ => None,
+        self.edit_shape_props(|n| {
+            let max = (n.size.width.min(n.size.height) / 2.0).max(0.0);
+            structure::has_corners(n).then(|| NodeProps::RoundedRect { radii: radii.map(|r| r.clamp(0.0, max)) })
         });
     }
 
@@ -1483,7 +1523,9 @@ impl Editor {
         if let Some(c) = self.doc.get_mut(id) {
             (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
             c.layout_grid = n.layout_grid;
+            (c.clips_content, c.constraints) = (n.clips_content, n.constraints);
             c.export_settings = n.export_settings;
+            c.effects = n.effects;
             c.guides = n.guides;
         }
         for (i, child) in n.children.iter().enumerate() {
@@ -1624,39 +1666,13 @@ impl Editor {
     /// is out of range, or while busy. `parent` may be on another page (see `move_page` for
     /// pages themselves).
     pub fn move_node(&mut self, id: NodeId, parent: NodeId, index: usize) -> bool {
-        if self.busy() || is_page_or_root(&self.doc, id) || parent == self.doc.root() || self.doc.get(parent).is_none() {
+        if self.busy() {
             return false;
         }
-        let Some(old_parent) = self.doc.get(id).and_then(|n| n.parent) else { return false };
-        let mut cur = Some(parent);
-        while let Some(c) = cur {
-            if c == id {
-                return false;
-            }
-            cur = self.doc.get(c).and_then(|n| n.parent);
-        }
-        let Some(old_index) = self.doc.children(old_parent).iter().position(|c| *c == id) else {
-            return false;
-        };
-        let len = self.doc.children(parent).len() - usize::from(parent == old_parent);
-        if index > len || (parent == old_parent && index == old_index) {
-            return false;
-        }
-        let world = world_transform(&self.doc, id);
-        let parent_world = world_transform(&self.doc, parent).filter(|a| invertible(*a));
-        let (Some(world), Some(parent_world)) = (world, parent_world) else { return false };
-        let Ok(removed) = self.doc.remove(id) else { return false };
-        let mut moved = removed.clone();
-        moved[0].parent = Some(parent);
-        moved[0].transform = parent_world.inverse() * world;
-        if self.doc.restore(moved.clone(), index).is_err() {
-            restore(&mut self.doc, &removed, old_index);
-            return false;
-        }
+        let Some(ops) = self.reparent_ops(id, parent, index) else { return false };
         // A node moved to another page leaves the selection.
         let (before, after) = (self.selection.clone(), self.live(&self.selection));
         self.selection = after.clone();
-        let ops = vec![Op::Remove { nodes: removed, index: old_index }, Op::Insert { nodes: moved, index }];
         self.commit(ops, before, after);
         true
     }
@@ -1664,6 +1680,9 @@ impl Editor {
 
 #[cfg(test)]
 mod group_tests;
+
+#[cfg(test)]
+mod structure_tests;
 
 #[cfg(test)]
 mod shape_tests;

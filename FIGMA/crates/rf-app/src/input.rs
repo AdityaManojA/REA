@@ -814,8 +814,14 @@ impl Input {
         is_container(self.editor.doc(), parent).then_some(parent)
     }
 
-    /// World bounds of the entered container, for its outline.
+    /// World bounds of the entered container, for its outline; while layers are being moved,
+    /// of the frame they would be dropped into (none over empty canvas).
     pub fn scope_bounds(&self) -> Option<Rect> {
+        if let Gesture::Left { press: Press::Move { .. }, dragging: true, .. } = self.gesture {
+            let (ed, at) = (&self.editor, self.world(self.cursor));
+            let target = Some(ed.drop_parent_at(at, ed.selection())).filter(|t| *t != ed.current_page());
+            return target.and_then(|t| node_bounds(ed.doc(), t));
+        }
         node_bounds(self.editor.doc(), self.scope()?)
     }
 
@@ -961,7 +967,9 @@ impl Input {
                 let (a, b) = (self.world(start), self.world(screen));
                 let double = !dragging && self.double_click(screen);
                 match (press, dragging) {
-                    (Press::Move { .. } | Press::Resize(_), true) => self.editor.end_drag(),
+                    // A moved layer goes into the frame under the pointer (or out of its own).
+                    (Press::Move { .. }, true) => self.editor.end_drag_at(b),
+                    (Press::Resize(_), true) => self.editor.end_drag(),
                     (Press::Move { reclick: true }, false) => self.select_at(a, mods),
                     // Ctrl: any depth; otherwise the children of the entered container.
                     (Press::Marquee, true) if mods.ctrl => self.editor.select_in_rect(Rect::from_points(a, b), mods.shift),

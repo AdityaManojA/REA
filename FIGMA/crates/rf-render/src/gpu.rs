@@ -7,6 +7,8 @@ use vello::peniko::Color;
 use vello::wgpu::{self, rwh};
 use vello::{AaConfig, AaSupport, RenderParams, RendererOptions, Scene};
 
+use crate::effects::Effects;
+
 /// Which graphics API wgpu may use. `Auto` lets wgpu pick the best available.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackendChoice {
@@ -80,13 +82,15 @@ fn first_adapter<T>(mut request: impl FnMut(bool) -> Option<T>) -> Option<(T, bo
     [false, true].into_iter().find_map(|fallback| request(fallback).map(|a| (a, fallback)))
 }
 
-struct Gpu {
-    adapter: wgpu::Adapter,
+pub(crate) struct Gpu {
+    pub(crate) adapter: wgpu::Adapter,
     /// The adapter is a software fallback (found only by the second request).
     fallback: bool,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    vello: vello::Renderer,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) vello: vello::Renderer,
+    /// Off-screen effects of the scenes this renders (results kept between frames).
+    pub(crate) effects: Effects,
 }
 
 /// PCI vendor id of Intel GPUs.
@@ -175,11 +179,26 @@ impl Gpu {
             },
         )
         .map_err(|e| RenderError::Vello(e.to_string()))?;
-        Ok(Self { adapter, fallback, device, queue, vello })
+        Ok(Self { adapter, fallback, device, queue, vello, effects: Effects::default() })
+    }
+
+    /// A device without a window, for tests.
+    #[cfg(test)]
+    pub(crate) fn headless() -> Result<Self, RenderError> {
+        Self::new(&instance(BackendChoice::Auto, None), BackendChoice::Auto, None)
+    }
+
+    /// `headless` with vello's CPU stages (as on WARP), for tests.
+    #[cfg(test)]
+    pub(crate) fn headless_with_cpu_stages() -> Result<Self, RenderError> {
+        let mut gpu = Self::headless()?;
+        let options = RendererOptions { use_cpu: true, antialiasing_support: AaSupport::area_only(), num_init_threads: None, pipeline_cache: None };
+        gpu.vello = vello::Renderer::new(&gpu.device, options).map_err(|e| RenderError::Vello(e.to_string()))?;
+        Ok(gpu)
     }
 
     /// Storage texture vello renders into (it cannot write to most surface textures directly).
-    fn target(&self, width: u32, height: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    pub(crate) fn target(&self, width: u32, height: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rf target"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -192,7 +211,8 @@ impl Gpu {
         })
     }
 
-    fn render(
+    /// Renders `scene`, with the off-screen effects this thread recorded while building it.
+    pub(crate) fn render(
         &mut self,
         scene: &Scene,
         view: &wgpu::TextureView,
@@ -200,6 +220,7 @@ impl Gpu {
         height: u32,
         background: Color,
     ) -> Result<(), RenderError> {
+        self.effects.prepare(&self.device, &self.queue, &mut self.vello)?;
         let params = RenderParams {
             base_color: background,
             width,
@@ -395,16 +416,21 @@ pub fn render_offscreen(
     let target = gpu.target(width, height, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&Default::default());
     gpu.render(scene, &view, width, height, background)?;
+    read_back(&gpu.device, &gpu.queue, &target)
+}
 
+/// Tightly packed RGBA8 rows of `target` (which needs `COPY_SRC`), after all submitted work.
+pub(crate) fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture) -> Result<Vec<u8>, RenderError> {
+    let (width, height) = (target.width(), target.height());
     let row = width * 4;
     let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rf readback"),
         size: u64::from(padded * height),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         target.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -417,12 +443,12 @@ pub fn render_offscreen(
         },
         wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
-    gpu.queue.submit([encoder.finish()]);
+    queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     buffer.map_async(wgpu::MapMode::Read, .., move |r| {
         let _ = tx.send(r);
     });
-    gpu.device
+    device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|e| RenderError::Device(e.to_string()))?;
     rx.recv()

@@ -75,7 +75,7 @@ pub enum Paint {
     Styled { paint: Box<Paint>, opacity: f32, visible: bool },
 }
 
-fn valid_color(c: &Color) -> bool {
+pub(crate) fn valid_color(c: &Color) -> bool {
     [c.r, c.g, c.b, c.a].iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))
 }
 

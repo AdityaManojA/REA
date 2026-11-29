@@ -1,10 +1,11 @@
 //! SVG export, written by hand: shapes as `<rect>`, `<ellipse>`, `<line>` or `<path>`,
 //! groups as `<g>` with transforms, gradients in `<defs>`, layer opacity and blend modes,
-//! text as `<text>` (fonts not embedded), image fills as embedded data URIs.
+//! text as `<text>` (fonts not embedded), image fills as embedded data URIs, clip content as
+//! `<clipPath>`, shadows and layer blur as `<filter>` (see `svg_effects`).
 
 use std::fmt::Write as _;
 
-use kurbo::{Affine, PathEl, Point};
+use kurbo::{Affine, PathEl, Point, Rect};
 use rf_model::{
     base64_encode, BlendMode, Color, Document, Gradient, ImageScaleMode, LineHeight, Node, NodeId, NodeProps, Paint,
     StrokeCap, StrokeJoin, TextAlign,
@@ -20,7 +21,7 @@ pub fn export_svg(doc: &Document, ids: &[NodeId], scale: f64) -> Result<String, 
     let bounds = tops
         .iter()
         .filter(|id| doc.get(**id).is_some_and(|n| n.visible))
-        .filter_map(|id| rf_scene::node_bounds(doc, *id))
+        .filter_map(|id| rf_scene::node_bounds(doc, *id).map(|b| effects_extent(doc, *id).map_or(b, |e| e.union(b))))
         .reduce(|a, b| a.union(b))
         .filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
         .ok_or_else(|| bad("nothing to export"))?;
@@ -55,6 +56,22 @@ pub fn export_svg(doc: &Document, ids: &[NodeId], scale: f64) -> Result<String, 
     Ok(out)
 }
 
+/// World bounds of the shadows and blurs drawn by `id`'s visible subtree, if any.
+fn effects_extent(doc: &Document, id: NodeId) -> Option<Rect> {
+    let mut out: Option<Rect> = None;
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let Some(n) = doc.get(id).filter(|n| n.visible) else { continue };
+        if n.effects.iter().any(|e| e.visible() && !matches!(e, rf_model::Effect::BackgroundBlur { .. })) {
+            if let Some(b) = rf_scene::subtree_visual_bounds(doc, id) {
+                out = Some(out.map_or(b, |o| o.union(b)));
+            }
+        }
+        stack.extend(n.children.iter().copied());
+    }
+    out
+}
+
 /// True when a visible text node is among the exported subtrees.
 fn has_text(doc: &Document, tops: &[NodeId]) -> bool {
     let mut stack = tops.to_vec();
@@ -69,7 +86,7 @@ fn has_text(doc: &Document, tops: &[NodeId]) -> bool {
 }
 
 /// A number with at most 4 decimals, no trailing zeros.
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     let v = if v.abs() < 5e-5 { 0.0 } else { v };
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -159,14 +176,37 @@ impl Writer<'_> {
         if n.blend_mode != BlendMode::Normal {
             let _ = write!(attrs, r#" style="mix-blend-mode:{}""#, css_blend(n.blend_mode));
         }
+        if n.effects.iter().any(|e| e.visible()) {
+            let fx = self.id("fx");
+            if let Some(filter) = crate::svg_effects::filter(self.doc, n, &fx) {
+                let _ = writeln!(self.defs, "{filter}");
+                let _ = write!(attrs, r#" filter="url(#{fx})""#);
+            }
+        }
         let _ = write!(attrs, r#" data-name="{}""#, esc(&n.name));
         self.line(depth, &format!("<g {attrs}>"));
         match &n.props {
             NodeProps::Text(_) => self.text(n, depth + 1),
             _ => self.shape(n, depth + 1),
         }
+        // Clip content: the children inside the frame's outline (in its local space).
+        let clip = (rf_scene::clips(n) && !n.children.is_empty()).then(|| {
+            let id = self.id("clip");
+            let _ = writeln!(self.defs, r#"    <clipPath id="{id}"><path d="{}"/></clipPath>"#, path_d(&rf_model::local_path(n)));
+            id
+        });
+        let inner = match &clip {
+            Some(id) => {
+                self.line(depth + 1, &format!(r#"<g clip-path="url(#{id})">"#));
+                depth + 2
+            }
+            None => depth + 1,
+        };
         for c in n.children.clone() {
-            self.node(c, Affine::IDENTITY, depth + 1);
+            self.node(c, Affine::IDENTITY, inner);
+        }
+        if clip.is_some() {
+            self.line(depth + 1, "</g>");
         }
         self.line(depth, "</g>");
     }

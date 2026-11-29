@@ -249,6 +249,76 @@ pub enum BlendModeIn {
     Luminosity,
 }
 
+/// Horizontal constraint: keep to the left edge, the right edge, both (stretch), the
+/// centre, or scale with the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HConstraint {
+    Left,
+    Right,
+    LeftRight,
+    Center,
+    Scale,
+}
+
+/// Vertical constraint: top, bottom, both (stretch), centre, or scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VConstraint {
+    Top,
+    Bottom,
+    TopBottom,
+    Center,
+    Scale,
+}
+
+/// Constraints relative to the parent frame (through groups).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintsIo {
+    pub horizontal: Option<HConstraint>,
+    pub vertical: Option<VConstraint>,
+}
+
+/// What an effect is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectType {
+    DropShadow,
+    InnerShadow,
+    LayerBlur,
+    /// Stored and editable; not drawn yet.
+    BackgroundBlur,
+}
+
+/// A shadow or blur, in the node's local units. Omitted values take the defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EffectIo {
+    #[serde(rename = "type")]
+    pub kind: EffectType,
+    /// Shadows: `#RRGGBB` / `#RRGGBBAA` (default `#00000040`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Shadows: offset, ±10000 (default 0, 4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// A shadow's blur or a blur's radius, 0..=250 (default 4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blur: Option<f64>,
+    /// Shadows: ±1000 (default 0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread: Option<f64>,
+    /// Default true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    /// Drop shadows: also show the shadow under transparent parts of the node (default false).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_behind: Option<bool>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Align {
@@ -451,8 +521,14 @@ pub struct NodeInfo {
     /// Layer opacity 0..=1.
     pub opacity: f64,
     pub blend_mode: BlendModeIn,
-    /// tl, tr, br, bl; rectangles only.
+    /// tl, tr, br, bl; rectangles and frames only.
     pub corner_radius: Option<[f64; 4]>,
+    /// Frames only: children show only inside the frame.
+    pub clips_content: Option<bool>,
+    /// Layers only: how the node follows its parent frame's resize.
+    pub constraints: Option<ConstraintsIo>,
+    /// Shadows and blurs, in drawing order.
+    pub effects: Vec<EffectIo>,
     /// Polygons only.
     pub sides: Option<u32>,
     /// Stars only.
@@ -535,8 +611,14 @@ pub struct CreateParams {
     /// Layer opacity 0..=1 (the node and its children together).
     pub opacity: Option<f64>,
     pub blend_mode: Option<BlendModeIn>,
-    /// Rect only.
+    /// Rect and frame only.
     pub corner_radius: Option<f64>,
+    /// Frame only: children show only inside the frame (default true).
+    pub clips_content: Option<bool>,
+    /// How the node follows its parent frame's resize (default left, top).
+    pub constraints: Option<ConstraintsIo>,
+    /// Shadows and blurs, in drawing order (at most 8).
+    pub effects: Option<Vec<EffectIo>>,
     /// Polygon only: 3..=60 (default 3).
     pub sides: Option<u32>,
     /// Star only: 3..=60 (default 5).
@@ -567,7 +649,14 @@ pub struct UpdateParams {
     pub h: Option<f64>,
     /// World rotation in degrees.
     pub rotation: Option<f64>,
+    /// Rect and frame only.
     pub corner_radius: Option<f64>,
+    /// Frame only.
+    pub clips_content: Option<bool>,
+    /// Either axis or both; the other keeps its value.
+    pub constraints: Option<ConstraintsIo>,
+    /// Replaces the node's shadows and blurs (at most 8; [] = none).
+    pub effects: Option<Vec<EffectIo>>,
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<PaintIn>")]
     pub fill: Option<Option<PaintIn>>,

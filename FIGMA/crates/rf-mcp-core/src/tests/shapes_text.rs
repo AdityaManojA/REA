@@ -28,7 +28,7 @@ fn create_frame_top_level_and_nested() {
     for (v, needle) in [
         (json!({"kind":"frame","x":0,"y":0,"w":0.5,"h":10}), "at least 1"),
         (json!({"kind":"frame","x":0,"y":0,"w":10}), "h is required"),
-        (json!({"kind":"frame","x":0,"y":0,"w":10,"h":10,"corner_radius":2}), "rect only"),
+        (json!({"kind":"ellipse","x":0,"y":0,"w":10,"h":10,"clips_content":false}), "frame only"),
         (json!({"kind":"frame","x":0,"y":0,"w":10,"h":10,"sides":5}), "polygon only"),
     ] {
         let r = create(&mut s, v);

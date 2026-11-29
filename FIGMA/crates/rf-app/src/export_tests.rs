@@ -98,3 +98,22 @@ fn settings_scale_is_clamped_to_8192_px() {
     assert_eq!(export_size_at(Rect::new(0.0, 0.0, 2000.0, 1000.0), 8.0), (8192, 4096, 4.096));
     assert_eq!(export_size_at(Rect::new(0.0, 0.0, 100.0, 50.0), 0.5), (50, 25, 0.5));
 }
+
+/// A PNG export reaches out to a node's drop shadow and draws it (straight alpha).
+#[test]
+fn png_export_includes_shadows() {
+    let mut d = Document::new(1);
+    let mut n = NewNode::new(NodeKind::Ellipse, "dot", Size::new(10.0, 10.0));
+    n.fills = vec![Paint::Solid(RfColor { r: 0.0, g: 0.0, b: 1.0, a: 1.0 })];
+    let id = d.insert(d.first_page(), 0, n).unwrap();
+    let black = RfColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    d.get_mut(id).unwrap().effects =
+        vec![rf_model::Effect::DropShadow { color: black, offset: kurbo::Vec2::new(10.0, 0.0), blur: 0.0, spread: 0.0, visible: true, show_behind: false }];
+    let Some(img) = rendered(render_export(&d, d.first_page(), BackendChoice::Auto)) else { return };
+    // 20 × 10 units at 2×.
+    assert_eq!((img.width, img.height), (40, 20));
+    let px = |x: usize, y: usize| &img.rgba[(y * 40 + x) * 4..][..4];
+    assert_eq!(px(10, 10), [0, 0, 255, 255], "the dot");
+    assert_eq!(px(30, 10), [0, 0, 0, 255], "its shadow");
+    assert_eq!(px(1, 1)[3], 0, "transparent corner");
+}

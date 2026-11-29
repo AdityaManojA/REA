@@ -27,6 +27,55 @@ pub fn rows(doc: &Document, page: NodeId) -> Vec<Row> {
     out
 }
 
+/// Where a dragged row is released on another row: the line above it (in front of it), the
+/// row itself (into a frame or group, on top) or the line below it (behind it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zone {
+    Above,
+    Into,
+    Below,
+}
+
+/// The zone at `frac` (0 = top, 1 = bottom) of a row of `kind`: frames and groups take the
+/// middle half as "into", other rows split in two.
+pub fn zone(kind: NodeKind, frac: f32) -> Zone {
+    let container = matches!(kind, NodeKind::Frame | NodeKind::Group);
+    match frac {
+        f if container && f < 0.25 => Zone::Above,
+        f if container && f <= 0.75 => Zone::Into,
+        f if f < 0.5 => Zone::Above,
+        _ => Zone::Below,
+    }
+}
+
+/// The new parent and index (as `Editor::move_node` counts it) of `dragged` dropped at
+/// `zone` of `target`. Below a row whose children are listed under it is into it, on top.
+/// `None` when the drop is refused (onto itself, into itself or one of its descendants) or
+/// changes nothing.
+pub fn drop_place(doc: &Document, dragged: NodeId, target: &Row, zone: Zone) -> Option<(NodeId, usize)> {
+    let t = doc.get(target.id)?;
+    let current = doc.get(dragged)?.parent?;
+    let into = zone == Zone::Into || zone == Zone::Below && !t.children.is_empty();
+    let (parent, index) = if into {
+        (target.id, t.children.iter().filter(|c| **c != dragged).count())
+    } else {
+        let parent = t.parent?;
+        let kids: Vec<NodeId> = doc.children(parent).iter().copied().filter(|c| *c != dragged).collect();
+        let pos = kids.iter().position(|c| *c == target.id)?;
+        (parent, if zone == Zone::Above { pos + 1 } else { pos })
+    };
+    // Refused: the new parent is the dragged node or inside it.
+    let mut cur = Some(parent);
+    while let Some(c) = cur {
+        if c == dragged {
+            return None;
+        }
+        cur = doc.get(c).and_then(|n| n.parent);
+    }
+    let same = parent == current && doc.children(parent).iter().position(|c| *c == dragged) == Some(index);
+    (!same).then_some((parent, index))
+}
+
 /// Short label for a kind (the layers list draws an icon instead).
 #[cfg(test)]
 pub fn kind_label(kind: NodeKind) -> &'static str {
@@ -77,6 +126,36 @@ mod tests {
         b.strokes = vec![Stroke { paint: fill(), width: 1.0, ..Default::default() }];
         let b = doc.insert(root, 1, b).unwrap();
         (doc, [a, r, e, b])
+    }
+
+    #[test]
+    fn drop_zones_and_places() {
+        let (mut doc, [a, r, e, b]) = doc();
+        let page = doc.first_page();
+        assert_eq!([zone(NodeKind::Frame, 0.1), zone(NodeKind::Group, 0.5), zone(NodeKind::Frame, 0.9)], [Zone::Above, Zone::Into, Zone::Below]);
+        assert_eq!([zone(NodeKind::Text, 0.3), zone(NodeKind::Ellipse, 0.6)], [Zone::Above, Zone::Below]);
+        let row = |doc: &Document, id: NodeId| rows(doc, page).into_iter().find(|r| r.id == id).unwrap();
+        // Rows: B, A, e, r. Children are back to front: A = [r, e].
+        assert_eq!(drop_place(&doc, r, &row(&doc, e), Zone::Above), Some((a, 1)), "r in front of e");
+        assert_eq!(drop_place(&doc, r, &row(&doc, e), Zone::Below), None, "already behind e");
+        assert_eq!(drop_place(&doc, e, &row(&doc, r), Zone::Below), Some((a, 0)), "e behind r");
+        assert_eq!(drop_place(&doc, r, &row(&doc, b), Zone::Into), Some((b, 0)), "into B");
+        assert_eq!(drop_place(&doc, r, &row(&doc, b), Zone::Above), Some((page, 2)), "onto the page, in front of B");
+        assert_eq!(drop_place(&doc, b, &row(&doc, a), Zone::Below), Some((a, 2)), "below a listed container: into it, on top");
+        assert_eq!(drop_place(&doc, b, &row(&doc, r), Zone::Above), Some((a, 1)), "B nested in A, in front of r");
+        // Refused: onto itself, into itself or its own descendants.
+        assert_eq!(drop_place(&doc, a, &row(&doc, a), Zone::Into), None);
+        assert_eq!(drop_place(&doc, a, &row(&doc, e), Zone::Above), None);
+        assert_eq!(drop_place(&doc, a, &row(&doc, r), Zone::Below), None);
+        // Every place it gives is one `move_node` takes as one undo step.
+        let g = doc.insert(b, 0, NewNode::new(NodeKind::Group, "g", Size::ZERO)).unwrap();
+        let (parent, index) = drop_place(&doc, e, &row(&doc, g), Zone::Into).unwrap();
+        assert_eq!((parent, index), (g, 0));
+        let mut ed = rf_editor::Editor::new(doc);
+        assert!(ed.move_node(e, parent, index));
+        assert_eq!(ed.doc().get(e).unwrap().parent, Some(g));
+        assert!(ed.undo() && !ed.can_undo());
+        assert_eq!(ed.doc().children(a), [r, e]);
     }
 
     #[test]

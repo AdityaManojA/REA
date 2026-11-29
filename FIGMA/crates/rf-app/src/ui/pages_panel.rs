@@ -81,9 +81,14 @@ pub(super) fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         ui.separator();
         ui.label(egui::RichText::new("Layers").strong());
         let selection = m.editor.selection();
-        for row in rows(m.editor.doc(), m.editor.current_page()) {
-            layer_row(ui, &row, selection.contains(&row.id), out);
+        let rows = rows(m.editor.doc(), m.editor.current_page());
+        let mut rects = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let resp = layer_row(ui, row, selection.contains(&row.id), out);
+            structure_panel::drag_source(ui, row.id, &resp);
+            rects.push(resp.rect);
         }
+        structure_panel::layer_drop(ui, m.editor.doc(), &rows, &rects, out);
     });
     test_rect(ui, "pages layers region", bottom.inner_rect);
 }
@@ -96,6 +101,7 @@ fn properties_region(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             properties(ui, &s, m.focus_text, out);
             export_panel::image_section(ui, m.editor, out);
             export_panel::export_section(ui, m.editor, out);
+            structure_panel::structure_section(ui, m, out);
             layout_grid_row(ui, m, out);
         }
     }

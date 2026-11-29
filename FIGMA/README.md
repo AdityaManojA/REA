@@ -7,18 +7,19 @@ the demo document in a window (vello on wgpu; panels drawn with egui).
 
 UI: left toolbar (Select, Frame, Rectangle, Ellipse, Polygon, Star, Line, Text); top bar (file name, `*` = unsaved,
 New/Open/Save/Export, Undo/Redo, Edit menu, cursor X/Y and W×H while dragging or a notice,
-zoom − % + 100% Fit); right panel with **Properties** (align / distribute buttons, X Y W H, rotation, corner radius of rectangles (or each corner), polygon sides / star points and ratio; **Layer**
+zoom − % + 100% Fit); right panel with **Properties** (align / distribute buttons, X Y W H, rotation, corner radius of rectangles and frames (or each corner), polygon sides / star points and ratio; **Layer**
 opacity and blend mode; **Fill** and **Stroke** lists (up to 16 each, drawn bottom to top; +,
 remove, move up/down, eye, paint opacity, type Solid / Linear / Radial / Angular gradient,
 colour or gradient stops with offsets and angle; stroke width, inside / centre / outside, caps, joins,
-dashes, arrowheads on lines and open paths, per-side widths on square-cornered rectangles) and a row of fill swatches —
+dashes, arrowheads on lines and open paths, per-side widths on square-cornered rectangles), a row of fill swatches and **Effects** (up to 8: drop shadow,
+inner shadow, layer blur, background blur — the last stored but not drawn yet; + menu, eye, remove, colour, X, Y, blur, spread, "show behind transparent areas") —
 each one undo step per drag or typed value, "Mixed" across a multi-selection, where an edit to
 one item or property keeps the others per node; for one text node: a text field, font size, letter spacing, alignment incl. justify, line
 height (Auto / % / px), paragraph spacing, case, underline, strikethrough, vertical alignment and
-box mode (auto width / auto height / fixed); nothing selected: page background, hints, Shortcuts… = F1), **Pages** (click
+box mode (auto width / auto height / fixed); Clip content (frames) and Constraints (layers in a frame); nothing selected: page background, hints, Shortcuts… = F1), **Pages** (click
 switches, double-click renames, +, right-click: duplicate, delete, move, background) and **Layers** of the page (front-most first; click selects any node, even hidden,
 locked or covered; Shift+click adds/removes; eye and lock icons toggle; double-click renames,
-Enter/click away = rename, Esc = cancel; hidden rows dimmed; the two halves scroll apart, drag the line between). Keys typed into a field stay
+Enter/click away = rename, Esc = cancel; hidden rows dimmed; drag a row to reorder it or onto a frame / group row to put it inside (blue line or outline; one undo step); the two halves scroll apart, drag the line between). Keys typed into a field stay
 in the field (Ctrl+C/X/V, Tab and Enter too); only Ctrl+S/O/N and Ctrl+Shift+S/E pass through.
 
 Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `rf-editor`
@@ -45,7 +46,7 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Esc or Shift+Enter; Ctrl+click | Step out to the parent (Shift+Enter: also to the artboard); select the deepest layer directly |
 | Tab; Shift+Tab | Next layer down / up the layers list among the selected layer's siblings |
 | Click an artboard's edge; marquee fully around it | Select the artboard; then drag inside it to move it |
-| Drag node / handle | Move / resize (one undo step; a text's side handle sets its wrap width, top / bottom / corners make it a fixed box); Esc cancels |
+| Drag node / handle | Move / resize (one undo step; a text's side handle sets its wrap width, top / bottom / corners make it a fixed box); Esc cancels. A layer (not an artboard) dropped on a frame goes into it, onto empty canvas out of its frame, keeping its place (the frame it would go into is outlined). Resizing a frame moves and resizes its children by their constraints |
 | Alt as a move starts; Shift / Alt on a handle | Drag copies, originals stay (one step); corners keep the aspect ratio / resize about the centre |
 | Drag on empty canvas or artboard (Shift = add, Ctrl = any depth) | Marquee select at the entered level (artboards only when fully enclosed) |
 | Drag with a shape tool (Shift = equal sides, Alt = from the centre) | Create the shape (inside the artboard under it), then back to Select |
@@ -89,13 +90,15 @@ nothing is selected or the Text tool is on (under 25 lines). One layer aligns to
 Documents have pages (up to 200; files saved before pages open as one "Page 1"): only the current page is drawn,
 selected, pasted into and fitted; Find searches every page. An artboard is a frame directly on a page: its empty area acts as canvas.
 Limitations: resizing a rotated shape skews it (lines are rebuilt and stay plain
-segments); shapes are not re-parented when moved in or out of an artboard. Text is edited in
+segments). Frames nest at any depth; new frames clip their content to their (rounded) outline (frames from older files do not),
+for drawing, clicks, PNG and SVG export. Constraints (left / right / left & right / center / scale, and the same vertically) apply
+through groups and nested frames; a text box resized by them becomes fixed. Text is edited in
 the panel, not on the canvas (no caret there), in one style per node with the default
 sans-serif font. Text boxes are auto width, auto height or fixed (files saved before these
 modes get the one their box behaved like).
 Layer opacity and blend modes apply to a node with its children as a whole; gradients live
 in the node's box and scale with it (no on-canvas gradient handles yet). Rotation is set per node about its own centre. Cursor coordinates show only while dragging.
-Resizing a group scales its contents (text too); layers cannot be dragged in the layers list.
+Resizing a group scales its contents (text too).
 Guides (per page, in the file) and layout grids (uniform cells, per frame) are never exported;
 grid colour has no control yet, and a rotated frame's grid is drawn over its bounding box.
 Images are kept as their original bytes (base64 in the file, which may be up to 128 MB): at most 32 MB and

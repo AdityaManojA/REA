@@ -190,7 +190,7 @@ fn create_rejections_change_nothing() {
         (json!({"kind":"rect","x":0,"y":0,"w":10,"h":10,"x1":3}), "does not apply"),
         (json!({"kind":"line","x":0,"x1":0,"y1":0,"x2":5,"y2":5}), "does not apply"),
         (json!({"kind":"line","x1":0,"y1":0,"x2":0.5,"y2":0}), "shorter"),
-        (json!({"kind":"ellipse","x":0,"y":0,"w":10,"h":10,"corner_radius":3}), "rect only"),
+        (json!({"kind":"ellipse","x":0,"y":0,"w":10,"h":10,"corner_radius":3}), "rect and frame only"),
         (json!({"kind":"text","x":0,"y":0}), "text"),
         (json!({"kind":"text","x":0,"y":0,"text":{}}), "content"),
         (json!({"kind":"text","x":0,"y":0,"text":{"content":""}}), "empty"),
@@ -267,7 +267,7 @@ fn update_rejections() {
         (json!({"id":id,"rotation":1e9}), "out of range"),
         (json!({"id":id,"text":{"content":"x"}}), "not text"),
         (json!({"id":t,"h":40}), "h cannot"),
-        (json!({"id":t,"corner_radius":3}), "rect only"),
+        (json!({"id":t,"corner_radius":3}), "rect and frame only"),
         (json!({"id":t,"text":{"content":""}}), "delete"),
     ];
     for (v, needle) in cases {
@@ -857,3 +857,9 @@ mod images;
 
 /// The dispatcher, the host, view and page tools.
 mod dispatch;
+
+/// Nested frames, clip content, constraints and frame corner radii.
+mod structure;
+
+/// Shadows and blurs.
+mod effects;

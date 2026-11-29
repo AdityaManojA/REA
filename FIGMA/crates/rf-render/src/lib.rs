@@ -1,6 +1,8 @@
 //! Turns an `rf_model::Document` into a vello scene and presents it with wgpu.
 
+mod blur;
 mod demo;
+mod effects;
 mod fonts;
 mod gpu;
 mod image;
@@ -60,60 +62,126 @@ pub fn build_scene_with(doc: &Document, view: &Viewport, text: &mut TextLayouter
 /// painted. Layouts are reused across calls while a node's text, size, alignment and width
 /// are unchanged; only the layouts used by the latest call are kept.
 pub fn build_page_scene_with(doc: &Document, page: NodeId, view: &Viewport, text: &mut TextLayouter, out: &mut Scene) {
-    walk(doc, page, view, |step| {
+    effects::begin();
+    if let Some(root) = doc.get(page) {
+        let base = view.to_affine() * rf_scene::world_transform(doc, page).unwrap_or(Affine::IDENTITY);
+        draw_tree(doc, &root.children, base, None, text, out);
+    }
+    text.sweep_cache();
+    image::sweep();
+    effects::sweep();
+}
+
+/// Draws the visible subtrees of `roots` (children of a node whose local-to-screen transform
+/// is `base`) back to front. `bare` is drawn without its own effects (but with its inner
+/// shadows when `bare.1`), opacity and blend mode: it is being drawn off-screen for one of
+/// its effects.
+pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Option<(NodeId, bool)>, text: &mut TextLayouter, out: &mut Scene) {
+    walk(doc, roots, base, |step| {
         let (t, node) = match step {
             Walk::Node(t, node) => (t, node),
-            Walk::End => return out.pop_layer(),
+            Walk::After(t, node) => {
+                effects::after_children(doc, t, node, text, out);
+                return Opened::default();
+            }
+            Walk::End => {
+                out.pop_layer();
+                return Opened::default();
+            }
         };
-        if needs_layer(node) {
+        let is_bare = bare.is_some_and(|(id, _)| id == node.id);
+        let inner_only: Vec<rf_model::Effect>;
+        let fx = match bare {
+            Some((_, inner)) if is_bare => {
+                inner_only = node.effects.iter().filter(|e| inner && matches!(e, rf_model::Effect::InnerShadow { .. })).copied().collect();
+                &inner_only[..]
+            }
+            _ => &node.effects[..],
+        };
+        let layer = needs_layer(node) && !is_bare;
+        if layer {
             // Composites the node and its children as one image (group opacity, blending).
             out.push_layer(Fill::NonZero, paint::blend(node.blend_mode), node.opacity, Affine::IDENTITY, &LAYER_CLIP);
         }
-        let unit = paint::unit_box(node.size);
-        if let NodeProps::Text(props) = &node.props {
-            let layout = text.layout_cached(props, node.size.width);
-            let off = layout.offset_in_box(props.vertical_align, node.size.height);
-            let t = t * Affine::translate((0.0, off));
-            // Gradients span the node's box, not the glyphs' line box.
-            let bt = Some(Affine::translate((0.0, -off)) * unit);
-            for brush in node.fills.iter().filter_map(paint::brush) {
-                layout.draw_with_brush_transform(out, t, &brush, bt, Fill::NonZero);
-            }
-            for s in &node.strokes {
-                if let Some(brush) = paint::brush(&s.paint) {
-                    layout.draw_with_brush_transform(out, t, &brush, bt, &s.kurbo_style(s.width));
-                }
-            }
-            return;
+        effects::drop_shadows(doc, t, node, fx, text, out);
+        if effects::layer_blur(doc, t, node, fx, text, out) {
+            // The blurred image stands for the node and its children.
+            return Opened { layer, ..Opened::default() };
         }
-        let path = local_path(node);
-        for p in &node.fills {
-            if p.image().is_some() {
-                image::fill(out, doc, t, node.size, &path, p);
-            } else if let Some(brush) = paint::brush(p) {
-                out.fill(Fill::NonZero, t, &brush, Some(unit), &path);
-            }
+        draw_fills(doc, t, node, text, out);
+        effects::inner_shadows(doc, t, node, fx, text, out);
+        draw_strokes(t, node, text, out);
+        let clip = clips_children(node);
+        if clip {
+            // Clip content: the children are drawn inside the frame's outline only.
+            out.push_clip_layer(Fill::NonZero, t, &local_path(node));
         }
+        Opened { layer, clip, after: effects::needs_after_children(node, fx), descend: true }
+    });
+}
+
+/// The node's own fills. Text nodes draw their glyphs with each fill; their box itself is
+/// not painted.
+pub(crate) fn draw_fills(doc: &Document, t: Affine, node: &Node, text: &mut TextLayouter, out: &mut Scene) {
+    let unit = paint::unit_box(node.size);
+    if let NodeProps::Text(props) = &node.props {
+        let (t, bt, layout) = text_placement(t, node, props, text);
+        for brush in node.fills.iter().filter_map(paint::brush) {
+            layout.draw_with_brush_transform(out, t, &brush, bt, Fill::NonZero);
+        }
+        return;
+    }
+    let path = local_path(node);
+    for p in &node.fills {
+        if p.image().is_some() {
+            image::fill(out, doc, t, node.size, &path, p);
+        } else if let Some(brush) = paint::brush(p) {
+            out.fill(Fill::NonZero, t, &brush, Some(unit), &path);
+        }
+    }
+}
+
+/// The node's own strokes, over its fills (text: the glyph outlines).
+fn draw_strokes(t: Affine, node: &Node, text: &mut TextLayouter, out: &mut Scene) {
+    let unit = paint::unit_box(node.size);
+    if let NodeProps::Text(props) = &node.props {
+        let (t, bt, layout) = text_placement(t, node, props, text);
         for s in &node.strokes {
             if let Some(brush) = paint::brush(&s.paint) {
-                stroke::draw(out, t, &brush, unit, node, &path, s);
+                layout.draw_with_brush_transform(out, t, &brush, bt, &s.kurbo_style(s.width));
             }
         }
-    });
-    text.sweep_cache();
-    image::sweep();
+        return;
+    }
+    let path = local_path(node);
+    for s in &node.strokes {
+        if let Some(brush) = paint::brush(&s.paint) {
+            stroke::draw(out, t, &brush, unit, node, &path, s);
+        }
+    }
+}
+
+/// A text node's laid-out glyphs, their transform and the brush transform of its gradients
+/// (which span the node's box, not the glyphs' line box).
+fn text_placement<'t>(t: Affine, node: &Node, props: &rf_model::TextProps, text: &'t mut TextLayouter) -> (Affine, Option<Affine>, &'t TextLayout) {
+    let layout = text.layout_cached(props, node.size.width);
+    let off = layout.offset_in_box(props.vertical_align, node.size.height);
+    (t * Affine::translate((0.0, off)), Some(Affine::translate((0.0, -off)) * paint::unit_box(node.size)), layout)
 }
 
 /// Counts the fill and stroke paints `build_scene` draws (visible ones), and the layers it
 /// pushes, using the same walk (first page).
 pub fn scene_stats(doc: &Document, view: &Viewport) -> SceneStats {
     let mut stats = SceneStats::default();
-    walk(doc, doc.first_page(), view, |step| {
+    let page = doc.first_page();
+    let (Some(root), Some(world)) = (doc.get(page), rf_scene::world_transform(doc, page)) else { return stats };
+    walk(doc, &root.children, view.to_affine() * world, |step| {
         if let Walk::Node(_, node) = step {
             stats.fills += node.fills.iter().filter(|p| paint::brush(p).is_some() || image::is_drawn(p)).count();
             stats.strokes += node.strokes.iter().filter(|s| paint::brush(&s.paint).is_some()).count();
             stats.layers += usize::from(needs_layer(node));
         }
+        Opened { descend: true, ..Opened::default() }
     });
     stats
 }
@@ -126,24 +194,45 @@ fn needs_layer(node: &Node) -> bool {
     node.opacity < 1.0 || node.blend_mode != BlendMode::Normal
 }
 
+/// A frame that clips its content and has children to clip.
+fn clips_children(node: &Node) -> bool {
+    rf_scene::clips(node) && !node.children.is_empty()
+}
+
 enum Walk<'a> {
     /// A node to draw, with its local-to-screen transform; its children follow.
     Node(Affine, &'a Node),
-    /// After the children of a node that `needs_layer`.
+    /// After the children of a node whose visit asked for it (`Opened::after`), inside its
+    /// layer and outside its clip.
+    After(Affine, &'a Node),
+    /// Pops what a visit opened: after the children, first the clip, then the layer.
     End,
 }
 
-/// Visits every visible node of `page` back to front (parents before children) with its
-/// local-to-screen transform; the page itself is not drawn. Nodes with zero layer opacity
-/// are skipped with their subtree. Iterative, so deep trees cannot overflow the stack.
-fn walk<'a>(doc: &'a Document, page: NodeId, view: &Viewport, mut visit: impl FnMut(Walk<'a>)) {
-    enum Item {
+/// What a `Walk::Node` visit opened, closed after the node's children.
+#[derive(Default)]
+struct Opened {
+    /// A layer (opacity, blend mode).
+    layer: bool,
+    /// A clip layer for the children.
+    clip: bool,
+    /// Visit the node again (`Walk::After`) after its children.
+    after: bool,
+    /// Visit the children at all.
+    descend: bool,
+}
+
+/// Visits the visible subtrees of `roots` (children of a node whose local-to-screen
+/// transform is `base`) back to front, parents before children, with each node's
+/// local-to-screen transform. Nodes with zero layer opacity are skipped with their subtree.
+/// Iterative, so deep trees cannot overflow the stack.
+fn walk<'a>(doc: &'a Document, roots: &[NodeId], base: Affine, mut visit: impl FnMut(Walk<'a>) -> Opened) {
+    enum Item<'a> {
         Visit(NodeId, Affine),
+        After(Affine, &'a Node),
         End,
     }
-    let Some(root) = doc.get(page) else { return };
-    let base = view.to_affine() * rf_scene::world_transform(doc, page).unwrap_or(Affine::IDENTITY);
-    let mut stack: Vec<Item> = root.children.iter().rev().map(|c| Item::Visit(*c, base)).collect();
+    let mut stack: Vec<Item> = roots.iter().rev().map(|c| Item::Visit(*c, base)).collect();
     while let Some(item) = stack.pop() {
         match item {
             Item::Visit(id, parent) => {
@@ -152,13 +241,26 @@ fn walk<'a>(doc: &'a Document, page: NodeId, view: &Viewport, mut visit: impl Fn
                     continue;
                 }
                 let t = parent * node.transform;
-                visit(Walk::Node(t, node));
-                if needs_layer(node) {
+                let opened = visit(Walk::Node(t, node));
+                if opened.layer {
                     stack.push(Item::End);
                 }
-                stack.extend(node.children.iter().rev().map(|c| Item::Visit(*c, t)));
+                if opened.after {
+                    stack.push(Item::After(t, node));
+                }
+                if opened.clip {
+                    stack.push(Item::End);
+                }
+                if opened.descend {
+                    stack.extend(node.children.iter().rev().map(|c| Item::Visit(*c, t)));
+                }
             }
-            Item::End => visit(Walk::End),
+            Item::After(t, node) => {
+                visit(Walk::After(t, node));
+            }
+            Item::End => {
+                visit(Walk::End);
+            }
         }
     }
 }
@@ -167,3 +269,5 @@ fn walk<'a>(doc: &'a Document, page: NodeId, view: &Viewport, mut visit: impl Fn
 mod tests;
 #[cfg(test)]
 mod stroke_tests;
+#[cfg(test)]
+mod clip_tests;

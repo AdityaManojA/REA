@@ -59,6 +59,15 @@ pub use paint::{
     MIN_GRADIENT_STOPS,
 };
 
+mod effect;
+pub use effect::{
+    blur_reach, effects_bounds, valid_effects, Effect, EffectKind, MAX_EFFECTS, MAX_EFFECT_BLUR, MAX_EFFECT_OFFSET,
+    MAX_EFFECT_SPREAD,
+};
+
+mod structure;
+pub use structure::{Constraint, Constraints};
+
 mod stroke;
 pub use stroke::{
     effective_align, format_dashes, is_open_path, parse_dashes, stroke_contains, stroke_outline, stroke_parts,
@@ -322,6 +331,18 @@ pub struct Node {
     /// here (their document-wide guides go to the first page).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// Frames only: children are drawn and hit only inside the frame's (rounded) outline.
+    /// New frames clip; frames in files written before this field existed do not (they
+    /// look as they did).
+    #[serde(default, skip_serializing_if = "structure::is_false")]
+    pub clips_content: bool,
+    /// How the node follows its parent frame's resize. Left and top when missing.
+    #[serde(default, skip_serializing_if = "Constraints::is_default")]
+    pub constraints: Constraints,
+    /// Shadows and blurs, at most `MAX_EFFECTS`. Files written before this field existed
+    /// load with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
 }
 
 impl Node {
@@ -597,6 +618,9 @@ impl Document {
             export_settings: Vec::new(),
             layout_grid: None,
             guides: Vec::new(),
+            clips_content: n.kind == NodeKind::Frame,
+            constraints: Constraints::default(),
+            effects: Vec::new(),
         }
     }
 
