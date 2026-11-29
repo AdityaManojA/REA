@@ -186,7 +186,13 @@ class Runner:
         user32.SetForegroundWindow(hwnd)
         time.sleep(0.6)
         rect = wintypes.RECT()
-        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        # The visible frame, without the invisible resize border that GetWindowRect
+        # includes (that border would show a strip of whatever is behind the window).
+        DWMWA_EXTENDED_FRAME_BOUNDS = 9
+        got = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(rect), ctypes.sizeof(rect))
+        if got != 0:
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
         box = (max(rect.left, 0), max(rect.top, 0), rect.right, rect.bottom)
         if box[2] - box[0] < 50 or box[3] - box[1] < 50:
             return self.report(req, "failed", reason="the rf window is too small or off screen")
