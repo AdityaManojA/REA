@@ -93,6 +93,46 @@ Vector networks, variable-width strokes, pencil and brush tools, glass, noise an
 effects, video fills, a `.fig` importer (undocumented format; legal question open),
 scripting and plugins.
 
+## External crates to evaluate later
+
+[craft-libs](https://github.com/storytold/craft-libs) (MIT / Apache-2.0) — Rust workspace of shared libraries for design apps. Worth revisiting when the features they cover come up:
+
+| Crate | What it does | When to evaluate |
+|---|---|---|
+| `craft-pdf` | PDF parsing, rasterization, guarded authoring | Wave 5 — PDF export (currently missing from export settings) |
+| `craft-print` | CUPS and Windows printing with printer discovery | Post-wave 5 — print support |
+| `craft-atomic` | Crash-safe file writes with fsync and lock retry | Post-wave 5 — hardening `.rf` saves |
+
+[VectorCraft](https://github.com/storytold/vectorcraft) (MIT / Apache-2.0) — open-source Rust vector illustration app (Illustrator-class, not Figma-class). Different product and UI, but lower-level code may be extractable:
+
+| Area | What they have | rf gap it fills | When to evaluate |
+|---|---|---|---|
+| Exact curve booleans | Boolean ops on curves without flattening | rf flattens to polylines and refits (~0.02 unit error) | Now / wave 5 — biggest precision issue |
+| PDF export | Full PDF writing | rf has no PDF export | Wave 5 — export settings |
+| Bidi text | Full Hebrew/Arabic bidirectional layout | rf bidi is basic | Wave 5 or post — text improvements |
+| AI/EPS import | Opens `.ai` and EPS files | rf can't open Illustrator files | Post-wave 5 — file interchange |
+| DXF import/export | Opens and writes DXF (CAD exchange) | rf has no CAD format support | Post-wave 5 — if users need it |
+| PSD export | Writes `.psd` files | rf can't export to Photoshop | Post-wave 5 — file interchange |
+| Affinity import | Opens `.afdesign`, `.afpub`, `.afphoto` | rf can't open Affinity files | Post-wave 5 — file interchange |
+| SVG coverage | Broader SVG import (text, clips, masks, filters, patterns) | rf skips these on SVG import | Wave 5 — SVG fidelity |
+
+[FigCraft](https://github.com/storytold/figcraft) (MIT / Apache-2.0) — open-source Rust interface design and prototyping tool, the same product category as rf (alpha, ~2.3k commits). The closest reference project; check it before building each remaining feature:
+
+| Area | What they have | rf gap it fills | When to evaluate |
+|---|---|---|---|
+| Exact booleans | `linesweeper` crate | Replaces rf's flatten-and-refit `i_overlay` path; a standalone crate, so likely the easiest win on this list | Now — known technical risk |
+| Dev Mode | Measurements and inspect | Inspect panel | Wave 5 |
+| Prototypes | Prototype links and preview | Click-through preview | Wave 5 |
+| PDF export | PDF import and export | No PDF export | Wave 5 |
+| Figma REST API JSON import | Reads designs exported through Figma's public API | No way to bring Figma work into rf; documented format, so a cleaner legal footing than `.fig` | Post-wave 5 — interchange |
+| `.fig` import | Best-effort clean-room reader | rf's `.fig` importer is lowest priority with a legal question open; their approach is a reference | Post-wave 5 |
+| Vector networks | Vector networks | rf allows one path per vector node | Lowest priority item |
+| Variants and component properties | Components with variants | rf has minimal variants; component properties planned | Post-wave 5 |
+| Command registry | One registry of 400+ commands shared by UI, CLI, JSON control channel and MCP | rf's MCP tools and UI actions are separate code paths | Architecture idea — when the MCP surface grows |
+| Text shaping | `skrifa` + `HarfRust` | Alternative if parley's shaping or bidi falls short | If text bugs appear |
+| Accessibility | AccessKit on desktop | rf has none | Post-wave 5 |
+| Plugins | Sandboxed WebAssembly plugins | Scripting and plugins are lowest priority | Lowest priority |
+
 ## Known technical risks
 
 - Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
