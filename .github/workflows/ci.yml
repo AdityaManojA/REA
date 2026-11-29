@@ -48,6 +48,6 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # Hosted runners have no GPU: leave out the tests that render on one (see release.yml).
+      # Hosted runners render on a software adapter: run tests one at a time so only one device exists.
       - name: Test
-        run: cargo test --workspace --locked -- --skip offscreen --skip exports_the_bounds_region --skip speaks_mcp_over_stdio
+        run: cargo test --workspace --locked -- --test-threads=1

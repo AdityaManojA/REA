@@ -10,7 +10,7 @@ pub use demo::demo_document;
 pub use fonts::{font_families, FontFamilyInfo, DEFAULT_FAMILY};
 pub use overlay::{build_overlay, Draft, Overlay, HANDLE_PX, SELECTION_BLUE};
 pub use text::{measure_text, TextLayout, TextLayouter};
-pub use gpu::{render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
+pub use gpu::{offscreen_device, render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
 
 use kurbo::Affine;
 use rf_model::{local_path, Document, Node, NodeProps, Paint};

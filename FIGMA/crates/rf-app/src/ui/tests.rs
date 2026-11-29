@@ -105,25 +105,17 @@ fn layer_rows_select_and_undo_is_disabled_without_history() {
 
 // ---- off-screen GPU frame ----
 
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    let mut f = std::pin::pin!(f);
-    loop {
-        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-        std::thread::yield_now();
-    }
-}
-
 #[test]
 fn one_ui_frame_draws_through_egui_wgpu_offscreen() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-        eprintln!("skipped: no GPU adapter");
-        return;
+    // The device the app itself would open (same adapter choice and device options).
+    let (device, queue) = match rf_render::offscreen_device(rf_render::BackendChoice::Auto) {
+        Ok(d) => d,
+        Err(rf_render::RenderError::NoAdapter(_)) => {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        }
+        Err(e) => panic!("{e}"),
     };
-    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
     let (w, h) = (640u32, 400u32);
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = device.create_texture(&wgpu::TextureDescriptor {

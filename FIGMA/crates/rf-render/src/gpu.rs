@@ -89,36 +89,86 @@ struct Gpu {
     vello: vello::Renderer,
 }
 
+/// PCI vendor id of Intel GPUs.
+const INTEL: u32 = 0x8086;
+
+/// wgpu 30's Vulkan backend makes older Intel Windows drivers (`igvk64.dll`, e.g. HD Graphics
+/// 530 / UHD 620 / UHD 630) crash with an access violation inside `request_device`: it creates
+/// a descriptor pool with no pool sizes for an empty bind group layout (gfx-rs/wgpu#9845,
+/// #11112). The same GPUs work through DX12, so with `Auto` that is used instead.
+fn avoid_vulkan(info: &wgpu::AdapterInfo, backend: BackendChoice) -> bool {
+    backend == BackendChoice::Auto && info.backend == wgpu::Backend::Vulkan && info.vendor == INTEL
+}
+
+/// The same GPU as `adapter` through DX12, if the instance has it (and it can present to `surface`).
+fn dx12_twin(instance: &wgpu::Instance, adapter: &wgpu::Adapter, surface: Option<&wgpu::Surface<'_>>) -> Option<wgpu::Adapter> {
+    let info = adapter.get_info();
+    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12)).into_iter().find(|a| {
+        let i = a.get_info();
+        i.vendor == info.vendor && i.device == info.device && surface.is_none_or(|s| a.is_surface_supported(s))
+    })
+}
+
+/// vello's GPU pipeline stages crash Microsoft's software adapter (WARP, "Microsoft Basic
+/// Render Driver") with an access violation in `d3d10warp.dll` while the work executes; with
+/// its CPU stages (only fine rasterisation left on the device) WARP renders correctly.
+fn needs_cpu_stages(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Dx12 && info.device_type == wgpu::DeviceType::Cpu
+}
+
+/// Picks the adapter (see `first_adapter`) and opens the device. Returns the adapter and
+/// whether it came from the software fallback request.
+fn open_device(
+    instance: &wgpu::Instance,
+    backend: BackendChoice,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<(wgpu::Adapter, bool, wgpu::Device, wgpu::Queue), RenderError> {
+    // First the requested backend(s) with a real GPU; if none, once more allowing a software
+    // adapter (e.g. WARP on Windows) so the app still starts on machines without a usable GPU.
+    let (mut adapter, fallback) = first_adapter(|force_fallback_adapter| {
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter,
+            compatible_surface: surface,
+            ..Default::default()
+        }))
+        .ok()
+    })
+    .ok_or(RenderError::NoAdapter(backend))?;
+    if cfg!(windows) && avoid_vulkan(&adapter.get_info(), backend) {
+        if let Some(dx12) = dx12_twin(instance, &adapter, surface) {
+            adapter = dx12;
+        }
+    }
+    let wanted = wgpu::Features::CLEAR_TEXTURE | wgpu::Features::PIPELINE_CACHE;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("rf"),
+        required_features: adapter.features() & wanted,
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .map_err(|e| RenderError::Device(e.to_string()))?;
+    Ok((adapter, fallback, device, queue))
+}
+
+/// Opens the GPU device the app would use, without a window: for drawing off-screen with
+/// other wgpu renderers (e.g. the UI).
+pub fn offscreen_device(backend: BackendChoice) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let (_, _, device, queue) = open_device(&instance(backend, None), backend, None)?;
+    Ok((device, queue))
+}
+
 impl Gpu {
     fn new(
         instance: &wgpu::Instance,
         backend: BackendChoice,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, RenderError> {
-        // First the requested backend(s) with a real GPU; if none, once more allowing a software
-        // adapter (e.g. WARP on Windows) so the app still starts on machines without a usable GPU.
-        let (adapter, fallback) = first_adapter(|force_fallback_adapter| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter,
-                compatible_surface: surface,
-                ..Default::default()
-            }))
-            .ok()
-        })
-        .ok_or(RenderError::NoAdapter(backend))?;
-        let wanted = wgpu::Features::CLEAR_TEXTURE | wgpu::Features::PIPELINE_CACHE;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("rf"),
-            required_features: adapter.features() & wanted,
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .map_err(|e| RenderError::Device(e.to_string()))?;
+        let (adapter, fallback, device, queue) = open_device(instance, backend, surface)?;
         let vello = vello::Renderer::new(
             &device,
             RendererOptions {
-                use_cpu: false,
+                use_cpu: needs_cpu_stages(&adapter.get_info()),
                 antialiasing_support: AaSupport::area_only(),
                 num_init_threads: None,
                 pipeline_cache: None,
@@ -391,7 +441,44 @@ pub fn render_offscreen(
 
 #[cfg(test)]
 mod adapter_tests {
-    use super::first_adapter;
+    use super::{avoid_vulkan, first_adapter, needs_cpu_stages, BackendChoice};
+    use vello::wgpu::{AdapterInfo, Backend, DeviceType};
+
+    fn info(name: &str, vendor: u32, device_type: DeviceType, backend: Backend) -> AdapterInfo {
+        AdapterInfo {
+            name: name.into(),
+            vendor,
+            device: 0,
+            device_type,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+            subgroup_min_size: 4,
+            subgroup_max_size: 4,
+            transient_saves_memory: None,
+            limit_bucket: None,
+        }
+    }
+
+    #[test]
+    fn intel_vulkan_is_avoided_only_when_the_backend_is_left_to_us() {
+        let intel_vk = info("Intel(R) HD Graphics 530", 0x8086, DeviceType::IntegratedGpu, Backend::Vulkan);
+        assert!(avoid_vulkan(&intel_vk, BackendChoice::Auto));
+        assert!(!avoid_vulkan(&intel_vk, BackendChoice::Vulkan));
+        let nvidia_vk = info("NVIDIA GeForce GTX 1060", 0x10de, DeviceType::DiscreteGpu, Backend::Vulkan);
+        assert!(!avoid_vulkan(&nvidia_vk, BackendChoice::Auto));
+        let intel_dx12 = info("Intel(R) HD Graphics 530", 0x8086, DeviceType::IntegratedGpu, Backend::Dx12);
+        assert!(!avoid_vulkan(&intel_dx12, BackendChoice::Auto));
+    }
+
+    #[test]
+    fn only_warp_gets_vellos_cpu_stages() {
+        assert!(needs_cpu_stages(&info("Microsoft Basic Render Driver", 0x1414, DeviceType::Cpu, Backend::Dx12)));
+        // llvmpipe (Linux software GL) keeps the GPU stages, which work there.
+        assert!(!needs_cpu_stages(&info("llvmpipe", 0x10005, DeviceType::Cpu, Backend::Gl)));
+        assert!(!needs_cpu_stages(&info("NVIDIA GeForce GTX 1060", 0x10de, DeviceType::DiscreteGpu, Backend::Dx12)));
+    }
 
     #[test]
     fn real_gpu_is_preferred_and_fallback_is_not_asked_for() {
