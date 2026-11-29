@@ -99,12 +99,9 @@ pub fn font_families() -> &'static [FontFamilyInfo] {
 
 /// The listing for `font_families`, from a collection with the bundled fonts registered.
 pub(crate) fn families_of(collection: &mut Collection, bundled: &[String]) -> Vec<FontFamilyInfo> {
-    let mut system: BTreeMap<String, String> = BTreeMap::new();
-    for name in collection.family_names() {
-        if !bundled.iter().any(|b| b.eq_ignore_ascii_case(name)) {
-            system.entry(name.to_lowercase()).or_insert_with(|| name.to_owned());
-        }
-    }
+    let names: Vec<String> = collection.family_names().filter(|n| !bundled.iter().any(|b| b.eq_ignore_ascii_case(n))).map(str::to_owned).collect();
+    let named = names.into_iter().filter_map(|n| collection.family_id(&n).map(|id| (id, n))).collect();
+    let system: BTreeMap<String, String> = one_name_per_family(named).into_iter().map(|n| (n.to_lowercase(), n)).collect();
     let mut out = Vec::new();
     for (name, is_bundled) in bundled.iter().map(|n| (n, true)).chain(system.values().map(|n| (n, false))) {
         let Some(family) = collection.family_by_name(name) else { continue };
@@ -125,6 +122,21 @@ pub(crate) fn families_of(collection: &mut Collection, bundled: &[String]) -> Ve
         out.push(FontFamilyInfo { name: name.clone(), bundled: is_bundled, has_italic, weights });
     }
     out
+}
+
+/// One name for each family. The system lists a family under every name it has (often an
+/// English one and one in the font's own script); a plain-ASCII name wins because the
+/// interface font can always show it.
+fn one_name_per_family<I: PartialEq>(named: Vec<(I, String)>) -> Vec<String> {
+    let mut kept: Vec<(I, String)> = Vec::new();
+    for (id, name) in named {
+        match kept.iter_mut().find(|(k, _)| *k == id) {
+            Some((_, have)) if !have.is_ascii() && name.is_ascii() => *have = name,
+            Some(_) => {}
+            None => kept.push((id, name)),
+        }
+    }
+    kept.into_iter().map(|(_, n)| n).collect()
 }
 
 /// `w` rounded to the nearest of 100, 200, … 900.
@@ -169,6 +181,12 @@ mod tests {
 
     fn blob_of(file: usize) -> (u64, u32) {
         (blobs()[file].id(), 0)
+    }
+
+    #[test]
+    fn a_family_listed_under_two_names_keeps_its_ascii_one() {
+        let named = vec![(1, "ＭＳ ゴシック".to_string()), (2, "Arial".to_string()), (1, "MS Gothic".to_string()), (3, "宋体".to_string()), (2, "Arial Alt".to_string())];
+        assert_eq!(one_name_per_family(named), ["MS Gothic", "Arial", "宋体"]);
     }
 
     #[test]
