@@ -36,8 +36,6 @@ const TOOL_BUTTON: f32 = 32.0;
 const RIGHT_PANEL_W: f32 = 248.0;
 const ROW_H: f32 = 20.0;
 const INDENT: f32 = 12.0;
-/// Fill given when the fill checkbox is turned on (the editor's default shape grey).
-const DEFAULT_FILL: Color = Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 };
 
 fn apply_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -80,16 +78,22 @@ pub struct ToolButton {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Arrow,
+    Frame,
     Rectangle,
     Ellipse,
+    Polygon,
+    Star,
     Line,
     Text,
 }
 
 pub const TOOLS: &[ToolButton] = &[
     ToolButton { tool: Tool::Select, name: "Select", shortcut: "V", icon: Icon::Arrow },
+    ToolButton { tool: Tool::Frame, name: "Frame", shortcut: "F", icon: Icon::Frame },
     ToolButton { tool: Tool::Rectangle, name: "Rectangle", shortcut: "R", icon: Icon::Rectangle },
     ToolButton { tool: Tool::Ellipse, name: "Ellipse", shortcut: "O", icon: Icon::Ellipse },
+    ToolButton { tool: Tool::Polygon, name: "Polygon", shortcut: "", icon: Icon::Polygon },
+    ToolButton { tool: Tool::Star, name: "Star", shortcut: "", icon: Icon::Star },
     ToolButton { tool: Tool::Line, name: "Line", shortcut: "L", icon: Icon::Line },
     ToolButton { tool: Tool::Text, name: "Text", shortcut: "T", icon: Icon::Text },
 ];
@@ -104,8 +108,26 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             p.add(Shape::convex_polygon(vec![at(0.15, 0.0), at(0.85, 0.62), at(0.15, 0.85)], color, Stroke::NONE));
             p.add(Shape::closed_line(pts, s));
         }
+        Icon::Frame => {
+            for f in [0.3, 0.7] {
+                let (x, y) = (r.left() + r.width() * f, r.top() + r.height() * f);
+                p.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], s);
+                p.line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], s);
+            }
+        }
         Icon::Rectangle => _ = p.rect_stroke(r, 1.0, s, StrokeKind::Middle),
         Icon::Ellipse => _ = p.circle_stroke(r.center(), r.width() / 2.0, s),
+        Icon::Polygon | Icon::Star => {
+            let (n, inner) = if icon == Icon::Star { (10, 0.45) } else { (3, 1.0) };
+            let pts = (0..n)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / n as f32;
+                    let k = if i % 2 == 1 { inner } else { 1.0 } * r.width() / 2.0;
+                    r.center() + egui::vec2(a.cos(), a.sin()) * k
+                })
+                .collect();
+            p.add(Shape::closed_line(pts, s));
+        }
         Icon::Line => _ = p.line_segment([r.left_bottom(), r.right_top()], s),
         Icon::Text => {
             p.line_segment([r.left_top(), r.right_top()], s);
@@ -294,7 +316,8 @@ fn toolbar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             };
             ui.painter().rect_filled(rect, 4.0, bg);
             paint_icon(ui.painter(), rect, t.icon, if active { Color32::WHITE } else { TEXT });
-            if resp.on_hover_text(format!("{} ({})", t.name, t.shortcut)).clicked() {
+            let tip = if t.shortcut.is_empty() { t.name.to_owned() } else { format!("{} ({})", t.name, t.shortcut) };
+            if resp.on_hover_text(tip).clicked() {
                 out.push(Action::Tool(t.tool));
             }
         }
@@ -322,7 +345,8 @@ fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
 }
 
 /// Shown in the properties panel when nothing is selected.
-const HINT: &str = "V select · R rectangle · O ellipse · L line · T text\n\
+const HINT: &str = "V select · F frame · R rectangle · O ellipse · L line · T text\n\
+Shapes: Shift draws squares and circles, Alt from the centre\n\
 Click selects (a group as a whole), Shift+click adds,\n\
 Ctrl+click the deepest layer, drag on empty canvas = marquee\n\
 Double-click or Enter steps into a group; Esc / Shift+Enter out\n\
@@ -333,7 +357,7 @@ Del delete · arrows nudge · Ctrl+D duplicate · Ctrl+A all\n\
 Ctrl+G group · Ctrl+Shift+G ungroup · ] [ front / back\n\
 Ctrl+] / Ctrl+[ forward / backward · Shift+H / V flip\n\
 Alt+A D W S align left right top bottom · Alt+H / V centres\n\
-Ctrl+Z / Ctrl+Y undo / redo · 1–6 fill colour\n\
+Ctrl+Z / Ctrl+Y undo / redo · 1–9, 0 opacity 10–100%\n\
 Space+drag or middle drag pan · Ctrl+wheel zoom\n\
 Ctrl+0 100% · Ctrl+1 fit · Ctrl+= / Ctrl+- zoom";
 
@@ -470,49 +494,75 @@ fn properties(ui: &mut Ui, s: &Summary, focus_text: bool, out: &mut Vec<Action>)
             out.extend(number(ui, r, mixed, 0.5, 0.0, |v, dragging| Action::Paint { edit: PaintEdit::Radius(v), dragging }));
         }
     });
+    shape_section(ui, s, out);
     if let Some((id, props)) = &s.text {
         text_section(ui, *id, props, focus_text, out);
     }
 
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new("Fill").strong());
-    ui.horizontal(|ui| {
-        let on = matches!(s.fill, Value::Same(Some(_)));
-        let mut checked = on;
-        let cb = egui::Checkbox::new(&mut checked, "").indeterminate(s.fill == Value::Mixed);
-        if ui.add(cb).changed() {
-            let edit = PaintEdit::FillOn(checked.then_some(DEFAULT_FILL));
-            out.push(Action::Paint { edit, dragging: false });
-        }
-        match s.fill {
-            Value::Same(Some(c)) => out.extend(colour(ui, c, PaintEdit::Fill)),
-            Value::Mixed => {
-                ui.label(egui::RichText::new("Mixed").color(TEXT_WEAK));
-            }
-            _ => {}
-        }
-    });
+    paint_panel::appearance(ui, &s.appearance, out);
+}
 
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new("Stroke").strong());
-    ui.horizontal(|ui| {
-        let mut on = s.stroke_on == Value::Same(true);
-        let cb = egui::Checkbox::new(&mut on, "").indeterminate(s.stroke_on == Value::Mixed);
-        if ui.add(cb).changed() {
-            out.push(Action::Paint { edit: PaintEdit::StrokeOn(on), dragging: false });
+/// Independent corner radii (behind a toggle) and polygon / star counts and ratio.
+fn shape_section(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
+    if let Value::Same(radii) = s.radii {
+        let key = egui::Id::unique("rf-independent-corners");
+        let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        let r = ui.toggle_value(&mut open, "Independent corners");
+        test_rect(ui, "corners", r.rect);
+        ui.data_mut(|d| d.insert_temp(key, open));
+        if open {
+            egui::Grid::new("rf-corners").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
+                for (i, label) in ["TL", "TR", "BR", "BL"].into_iter().enumerate() {
+                    ui.label(egui::RichText::new(label).color(TEXT_WEAK));
+                    let edit = |v, dragging| {
+                        let mut new = radii;
+                        new[i] = v;
+                        Action::Paint { edit: PaintEdit::Radii(new), dragging }
+                    };
+                    let r = number_with_rect(ui, radii[i], false, 0.5, 0.0, edit, out);
+                    test_rect(ui, &format!("corner {i}"), r);
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
         }
-        if s.stroke_on != Value::Same(false) {
-            match s.stroke_color {
-                Value::Same(c) => out.extend(colour(ui, c, PaintEdit::StrokeColor)),
-                _ => _ = ui.label(egui::RichText::new("Mixed").color(TEXT_WEAK)),
-            }
-            let (w, mixed) = match s.stroke_width {
-                Value::Same(w) => (w, false),
-                _ => (1.0, true),
+    }
+    if s.point_count == Value::None {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Count").color(TEXT_WEAK));
+        let (n, mixed) = match s.point_count {
+            Value::Same(n) => (f64::from(n), false),
+            _ => (5.0, true),
+        };
+        let edit = |v: f64, dragging| Action::Paint { edit: PaintEdit::PointCount(v.round().clamp(3.0, 60.0) as u32), dragging };
+        let r = number_with_rect(ui, n, mixed, 0.1, f64::from(rf_model::MIN_POINT_COUNT), edit, out);
+        test_rect(ui, "count", r);
+        if s.star_ratio != Value::None {
+            ui.label(egui::RichText::new("Ratio").color(TEXT_WEAK));
+            let (v, mixed) = match s.star_ratio {
+                Value::Same(v) => (v, false),
+                _ => (0.5, true),
             };
-            out.extend(number(ui, w, mixed, 0.1, 0.0, |v, dragging| Action::Paint { edit: PaintEdit::StrokeWidth(v), dragging }));
+            let edit = |v: f64, dragging| Action::Paint { edit: PaintEdit::StarRatio(v), dragging };
+            let r = number_with_rect(ui, v, mixed, 0.005, rf_model::MIN_STAR_RATIO, edit, out);
+            test_rect(ui, "ratio", r);
         }
     });
+}
+
+/// `number`, pushing its action into `out` and returning the field's rect.
+fn number_with_rect(ui: &mut Ui, value: f64, mixed: bool, speed: f64, min: f64, on_change: impl FnOnce(f64, bool) -> Action, out: &mut Vec<Action>) -> Rect {
+    let mut v = value;
+    let mut dv = DragValue::new(&mut v).speed(speed).range(min..=f64::MAX).max_decimals(2).update_while_editing(false);
+    if mixed {
+        dv = dv.custom_formatter(|_, _| "Mixed".to_string());
+    }
+    let resp = ui.add_sized([64.0, 20.0], dv);
+    out.extend((resp.changed() && v != value).then(|| on_change(v, resp.dragged())));
+    resp.rect
 }
 
 /// Content, font size and alignment of the single selected text node. The field's focus
@@ -543,13 +593,103 @@ fn text_section(ui: &mut Ui, id: NodeId, props: &TextProps, focus: bool, out: &m
         ui.label(egui::RichText::new("Size").color(TEXT_WEAK));
         let edit = |v, dragging| Action::TextStyle { id, edit: TextEdit::FontSize(v), dragging };
         out.extend(number(ui, props.font_size, false, 0.5, rf_model::MIN_FONT_SIZE, edit));
-        for (align, label) in [(TextAlign::Left, "Left"), (TextAlign::Center, "Centre"), (TextAlign::Right, "Right")] {
-            if ui.selectable_label(props.align == align, label).clicked() && props.align != align {
-                out.push(Action::TextStyle { id, edit: TextEdit::Align(align), dragging: false });
+        ui.label(egui::RichText::new("Letter").color(TEXT_WEAK)).on_hover_text("Letter spacing");
+        let edit = |v: f64, dragging| Action::TextStyle { id, edit: TextEdit::LetterSpacing(v as f32), dragging };
+        let r = number_with_rect(ui, f64::from(props.letter_spacing), false, 0.1, -f64::from(rf_model::MAX_SPACING), edit, out);
+        test_rect(ui, "letter", r);
+    });
+    text_layout_rows(ui, id, props, out);
+    typography(ui, id, props, out);
+}
+
+/// One row of mutually exclusive choices; a click on another one becomes a text style.
+fn choices<T: Copy + PartialEq>(ui: &mut Ui, label: &str, id: NodeId, current: T, items: &[(T, &str, &str)], edit: impl Fn(T) -> TextEdit, out: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).color(TEXT_WEAK));
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for &(value, text, key) in items {
+            let r = ui.selectable_label(current == value, text);
+            test_rect(ui, key, r.rect);
+            if r.clicked() && current != value {
+                out.push(Action::TextStyle { id, edit: edit(value), dragging: false });
             }
         }
     });
-    typography(ui, id, props, out);
+}
+
+/// Alignment, line height, paragraph spacing, case, decoration, vertical alignment and
+/// auto-resize mode of the single selected text node.
+fn text_layout_rows(ui: &mut Ui, id: NodeId, props: &TextProps, out: &mut Vec<Action>) {
+    use rf_model::{LineHeight, TextAutoResize as R, TextCase as C, TextVerticalAlign as V};
+    let aligns = [(TextAlign::Left, "Left", "align left"), (TextAlign::Center, "Centre", "align centre"), (TextAlign::Right, "Right", "align right"), (TextAlign::Justify, "Justify", "align justify")];
+    choices(ui, "Align", id, props.align, &aligns, TextEdit::Align, out);
+    // Line height: a value (Auto shows "Auto") and its unit; a unit change converts.
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Line").color(TEXT_WEAK)).on_hover_text("Line height");
+        let fs = props.font_size as f32;
+        let (mut v, auto) = match props.line_height {
+            LineHeight::Auto => (fs * 1.2, true),
+            LineHeight::Px(v) | LineHeight::Percent(v) => (v, false),
+        };
+        let start = v;
+        let mut dv = DragValue::new(&mut v).speed(0.5).range(1.0..=1000.0).max_decimals(1).update_while_editing(false);
+        if auto {
+            dv = dv.custom_formatter(|_, _| "Auto".to_string());
+        }
+        let r = ui.add_sized([56.0, 20.0], dv);
+        test_rect(ui, "line value", r.rect);
+        if r.changed() && v != start {
+            let lh = if matches!(props.line_height, LineHeight::Percent(_)) { LineHeight::Percent(v) } else { LineHeight::Px(v) };
+            out.push(Action::TextStyle { id, edit: TextEdit::LineHeight(lh), dragging: r.dragged() });
+        }
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let px = match props.line_height {
+            LineHeight::Auto => (fs * 1.2).round(),
+            LineHeight::Px(v) => v,
+            LineHeight::Percent(p) => (p * fs / 100.0).round(),
+        };
+        let units = [(LineHeight::Auto, "Auto", "line auto"), (LineHeight::Percent((px / fs * 100.0).round()), "%", "line %"), (LineHeight::Px(px), "px", "line px")];
+        for (lh, text, key) in units {
+            let on = std::mem::discriminant(&lh) == std::mem::discriminant(&props.line_height);
+            let r = ui.selectable_label(on, text);
+            test_rect(ui, key, r.rect);
+            if r.clicked() && !on {
+                out.push(Action::TextStyle { id, edit: TextEdit::LineHeight(lh), dragging: false });
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Paragraph").color(TEXT_WEAK)).on_hover_text("Space between paragraphs");
+        let edit = |v: f64, dragging| Action::TextStyle { id, edit: TextEdit::ParagraphSpacing(v as f32), dragging };
+        let r = number_with_rect(ui, f64::from(props.paragraph_spacing), false, 0.5, 0.0, edit, out);
+        test_rect(ui, "paragraph", r);
+    });
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Case").color(TEXT_WEAK));
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for (c, text, key, tip) in [(C::Original, "—", "case original", "As typed"), (C::Upper, "AB", "case upper", "Upper case"), (C::Lower, "ab", "case lower", "Lower case"), (C::Title, "Ab", "case title", "Title case")] {
+            let r = ui.selectable_label(props.case == c, text).on_hover_text(tip);
+            test_rect(ui, key, r.rect);
+            if r.clicked() && props.case != c {
+                out.push(Action::TextStyle { id, edit: TextEdit::Case(c), dragging: false });
+            }
+        }
+        ui.add_space(6.0);
+        let r = ui.selectable_label(props.underline, egui::RichText::new("U").underline()).on_hover_text("Underline");
+        test_rect(ui, "underline", r.rect);
+        if r.clicked() {
+            out.push(Action::TextStyle { id, edit: TextEdit::Underline(!props.underline), dragging: false });
+        }
+        let r = ui.selectable_label(props.strikethrough, egui::RichText::new("S").strikethrough()).on_hover_text("Strikethrough");
+        test_rect(ui, "strikethrough", r.rect);
+        if r.clicked() {
+            out.push(Action::TextStyle { id, edit: TextEdit::Strikethrough(!props.strikethrough), dragging: false });
+        }
+    });
+    let valign = [(V::Top, "Top", "valign top"), (V::Middle, "Middle", "valign middle"), (V::Bottom, "Bottom", "valign bottom")];
+    choices(ui, "Vertical", id, props.vertical_align, &valign, TextEdit::VerticalAlign, out);
+    let modes = [(R::WidthAndHeight, "Auto width", "resize width"), (R::Height, "Auto height", "resize height"), (R::Fixed, "Fixed", "resize fixed")];
+    choices(ui, "Box", id, props.auto_resize, &modes, TextEdit::AutoResize, out);
 }
 
 /// CSS weight steps and their names, for the weight picker.
@@ -939,6 +1079,8 @@ impl Gui {
         (frame, repaint.filter(|d| *d < Duration::from_secs(3600)))
     }
 }
+
+mod paint_panel;
 
 #[cfg(test)]
 mod tests;

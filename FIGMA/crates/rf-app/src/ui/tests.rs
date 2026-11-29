@@ -1,4 +1,5 @@
 use super::*;
+use crate::appearance::{AppearanceEdit, ListKind};
 use egui::{Event, PointerButton, RawInput, Vec2};
 use rf_render::demo_document;
 
@@ -62,7 +63,7 @@ fn toolbar_buttons_select_their_tools_in_order() {
     let m = model(&ed);
     let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
     let mut found = Vec::new();
-    for dy in (0..200).step_by(4) {
+    for dy in (0..300).step_by(4) {
         let at = Pos2::new(TOOLBAR_W / 2.0, canvas.y0 as f32 + dy as f32);
         for a in click(&ctx, &m, at) {
             match a {
@@ -288,7 +289,7 @@ fn lock_icon_in_the_list_locks_and_deselects() {
         let ctx = ctx();
         let m = model(ed);
         let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
-        for y in (canvas.y0 as i32..400).step_by(4) {
+        for y in (canvas.y0 as i32..H as i32).step_by(4) {
             for x in (W as i32 - 40..W as i32).step_by(3) {
                 for a in click(&ctx, &m, Pos2::new(x as f32, y as f32)) {
                     if let Action::SetLocked { id, locked } = a {
@@ -308,27 +309,6 @@ fn lock_icon_in_the_list_locks_and_deselects() {
     assert_eq!(scan(&ed), Some((first.id, false)));
 }
 
-#[test]
-fn fill_checkbox_turns_a_fill_off() {
-    let (mut ed, _) = with_text();
-    let filled = rows(ed.doc()).into_iter().find(|r| ed.doc().get(r.id).is_some_and(|n| !n.fills.is_empty() && r.depth > 0)).unwrap();
-    ed.select_ids(&[filled.id], false);
-    let ctx = ctx();
-    let m = model(&ed);
-    let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
-    let mut found = None;
-    'scan: for y in (canvas.y0 as i32..300).step_by(3) {
-        for x in [8, 12, 16, 20] {
-            for a in click(&ctx, &m, Pos2::new(canvas.x1 as f32 + x as f32, y as f32)) {
-                if let Action::Paint { edit: PaintEdit::FillOn(on), dragging: false } = a {
-                    found = Some(on);
-                    break 'scan;
-                }
-            }
-        }
-    }
-    assert_eq!(found, Some(None));
-}
 
 // ---- typography: family, weight, italic ----
 
@@ -530,4 +510,204 @@ fn entered_group_is_outlined_on_the_canvas() {
         _ => false,
     });
     assert!(outlined);
+}
+
+/// Text layout controls, corner radii and polygon/star fields of the properties panel.
+mod text_controls;
+
+// ---- appearance: fill / stroke lists, layer opacity, blend ----
+
+/// Tall enough for a gradient's stops editor.
+const TALL: f32 = 1400.0;
+
+fn tall_frame(ctx: &egui::Context, m: &Model, events: Vec<Event>) -> Vec<Action> {
+    let mut out = None;
+    let mut full = ctx.run_ui(raw(egui::vec2(W, TALL), events), |ui| out = Some(panels(ui, m)));
+    release_button_focus(ctx);
+    full.textures_delta.clear();
+    out.unwrap().actions
+}
+
+/// Clicks `key`'s widget; returns the actions without `EndGesture`.
+fn tall_click(ed: &Editor, ctx: &egui::Context, key: &str) -> Vec<Action> {
+    let m = model(ed);
+    tall_frame(ctx, &m, vec![]);
+    let at = rect_of(ctx, key).unwrap_or_else(|| panic!("no widget {key}")).center();
+    let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut acts = tall_frame(ctx, &m, vec![Event::PointerMoved(at), press(true)]);
+    acts.extend(tall_frame(ctx, &m, vec![press(false)]));
+    acts.retain(|a| *a != Action::EndGesture);
+    acts
+}
+
+/// Drags `key`'s widget `dx` pixels in a few moves; returns its actions.
+fn tall_drag(ed: &Editor, ctx: &egui::Context, key: &str, dx: f32) -> Vec<Action> {
+    let m = model(ed);
+    tall_frame(ctx, &m, vec![]);
+    let at = rect_of(ctx, key).unwrap_or_else(|| panic!("no widget {key}")).center();
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut acts = tall_frame(ctx, &m, vec![Event::PointerMoved(at), button(at, true)]);
+    for step in 1..=4 {
+        let p = at + Vec2::new(dx * step as f32 / 4.0, 0.0);
+        acts.extend(tall_frame(ctx, &m, vec![Event::PointerMoved(p)]));
+    }
+    acts.extend(tall_frame(ctx, &m, vec![button(at + Vec2::new(dx, 0.0), false)]));
+    acts
+}
+
+/// Applies the paint actions as the app does (`EndGesture` ends a gesture); returns how many
+/// undo steps were added.
+fn apply_paint(ed: &mut Editor, acts: &[Action]) -> usize {
+    // Counting the history by undo/redo resets the selection: keep it.
+    let sel = ed.selection().to_vec();
+    let before = undo_depth(ed);
+    ed.select_ids(&sel, false);
+    let mut props = crate::props::Props::default();
+    for a in acts {
+        match a {
+            Action::Paint { edit, dragging } => props.set_paint(ed, *edit, *dragging),
+            Action::EndGesture => props.end(ed),
+            _ => {}
+        }
+    }
+    props.end(ed);
+    undo_depth(ed) - before
+}
+
+/// The demo document with one filled, unstroked rectangle selected.
+fn with_rect() -> (Editor, NodeId) {
+    let mut ed = Editor::new(demo_document());
+    let id = rows(ed.doc())
+        .into_iter()
+        .map(|r| r.id)
+        .find(|id| {
+            let n = ed.doc().get(*id).unwrap();
+            n.kind == NodeKind::RoundedRectangle && n.fills.len() == 1 && n.strokes.is_empty()
+        })
+        .expect("a filled rectangle in the demo");
+    ed.select_ids(&[id], false);
+    (ed, id)
+}
+
+#[test]
+fn fill_list_add_reorder_hide_remove_each_one_step() {
+    let (mut ed, id) = with_rect();
+    let ctx = ctx();
+    let first = ed.doc().get(id).unwrap().fills[0].clone();
+    let fills = |ed: &Editor| ed.doc().get(id).unwrap().fills.clone();
+
+    let acts = tall_click(&ed, &ctx, "fill add");
+    assert_eq!(acts, [Action::Paint { edit: PaintEdit::Appearance(AppearanceEdit::Add(ListKind::Fill)), dragging: false }]);
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(fills(&ed).len(), 2);
+
+    // The bottom fill (index 0) moves up.
+    let acts = tall_click(&ed, &ctx, "fill 0 up");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(fills(&ed)[1], first);
+    assert!(tall_click(&ed, &ctx, "fill 0 down").is_empty(), "the bottom row cannot move down");
+
+    let acts = tall_click(&ed, &ctx, "fill 1 eye");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert!(!fills(&ed)[1].visible());
+
+    let acts = tall_click(&ed, &ctx, "fill 1 remove");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(fills(&ed).len(), 1);
+    assert_ne!(fills(&ed)[0], first);
+}
+
+#[test]
+fn fill_type_to_gradient_then_stops_and_angle() {
+    let (mut ed, id) = with_rect();
+    let ctx = ctx();
+    let paint = |ed: &Editor| ed.doc().get(id).unwrap().fills[0].clone();
+    tall_click(&ed, &ctx, "fill 0 type");
+    let acts = tall_click(&ed, &ctx, "fill 0 type Linear");
+    assert_eq!(acts.len(), 1, "{acts:?}");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(paint(&ed).kind(), rf_model::PaintKind::Linear);
+
+    let acts = tall_click(&ed, &ctx, "fill 0 add stop");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(paint(&ed).gradient().unwrap().stops.len(), 3);
+
+    // Drag the middle stop's offset left: many values, one step.
+    let acts = tall_drag(&ed, &ctx, "fill 0 stop 1", -30.0);
+    assert!(acts.iter().filter(|a| matches!(a, Action::Paint { dragging: true, .. })).count() >= 2, "{acts:?}");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    let o = paint(&ed).gradient().unwrap().stops[1].offset;
+    assert!((0.0..0.45).contains(&o), "offset {o}");
+
+    let acts = tall_drag(&ed, &ctx, "fill 0 angle", 40.0);
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert!(paint(&ed).gradient().unwrap().angle() > 5.0);
+
+    let acts = tall_click(&ed, &ctx, "fill 0 stop 0 remove");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(paint(&ed).gradient().unwrap().stops.len(), 2);
+    assert!(tall_click(&ed, &ctx, "fill 0 stop 0 remove").is_empty(), "two stops are the minimum");
+}
+
+#[test]
+fn paint_and_layer_opacity_fields_and_blend_dropdown() {
+    let (mut ed, id) = with_rect();
+    let ctx = ctx();
+    let acts = tall_drag(&ed, &ctx, "fill 0 opacity", -40.0);
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    let o = ed.doc().get(id).unwrap().fills[0].opacity();
+    assert!(o < 0.8 && o > 0.2, "paint opacity {o}");
+
+    let acts = tall_drag(&ed, &ctx, "layer opacity", -30.0);
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    let o = ed.doc().get(id).unwrap().opacity;
+    assert!(o < 0.9 && o > 0.4, "layer opacity {o}");
+
+    tall_click(&ed, &ctx, "blend");
+    let acts = tall_click(&ed, &ctx, "blend Multiply");
+    assert_eq!(acts, [Action::Paint { edit: PaintEdit::Appearance(AppearanceEdit::Blend(rf_model::BlendMode::Multiply)), dragging: false }]);
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(ed.doc().get(id).unwrap().blend_mode, rf_model::BlendMode::Multiply);
+}
+
+#[test]
+fn stroke_list_add_and_width_and_swatch() {
+    let (mut ed, id) = with_rect();
+    let ctx = ctx();
+    let acts = tall_click(&ed, &ctx, "stroke add");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(ed.doc().get(id).unwrap().strokes.len(), 1);
+    let acts = tall_drag(&ed, &ctx, "stroke 0 width", 30.0);
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert!(ed.doc().get(id).unwrap().strokes[0].width > 1.5);
+    let acts = tall_click(&ed, &ctx, "swatch 2");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    let [r, g, b] = crate::input::PALETTE[2];
+    let want = rf_model::Color { r: f32::from(r) / 255.0, g: f32::from(g) / 255.0, b: f32::from(b) / 255.0, a: 1.0 };
+    assert_eq!(ed.doc().get(id).unwrap().fills, vec![rf_model::Paint::Solid(want)]);
+}
+
+#[test]
+fn mixed_lists_show_mixed_and_plus_replaces_them() {
+    let (mut ed, id) = with_rect();
+    let parent = ed.doc().get(id).unwrap().parent;
+    let other = rows(ed.doc()).into_iter().map(|r| r.id).find(|o| *o != id && ed.doc().get(*o).unwrap().parent == parent).unwrap();
+    ed.select_ids(&[other], false);
+    ed.set_fills(Vec::new());
+    ed.select_ids(&[id, other], false);
+    let ctx = ctx();
+    tall_frame(&ctx, &model(&ed), vec![]);
+    assert!(rect_of(&ctx, "fill 0 eye").is_none(), "no rows for a mixed list");
+    let acts = tall_click(&ed, &ctx, "fill add");
+    assert_eq!(apply_paint(&mut ed, &acts), 1);
+    assert_eq!(ed.doc().get(id).unwrap().fills, ed.doc().get(other).unwrap().fills);
+    assert_eq!(ed.doc().get(id).unwrap().fills.len(), 1);
+}
+
+#[test]
+fn panel_glyphs_exist_in_the_ui_font() {
+    let ctx = ctx();
+    ctx.run_ui(raw(egui::vec2(W, H), vec![]), |_| {}).textures_delta.clear();
+    let missing: String = "+%°–".chars().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&FontId::proportional(12.0), *c))).collect();
+    assert!(missing.is_empty(), "missing glyphs: {missing:?}");
 }

@@ -598,6 +598,28 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
                 let s = (!rng.next().is_multiple_of(3)).then(|| Stroke { paint: Paint::Solid(grey()), width: w });
                 e.set_stroke(s);
             }
+            12 => {
+                // Appearance lists: replace, edit per node, or an over-cap list (ignored).
+                let g = Paint::LinearGradient(rf_model::Gradient::linear_at(rng.f(-180.0, 180.0), vec![
+                    rf_model::GradientStop::new(0.0, grey()),
+                    rf_model::GradientStop::new(1.0, Color { a: 0.0, ..grey() }),
+                ]));
+                match rng.next() % 4 {
+                    0 => e.set_strokes(vec![Stroke { paint: g, width: rng.f(0.0, 4.0) }; (rng.next() % 3) as usize]),
+                    1 => e.edit_fills(|f| f.iter().cloned().chain([g.with_style(0.5, true)]).collect()),
+                    2 => e.edit_strokes(|s| s.iter().rev().cloned().collect()),
+                    _ => e.set_fills(vec![g; rf_model::MAX_PAINTS + 1]),
+                }
+            }
+            18 => {
+                // Layer opacity drag and a blend mode inside one session: one step at most.
+                e.begin_paint_edit();
+                for _ in 0..3 {
+                    e.set_opacity(rng.f(-0.2, 1.2) as f32);
+                }
+                e.set_blend_mode(rf_model::BlendMode::ALL[(rng.next() % 16) as usize]);
+                e.end_paint_edit();
+            }
             13 => {
                 let ids: Vec<NodeId> = snapshot(e.doc()).iter().map(|n| n.id).filter(|_| rng.next().is_multiple_of(3)).collect();
                 e.select_ids(&ids, rng.next().is_multiple_of(2));
@@ -627,11 +649,18 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
                 let id = all[(rng.next() as usize) % all.len()].id;
                 e.rename(id, format!("n{i}"));
             }
-            11 => {
-                let kind = [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Line][(rng.next() % 3) as usize];
-                let (a, b) = (rng.pt(), rng.pt());
-                e.add_shape(kind, Rect::from_points(a, b));
-            }
+            11 => match rng.next() % 6 {
+                0..=2 => {
+                    let kinds = [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Line, ShapeKind::Polygon, ShapeKind::Star];
+                    let kind = kinds[(rng.next() % 5) as usize];
+                    let (a, b) = (rng.pt(), rng.pt());
+                    e.add_shape(kind, Rect::from_points(a, b));
+                }
+                3 => _ = e.add_frame(Rect::from_points(rng.pt(), rng.pt())),
+                4 => e.set_corner_radii([rng.f(-5.0, 30.0), rng.f(0.0, 30.0), rng.f(0.0, 30.0), rng.f(0.0, 30.0)]),
+                _ if rng.next().is_multiple_of(2) => e.set_point_count((rng.next() % 70) as u32),
+                _ => e.set_star_ratio(rng.f(0.0, 1.0)),
+            },
             19 => {
                 let modes = [AlignMode::Left, AlignMode::HCenter, AlignMode::Right, AlignMode::Top, AlignMode::VMiddle, AlignMode::Bottom];
                 e.align(modes[(rng.next() % 6) as usize]);
@@ -1003,45 +1032,66 @@ fn text_edit_session_is_one_step_and_cancel_restores() {
 }
 
 #[test]
-fn text_resize_changes_wrap_width_not_glyph_scale() {
+fn text_resize_changes_the_box_and_the_auto_resize_mode_not_glyph_scale() {
+    use rf_model::TextAutoResize as M;
     let (mut e, _, _) = artboard();
     let t = e.add_text(Point::new(150.0, 150.0), tp("Hello world"), Size::new(100.0, 24.0)).unwrap();
+    let mode = |e: &Editor| text_of(e, t).0.auto_resize;
+    assert_eq!(mode(&e), M::WidthAndHeight);
     let lin = |e: &Editor| {
         let c = e.doc().get(t).unwrap().transform.as_coeffs();
         [c[0], c[1], c[2], c[3]]
     };
     let before_lin = lin(&e);
     let steps = e.undo.len();
-    // Bottom-right handle dragged left and down: only the width follows.
-    e.begin_resize(Handle::BottomRight);
+    // A side handle sets the wrap width: an auto-width box becomes auto height.
+    e.begin_resize(Handle::Right);
     e.update_drag(Vec2::new(-40.0, 30.0));
     assert_eq!(text_of(&e, t).1, Size::new(60.0, 24.0));
+    assert_eq!(mode(&e), M::Height);
     assert!(e.fit_text_height(t, 48.0), "caller re-measured at the new width");
     assert!(!e.fit_text_height(t, f64::NAN));
     e.end_drag();
     assert_eq!(lin(&e), before_lin, "no glyph scaling");
     assert_eq!(text_of(&e, t).1, Size::new(60.0, 48.0));
     assert!(rect_close(bounds(&e, t), Rect::new(150.0, 150.0, 210.0, 198.0)));
-    assert_eq!(e.undo.len(), steps + 1, "resize + height fit is one step");
+    assert_eq!(e.undo.len(), steps + 1, "resize, height fit and mode change are one step");
     assert!(!e.fit_text_height(t, 10.0), "only during a drag");
     assert!(e.undo());
-    assert_eq!(text_of(&e, t).1, Size::new(100.0, 24.0));
-    // Left handle moves the origin; top handle does nothing to a lone text node.
+    assert_eq!((text_of(&e, t).1, mode(&e)), (Size::new(100.0, 24.0), M::WidthAndHeight));
+    assert!(e.redo());
+    assert_eq!((text_of(&e, t).1, mode(&e)), (Size::new(60.0, 48.0), M::Height));
+    assert!(e.undo());
+    // A corner or the top / bottom handle sets the height too: a fixed box.
+    e.begin_resize(Handle::BottomRight);
+    e.update_drag(Vec2::new(-40.0, 30.0));
+    e.end_drag();
+    assert_eq!((text_of(&e, t).1, mode(&e)), (Size::new(60.0, 54.0), M::Fixed));
+    assert!(e.undo());
+    e.begin_resize(Handle::Top);
+    e.update_drag(Vec2::new(5.0, -30.0));
+    e.end_drag();
+    assert!(rect_close(bounds(&e, t), Rect::new(150.0, 120.0, 250.0, 174.0)));
+    assert_eq!(mode(&e), M::Fixed);
+    // A fixed box stays fixed (height kept) when a side handle changes its width.
     e.begin_resize(Handle::Left);
     e.update_drag(Vec2::new(20.0, 5.0));
     e.end_drag();
-    assert!(rect_close(bounds(&e, t), Rect::new(170.0, 150.0, 250.0, 174.0)));
+    assert!(rect_close(bounds(&e, t), Rect::new(170.0, 120.0, 250.0, 174.0)));
+    assert_eq!(mode(&e), M::Fixed);
+    // A drag that ends where it started records nothing; cancel reverts size and mode.
+    assert!(e.undo() && e.undo());
     let steps = e.undo.len();
-    e.begin_resize(Handle::Top);
-    e.update_drag(Vec2::new(0.0, -30.0));
+    e.begin_resize(Handle::Bottom);
+    e.update_drag(Vec2::new(0.0, 30.0));
+    e.update_drag(Vec2::ZERO);
     e.end_drag();
-    assert_eq!(e.undo.len(), steps);
-    // Cancel reverts a fitted height too.
+    assert_eq!((e.undo.len(), mode(&e)), (steps, M::WidthAndHeight));
     e.begin_resize(Handle::Right);
     e.update_drag(Vec2::new(50.0, 0.0));
     assert!(e.fit_text_height(t, 5.0));
     e.cancel_drag();
-    assert_eq!(text_of(&e, t).1, Size::new(80.0, 24.0));
+    assert_eq!((text_of(&e, t).1, mode(&e)), (Size::new(100.0, 24.0), M::WidthAndHeight));
     assert_eq!(lin(&e), before_lin);
 }
 
@@ -1376,4 +1426,94 @@ fn committing_empty_text_deletes_the_node_in_the_same_step() {
     assert_eq!(e.selection(), &[t]);
     assert!(e.redo());
     assert!(e.doc().get(t).is_none());
+}
+
+// ---- appearance: multiple paints, layer opacity and blend ----
+
+fn solid(r: f32) -> Paint {
+    Paint::Solid(Color { r, g: 0.0, b: 0.0, a: 1.0 })
+}
+
+#[test]
+fn paint_lists_and_layer_edits_are_one_step_each_and_undo_exactly() {
+    let (mut e, a, b, ..) = nested();
+    e.select_ids(&[a, b], false);
+    let before = snapshot(e.doc());
+    e.set_fills(vec![solid(0.1), solid(0.2)]);
+    e.set_strokes(vec![Stroke { paint: solid(0.3), width: 1.0 }, Stroke { paint: solid(0.4), width: 2.0 }]);
+    // Per node: hide the top fill only.
+    e.edit_fills(|f| f.iter().enumerate().map(|(i, p)| if i == 1 { p.with_style(p.opacity(), false) } else { p.clone() }).collect());
+    e.edit_strokes(|s| s.iter().rev().cloned().collect());
+    e.set_opacity(0.25);
+    e.set_blend_mode(BlendMode::Screen);
+    for id in [a, b] {
+        let n = e.doc().get(id).unwrap();
+        assert_eq!(n.fills, vec![solid(0.1), solid(0.2).with_style(1.0, false)]);
+        assert_eq!(n.strokes.iter().map(|s| s.width).collect::<Vec<_>>(), vec![2.0, 1.0]);
+        assert_eq!((n.opacity, n.blend_mode), (0.25, BlendMode::Screen));
+    }
+    assert_eq!(e.undo.len(), 6);
+    // Unchanged values and invalid lists make no step.
+    e.set_opacity(0.25);
+    e.set_opacity(f32::NAN);
+    e.set_blend_mode(BlendMode::Screen);
+    e.set_fills(vec![solid(0.1); rf_model::MAX_PAINTS + 1]);
+    e.set_fills(vec![solid(2.0)]);
+    e.set_strokes(vec![Stroke { paint: solid(0.1), width: f64::NAN }]);
+    assert_eq!(e.undo.len(), 6);
+    e.set_opacity(7.0);
+    assert_eq!(e.doc().get(a).unwrap().opacity, 1.0, "clamped");
+    while e.undo() {}
+    assert_eq!(snapshot(e.doc()), before);
+}
+
+#[test]
+fn an_opacity_drag_in_a_session_is_one_step() {
+    let (mut e, a, ..) = nested();
+    e.select_ids(&[a], false);
+    e.begin_paint_edit();
+    for o in [0.9, 0.7, 0.5, 0.3] {
+        e.set_opacity(o);
+    }
+    e.set_blend_mode(BlendMode::Multiply);
+    e.edit_fills(|f| f.iter().map(|p| p.with_style(0.5, true)).collect());
+    e.end_paint_edit();
+    assert_eq!(e.undo.len(), 1);
+    assert_eq!(e.doc().get(a).unwrap().opacity, 0.3);
+    assert!(e.undo());
+    let n = e.doc().get(a).unwrap();
+    assert_eq!((n.opacity, n.blend_mode), (1.0, BlendMode::Normal));
+    // A session that ends where it began leaves no step.
+    e.begin_paint_edit();
+    e.set_opacity(0.5);
+    e.set_opacity(1.0);
+    e.end_paint_edit();
+    assert!(e.undo.is_empty());
+}
+
+#[test]
+fn edit_stroke_keeps_the_strokes_above_the_first() {
+    let (mut e, a, ..) = nested();
+    e.select_ids(&[a], false);
+    e.set_strokes(vec![Stroke { paint: solid(0.1), width: 1.0 }, Stroke { paint: solid(0.2), width: 2.0 }]);
+    e.edit_stroke(|s| s.map(|s| Stroke { width: 5.0, ..s.clone() }));
+    let w: Vec<f64> = e.doc().get(a).unwrap().strokes.iter().map(|s| s.width).collect();
+    assert_eq!(w, vec![5.0, 2.0]);
+}
+
+#[test]
+fn duplicate_and_paste_keep_opacity_and_blend() {
+    let (mut e, a, ..) = nested();
+    e.select_ids(&[a], false);
+    e.set_opacity(0.4);
+    e.set_blend_mode(BlendMode::Darken);
+    e.duplicate_selection();
+    let copy = e.selection()[0];
+    assert_ne!(copy, a);
+    let n = e.doc().get(copy).unwrap();
+    assert_eq!((n.opacity, n.blend_mode), (0.4, BlendMode::Darken));
+    let clip = e.copy_selection().unwrap();
+    e.paste(&clip, Vec2::new(5.0, 5.0));
+    let n = e.doc().get(e.selection()[0]).unwrap();
+    assert_eq!((n.opacity, n.blend_mode), (0.4, BlendMode::Darken));
 }

@@ -9,6 +9,7 @@
 #[macro_use]
 mod logging;
 
+mod appearance;
 mod canvas;
 mod clip;
 mod export;

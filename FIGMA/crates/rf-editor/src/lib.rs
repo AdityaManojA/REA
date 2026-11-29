@@ -6,12 +6,17 @@
 //!
 //! Text: the editor cannot measure text (rf-render does that; the editor does not depend on
 //! it), so every text call takes the laid-out box size from the caller. Resizing a text node
-//! by its handles changes only its wrap width (unless it is rotated or skewed, then it is
-//! transform-scaled like other nodes); the caller re-measures and calls
+//! by its handles changes its box, never its glyphs (unless it is rotated or skewed, then it
+//! is transform-scaled like other nodes): a side handle sets the wrap width (an auto-width
+//! box switches to auto height), a top or bottom handle of a lone box sets its height too
+//! (fixed size). The caller re-measures auto-height boxes and calls
 //! [`Editor::fit_text_height`] after each `update_drag`, which folds into the drag's undo step.
 
 use kurbo::{Affine, Point, Rect, Size, Vec2};
-use rf_model::{Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextProps};
+use rf_model::{
+    BlendMode, Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextAutoResize, TextProps, MAX_POINT_COUNT,
+    MAX_STAR_RATIO, MIN_POINT_COUNT, MIN_STAR_RATIO,
+};
 use rf_scene::{draw_order, hit_test, is_top_level_frame, node_bounds, world_bounds, world_transform};
 
 mod arrange;
@@ -37,6 +42,10 @@ pub enum ShapeKind {
     Rectangle,
     Ellipse,
     Line,
+    /// A regular polygon (3 sides) inscribed in the box.
+    Polygon,
+    /// A 5-point star inscribed in the box.
+    Star,
 }
 
 /// The eight handles of a selection box, in clockwise order from the top-left corner.
@@ -68,6 +77,8 @@ pub fn handle_at(bounds: Rect, world: Point, tolerance: f64) -> Option<Handle> {
 
 type Geometry = (Affine, Size);
 type PaintState = (Vec<Paint>, Vec<Stroke>);
+/// (opacity, blend mode)
+type Layer = (f32, BlendMode);
 type TextState = (TextProps, Size);
 /// (visible, locked)
 type Flags = (bool, bool);
@@ -75,6 +86,7 @@ type Flags = (bool, bool);
 enum Op {
     SetGeometry { node: NodeId, old: Geometry, new: Geometry },
     SetPaint { node: NodeId, old: PaintState, new: PaintState },
+    SetLayer { node: NodeId, old: Layer, new: Layer },
     SetText { node: NodeId, old: TextState, new: TextState },
     SetProps { node: NodeId, old: NodeProps, new: NodeProps },
     SetFlags { node: NodeId, old: Flags, new: Flags },
@@ -89,6 +101,7 @@ impl Op {
         match self {
             Op::SetGeometry { node, new, .. } => set_geometry(doc, *node, *new),
             Op::SetPaint { node, new, .. } => set_paint(doc, *node, new),
+            Op::SetLayer { node, new, .. } => set_layer(doc, *node, *new),
             Op::SetText { node, new, .. } => set_text_state(doc, *node, new),
             Op::SetProps { node, new, .. } => set_props(doc, *node, new),
             Op::SetFlags { node, new, .. } => set_flags(doc, *node, *new),
@@ -102,6 +115,7 @@ impl Op {
         match self {
             Op::SetGeometry { node, old, .. } => set_geometry(doc, *node, *old),
             Op::SetPaint { node, old, .. } => set_paint(doc, *node, old),
+            Op::SetLayer { node, old, .. } => set_layer(doc, *node, *old),
             Op::SetText { node, old, .. } => set_text_state(doc, *node, old),
             Op::SetProps { node, old, .. } => set_props(doc, *node, old),
             Op::SetFlags { node, old, .. } => set_flags(doc, *node, *old),
@@ -117,6 +131,7 @@ impl Op {
         match (self, later) {
             (Op::SetGeometry { node: n, new: dst, .. }, Op::SetGeometry { node, new, .. }) if node == n => *dst = *new,
             (Op::SetPaint { node: n, new: dst, .. }, Op::SetPaint { node, new, .. }) if node == n => *dst = new.clone(),
+            (Op::SetLayer { node: n, new: dst, .. }, Op::SetLayer { node, new, .. }) if node == n => *dst = *new,
             (Op::SetProps { node: n, new: dst, .. }, Op::SetProps { node, new, .. }) if node == n => *dst = new.clone(),
             _ => return false,
         }
@@ -128,6 +143,7 @@ impl Op {
         match self {
             Op::SetGeometry { old, new, .. } => old == new,
             Op::SetPaint { old, new, .. } => old == new,
+            Op::SetLayer { old, new, .. } => old == new,
             Op::SetProps { old, new, .. } => old == new,
             _ => false,
         }
@@ -174,6 +190,22 @@ fn set_geometry(doc: &mut Document, id: NodeId, g: Geometry) {
     } else {
         debug_assert!(false, "history refers to a missing node");
     }
+}
+
+fn set_layer(doc: &mut Document, id: NodeId, l: Layer) {
+    if let Some(n) = doc.get_mut(id) {
+        (n.opacity, n.blend_mode) = l;
+    } else {
+        debug_assert!(false, "history refers to a missing node");
+    }
+}
+
+/// At most `MAX_PAINTS` fills and strokes, every paint valid, stroke widths finite and >= 0.
+fn valid_paints(p: &PaintState) -> bool {
+    p.0.len() <= rf_model::MAX_PAINTS
+        && p.1.len() <= rf_model::MAX_PAINTS
+        && p.0.iter().all(Paint::is_valid)
+        && p.1.iter().all(|s| s.width.is_finite() && s.width >= 0.0 && s.paint.is_valid())
 }
 
 fn set_paint(doc: &mut Document, id: NodeId, p: &PaintState) {
@@ -247,6 +279,8 @@ struct DragTarget {
     /// World transform of the node's parent at drag start (invertible).
     parent_world: Affine,
     orig: Geometry,
+    /// A text node's props at drag start: a resize may change its auto-resize mode.
+    orig_text: Option<TextProps>,
 }
 
 struct Drag {
@@ -543,7 +577,11 @@ impl Editor {
                 continue;
             };
             if invertible(parent_world) {
-                targets.push(DragTarget { id, parent_world, orig: (n.transform, n.size) });
+                let orig_text = match &n.props {
+                    NodeProps::Text(p) => Some(p.clone()),
+                    _ => None,
+                };
+                targets.push(DragTarget { id, parent_world, orig: (n.transform, n.size), orig_text });
             }
         }
         if targets.is_empty() {
@@ -565,15 +603,11 @@ impl Editor {
             return;
         }
         let Some(drag) = self.drag.as_ref() else { return };
-        let (resize, text_resize) = match drag.kind {
-            DragKind::Move => (None, None),
-            DragKind::Resize(h) => {
-                let full = resize_affine(h, drag.bounds, delta, opts);
-                // A lone text node resizes horizontally only: its height follows its text.
-                let text = if drag.single { resize_affine(h, drag.bounds, Vec2::new(delta.x, 0.0), opts) } else { full };
-                (Some(full), Some(text))
-            }
+        let (resize, vertical) = match drag.kind {
+            DragKind::Move => (None, false),
+            DragKind::Resize(h) => (Some(resize_affine(h, drag.bounds, delta, opts)), !matches!(h, Handle::Left | Handle::Right)),
         };
+        let mut modes = Vec::new();
         for t in &drag.targets {
             let (transform, size) = t.orig;
             let world = t.parent_world * transform;
@@ -582,7 +616,7 @@ impl Editor {
             let is_text = self.doc.get(t.id).is_some_and(|n| matches!(n.props, NodeProps::Text(_)));
             let c = world.as_coeffs();
             let axis_aligned = c[1].abs() < EPS && c[2].abs() < EPS && c[0].abs() > EPS && c[3].abs() > EPS;
-            let geometry = match if is_text && axis_aligned { text_resize } else { resize } {
+            let geometry = match resize {
                 None => (to_local * Affine::translate(delta) * world, size),
                 Some((s, _, _)) if is_line => {
                     // Move both ends with the box, then rebuild as translate * rotate so the
@@ -592,12 +626,24 @@ impl Editor {
                     let v = b - a;
                     (Affine::translate(a.to_vec2()) * Affine::rotate(v.atan2()), Size::new(v.hypot(), 0.0))
                 }
-                Some((s, sx, _)) if is_text && axis_aligned => {
-                    // Change the wrap width only; glyphs are never scaled. Height stays until
-                    // the caller re-measures (`fit_text_height`).
+                Some((s, sx, sy)) if is_text && axis_aligned => {
+                    // Glyphs are never scaled: the box changes. A side handle changes the
+                    // wrap width (an auto-width box starts wrapping); the height stays until
+                    // the caller re-measures (`fit_text_height`). Pulling a lone box's top or
+                    // bottom, or resizing a fixed box, sets its height too (fixed size).
                     let moved = (s * world).as_coeffs();
                     let w = Affine::new([c[0], c[1], c[2], c[3], moved[4], moved[5]]);
-                    (to_local * w, Size::new(size.width * sx, size.height))
+                    let mode = t.orig_text.as_ref().map_or(TextAutoResize::Height, |p| p.auto_resize);
+                    let changed = (sx - 1.0).abs() > EPS || (sy - 1.0).abs() > EPS;
+                    let fixed = (drag.single && vertical && changed) || mode == TextAutoResize::Fixed;
+                    let new_mode = match mode {
+                        _ if fixed => TextAutoResize::Fixed,
+                        TextAutoResize::WidthAndHeight if (sx - 1.0).abs() > EPS => TextAutoResize::Height,
+                        m => m,
+                    };
+                    modes.push((t.id, new_mode));
+                    let height = if fixed { size.height * sy } else { size.height };
+                    (to_local * w, Size::new(size.width * sx, height))
                 }
                 Some((s, sx, sy)) => {
                     // A group's own box is not drawn: scale its transform so its children follow.
@@ -616,6 +662,11 @@ impl Editor {
             };
             set_geometry(&mut self.doc, t.id, geometry);
         }
+        for (id, mode) in modes {
+            if let Some(NodeProps::Text(p)) = self.doc.get_mut(id).map(|n| &mut n.props) {
+                p.auto_resize = mode;
+            }
+        }
     }
 
     pub fn end_drag(&mut self) {
@@ -627,6 +678,11 @@ impl Editor {
                 if new != t.orig {
                     ops.push(Op::SetGeometry { node: t.id, old: t.orig, new });
                 }
+                if let (Some(old), NodeProps::Text(p)) = (t.orig_text, &n.props) {
+                    if *p != old {
+                        ops.push(Op::SetProps { node: t.id, old: NodeProps::Text(old), new: n.props.clone() });
+                    }
+                }
             }
         }
         let sel = self.selection.clone();
@@ -637,6 +693,9 @@ impl Editor {
         let Some(drag) = self.drag.take() else { return };
         for t in drag.targets {
             set_geometry(&mut self.doc, t.id, t.orig);
+            if let (Some(p), Some(n)) = (t.orig_text, self.doc.get_mut(t.id)) {
+                n.props = NodeProps::Text(p);
+            }
         }
         for op in drag.copies.iter().rev() {
             op.revert(&mut self.doc);
@@ -709,7 +768,9 @@ impl Editor {
     }
 
     /// Opens a property-edit session: until `end_paint_edit`, the changes made by `set_fill`,
-    /// `set_fills`, `set_stroke`, `edit_stroke`, `set_corner_radius` and `set_rotation` collapse
+    /// `set_fills`, `set_stroke`, `edit_stroke`, `set_corner_radius`, `set_corner_radii`,
+    /// `set_point_count`, `set_star_ratio` and `set_rotation` (and the appearance commands
+    /// `set_strokes`, `edit_fills`, `edit_strokes`, `set_opacity`, `set_blend_mode`) collapse
     /// into ONE undo step (for a colour-picker or number drag). Any other command, undo or
     /// redo in between starts a new step for later changes. Nothing else is blocked.
     pub fn begin_paint_edit(&mut self) {
@@ -761,10 +822,64 @@ impl Editor {
         self.set_paint(|n| (fills.clone(), n.strokes.clone()));
     }
 
-    /// Sets each selected node's stroke to `f(its current first stroke)` (`None` = no
-    /// stroke), so a multi-selection can change one property and keep the others per node.
+    /// Sets each selected node's first stroke to `f(its current first stroke)`, keeping any
+    /// strokes above it (`None` = no strokes at all), so a multi-selection can change one
+    /// property and keep the others per node.
     pub fn edit_stroke(&mut self, f: impl Fn(Option<&Stroke>) -> Option<Stroke>) {
-        self.set_paint(|n| (n.fills.clone(), f(n.strokes.first()).into_iter().collect()));
+        self.set_paint(|n| {
+            let strokes = match f(n.strokes.first()) {
+                Some(s) => std::iter::once(s).chain(n.strokes.iter().skip(1).cloned()).collect(),
+                None => Vec::new(),
+            };
+            (n.fills.clone(), strokes)
+        });
+    }
+
+    /// Replaces every selected node's strokes (an empty list removes them).
+    pub fn set_strokes(&mut self, strokes: Vec<Stroke>) {
+        self.set_paint(|n| (n.fills.clone(), strokes.clone()));
+    }
+
+    /// Sets each selected node's fills to `f(its fills)` (bottom to top), so a
+    /// multi-selection can change one item or property and keep the rest per node.
+    pub fn edit_fills(&mut self, f: impl Fn(&[Paint]) -> Vec<Paint>) {
+        self.set_paint(|n| (f(&n.fills), n.strokes.clone()));
+    }
+
+    /// Sets each selected node's strokes to `f(its strokes)`, as [`Editor::edit_fills`].
+    pub fn edit_strokes(&mut self, f: impl Fn(&[Stroke]) -> Vec<Stroke>) {
+        self.set_paint(|n| (n.fills.clone(), f(&n.strokes)));
+    }
+
+    /// Sets the layer opacity of every selected node (applied to it and its children as a
+    /// whole), clamped to 0..=1. Ignores a non-finite value.
+    pub fn set_opacity(&mut self, opacity: f32) {
+        if opacity.is_finite() {
+            let o = opacity.clamp(0.0, 1.0);
+            self.set_layer(|n| (o, n.blend_mode));
+        }
+    }
+
+    /// Sets the blend mode of every selected node.
+    pub fn set_blend_mode(&mut self, mode: BlendMode) {
+        self.set_layer(|n| (n.opacity, mode));
+    }
+
+    fn set_layer(&mut self, f: impl Fn(&Node) -> Layer) {
+        if self.busy() {
+            return;
+        }
+        let root = self.doc.root();
+        let mut ops = Vec::new();
+        for id in self.selection.clone() {
+            let Some(n) = self.doc.get(id).filter(|_| id != root) else { continue };
+            let (old, new) = ((n.opacity, n.blend_mode), f(n));
+            if new != old {
+                set_layer(&mut self.doc, id, new);
+                ops.push(Op::SetLayer { node: id, old, new });
+            }
+        }
+        self.commit_property(ops);
     }
 
     /// Sets all four corner radii of the selected rounded rectangles to `r`, clamped to
@@ -785,6 +900,62 @@ impl Editor {
                 let old = std::mem::replace(&mut self.doc.get_mut(id).expect("read above").props, new.clone());
                 ops.push(Op::SetProps { node: id, old, new });
             }
+        }
+        self.commit_property(ops);
+    }
+
+    /// Sets the corner radii (tl, tr, br, bl) of the selected rounded rectangles, each
+    /// clamped to 0..=half the shorter side. Ignores other nodes; ignored when any value is
+    /// not finite.
+    pub fn set_corner_radii(&mut self, radii: [f64; 4]) {
+        if radii.iter().any(|r| !r.is_finite()) {
+            return;
+        }
+        self.edit_shape_props(|n| match n.props {
+            NodeProps::RoundedRect { .. } => {
+                let max = (n.size.width.min(n.size.height) / 2.0).max(0.0);
+                Some(NodeProps::RoundedRect { radii: radii.map(|r| r.clamp(0.0, max)) })
+            }
+            _ => None,
+        });
+    }
+
+    /// Sets the side count of the selected polygons and the point count of the selected
+    /// stars to `count`, clamped to `MIN_POINT_COUNT..=MAX_POINT_COUNT`.
+    pub fn set_point_count(&mut self, count: u32) {
+        let count = count.clamp(MIN_POINT_COUNT, MAX_POINT_COUNT);
+        self.edit_shape_props(|n| match n.props {
+            NodeProps::RegularPolygon { .. } => Some(NodeProps::RegularPolygon { sides: count }),
+            NodeProps::Star { inner_ratio, .. } => Some(NodeProps::Star { points: count, inner_ratio }),
+            _ => None,
+        });
+    }
+
+    /// Sets the inner-radius ratio of the selected stars, clamped to
+    /// `MIN_STAR_RATIO..=MAX_STAR_RATIO`; ignored when not finite.
+    pub fn set_star_ratio(&mut self, ratio: f64) {
+        if !ratio.is_finite() {
+            return;
+        }
+        let inner_ratio = ratio.clamp(MIN_STAR_RATIO, MAX_STAR_RATIO);
+        self.edit_shape_props(|n| match n.props {
+            NodeProps::Star { points, .. } => Some(NodeProps::Star { points, inner_ratio }),
+            _ => None,
+        });
+    }
+
+    /// Replaces the props of each selected node with `f(node)` where that is `Some` and
+    /// different, as a property edit (folds into an open property-edit session).
+    fn edit_shape_props(&mut self, f: impl Fn(&Node) -> Option<NodeProps>) {
+        if self.busy() {
+            return;
+        }
+        let mut ops = Vec::new();
+        for id in self.selection.clone() {
+            let Some(n) = self.doc.get(id) else { continue };
+            let Some(new) = f(n).filter(|p| *p != n.props) else { continue };
+            let old = std::mem::replace(&mut self.doc.get_mut(id).expect("read above").props, new.clone());
+            ops.push(Op::SetProps { node: id, old, new });
         }
         self.commit_property(ops);
     }
@@ -889,7 +1060,8 @@ impl Editor {
             let Some(n) = self.doc.get(id) else { continue };
             let old = (n.fills.clone(), n.strokes.clone());
             let new = f(n);
-            if new != old {
+            // An invalid result (too many paints, a bad gradient) leaves the node unchanged.
+            if new != old && valid_paints(&new) {
                 set_paint(&mut self.doc, id, &new);
                 ops.push(Op::SetPaint { node: id, old, new });
             }
@@ -911,6 +1083,8 @@ impl Editor {
         let (node_kind, base) = match kind {
             ShapeKind::Rectangle => (NodeKind::RoundedRectangle, "Rectangle"),
             ShapeKind::Ellipse => (NodeKind::Ellipse, "Ellipse"),
+            ShapeKind::Polygon => (NodeKind::RegularPolygon, "Polygon"),
+            ShapeKind::Star => (NodeKind::Star, "Star"),
             // A line across the box, top-left to bottom-right.
             ShapeKind::Line => return self.add_line(r.origin(), Point::new(r.x1, r.y1)),
         };
@@ -959,8 +1133,14 @@ impl Editor {
 
     /// Inserts `new` (transform given in world space) on top of the top-most top-level
     /// frame whose bounds contain `anchor`, else on top of the root; one undo step.
-    fn insert_new(&mut self, anchor: Point, mut new: NewNode) -> Option<NodeId> {
+    fn insert_new(&mut self, anchor: Point, new: NewNode) -> Option<NodeId> {
         let parent = self.drop_target(anchor);
+        self.insert_into(parent, new)
+    }
+
+    /// Inserts `new` (transform given in world space) on top of `parent`'s children; one
+    /// undo step; selects it.
+    fn insert_into(&mut self, parent: NodeId, mut new: NewNode) -> Option<NodeId> {
         let parent_world = world_transform(&self.doc, parent)?;
         new.transform = parent_world.inverse() * new.transform;
         let index = self.doc.children(parent).len();
@@ -981,6 +1161,38 @@ impl Editor {
                 && world_transform(&self.doc, *id).is_some_and(invertible)
         });
         frame.unwrap_or(root)
+    }
+
+    /// Adds a frame covering `world_rect` (corners in any order) as one undo step and selects
+    /// it, named "Frame N". Inside a visible frame (the front-most one, at any depth, whose
+    /// bounds contain the rect's centre) it is a nested frame there with no fill and a 1-unit
+    /// grey stroke; elsewhere it is a new artboard (top level) with a white fill. None when
+    /// either side is under 1 unit, for non-finite values, or while busy.
+    pub fn add_frame(&mut self, world_rect: Rect) -> Option<NodeId> {
+        if self.busy() {
+            return None;
+        }
+        let r = world_rect.abs();
+        if ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) || r.width() < MIN_SIZE || r.height() < MIN_SIZE {
+            return None;
+        }
+        let anchor = r.center();
+        let doc = &self.doc;
+        let host = draw_order(doc).into_iter().rev().find(|id| {
+            doc.get(*id).is_some_and(|n| n.kind == NodeKind::Frame)
+                && world_bounds(doc, *id).is_some_and(|b| b.contains(anchor))
+                && world_transform(doc, *id).is_some_and(invertible)
+        });
+        let mut new = NewNode::new(NodeKind::Frame, self.next_default_name("Frame"), Size::new(r.width(), r.height()));
+        new.transform = Affine::translate((r.x0, r.y0));
+        match host {
+            Some(_) => {
+                let grey = Color { r: 0.7, g: 0.7, b: 0.7, a: 1.0 };
+                new.strokes.push(Stroke { paint: Paint::Solid(grey), width: 1.0 });
+            }
+            None => new.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })),
+        }
+        self.insert_into(host.unwrap_or(self.doc.root()), new)
     }
 
     /// Adds a text node with its top-left at `world_origin` (unrotated) and box `size`
@@ -1144,7 +1356,7 @@ impl Editor {
         (new.transform, new.props, new.fills, new.strokes) = (pre * n.transform, n.props, n.fills, n.strokes);
         let id = self.doc.insert(parent, index, new).ok()?;
         if let Some(c) = self.doc.get_mut(id) {
-            (c.visible, c.locked) = (n.visible, n.locked);
+            (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
         }
         for (i, child) in n.children.iter().enumerate() {
             self.copy_subtree(*child, id, i, Affine::IDENTITY);
@@ -1316,3 +1528,6 @@ impl Editor {
 
 #[cfg(test)]
 mod group_tests;
+
+#[cfg(test)]
+mod shape_tests;

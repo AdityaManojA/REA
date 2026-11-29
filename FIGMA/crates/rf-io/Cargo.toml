@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 rf-model = { path = "../rf-model" }
 rf-scene = { path = "../rf-scene" }
+# Measures text to infer the auto-resize mode of text saved before modes existed.
+rf-render = { path = "../rf-render" }
 kurbo.workspace = true
 serde.workspace = true
 serde_json = { version = "1", features = ["float_roundtrip"] }

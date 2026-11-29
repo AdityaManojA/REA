@@ -2475,6 +2475,7 @@ dependencies = [
  "kurbo",
  "png",
  "rf-model",
+ "rf-render",
  "rf-scene",
  "serde",
  "serde_json",

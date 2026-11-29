@@ -320,7 +320,7 @@ fn text_rejected_on_load() {
     nodes_mut(&mut v)[1]["props"]["Text"]["content"] = "a".repeat(rf_model::MAX_TEXT_CHARS + 1).into();
     assert_invalid(load_value(&v));
     let mut v = text_value(TextProps::new("x", 12.0));
-    nodes_mut(&mut v)[1]["props"]["Text"]["align"] = "Justify".into();
+    nodes_mut(&mut v)[1]["props"]["Text"]["align"] = "Diagonal".into();
     assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
     let mut v = text_value(TextProps::new("x", 12.0));
     nodes_mut(&mut v)[1]["props"]["Text"].as_object_mut().unwrap().remove("font_size");
@@ -328,6 +328,114 @@ fn text_rejected_on_load() {
     // Refused on save too.
     let d = text_doc(TextProps::new("x", f64::NAN));
     assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))));
+}
+
+/// The text fields added for line height, spacing, case, decoration, vertical alignment and
+/// auto-resize modes.
+const NEW_TEXT_FIELDS: [&str; 8] =
+    ["line_height", "letter_spacing", "paragraph_spacing", "case", "underline", "strikethrough", "vertical_align", "auto_resize"];
+
+/// Text saved before those fields existed loads with their defaults; its auto-resize mode is
+/// inferred from its box (auto width when as wide as its unwrapped text, else auto height),
+/// from a file and from a clipboard payload alike, and the box is kept.
+#[test]
+fn old_text_loads_with_defaults_and_an_inferred_auto_resize_mode() {
+    use rf_model::TextAutoResize;
+    let p = TextProps { align: TextAlign::Center, ..TextProps::new("old text", 18.0) };
+    let natural = rf_render::measure_text(&p, f64::INFINITY);
+    for (width, mode) in [(natural.width, TextAutoResize::WidthAndHeight), ((natural.width / 2.0).floor(), TextAutoResize::Height)] {
+        let mut d = text_doc(p.clone());
+        let id = d.children(d.root())[0];
+        d.get_mut(id).unwrap().size = Size::new(width, natural.height);
+        let want = NodeProps::Text(TextProps { auto_resize: mode, ..p.clone() });
+        let strip = |t: &mut Value| {
+            let t = t.as_object_mut().unwrap();
+            for f in NEW_TEXT_FIELDS {
+                assert!(t.remove(f).is_some(), "{f} is saved");
+            }
+        };
+        let mut v: Value = serde_json::from_str(&document_to_string(&d).unwrap()).unwrap();
+        strip(&mut nodes_mut(&mut v)[1]["props"]["Text"]);
+        let back = load_value(&v).unwrap();
+        let n = back.get(id).unwrap();
+        assert_eq!((&n.props, n.size), (&want, Size::new(width, natural.height)), "file, width {width}");
+        let mut c: Value = serde_json::from_str(&clipboard_to_string(&d).unwrap()).unwrap();
+        strip(&mut c["nodes"][0]["props"]["Text"]);
+        let clip = clipboard_from_str(&c.to_string()).unwrap().unwrap();
+        assert_eq!(clip.get(id).unwrap().props, want, "clipboard, width {width}");
+    }
+    // A saved mode is kept as it is, even where inference would pick another.
+    let fixed = TextProps { auto_resize: TextAutoResize::Fixed, ..p };
+    let d = text_doc(fixed);
+    assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
+}
+
+#[test]
+fn new_text_fields_round_trip_and_are_range_checked_on_load() {
+    use rf_model::{LineHeight, TextAutoResize, TextCase, TextVerticalAlign};
+    let full = TextProps {
+        line_height: LineHeight::Px(1000.0),
+        letter_spacing: -1000.0,
+        paragraph_spacing: 1000.0,
+        case: TextCase::Upper,
+        underline: true,
+        strikethrough: true,
+        vertical_align: TextVerticalAlign::Middle,
+        auto_resize: TextAutoResize::Fixed,
+        align: TextAlign::Justify,
+        ..TextProps::new("x", 12.0)
+    };
+    let d = text_doc(full);
+    assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
+    let bad: [(&str, Value); 9] = [
+        ("line_height", serde_json::json!({"Px": 0.0})),
+        ("line_height", serde_json::json!({"Px": -3.0})),
+        ("line_height", serde_json::json!({"Px": 1000.5})),
+        ("line_height", serde_json::json!({"Percent": 0.0})),
+        ("line_height", serde_json::json!({"Percent": 1000.5})),
+        ("letter_spacing", Value::from(1000.5)),
+        ("letter_spacing", Value::from(-1001.0)),
+        ("paragraph_spacing", Value::from(-0.5)),
+        ("paragraph_spacing", Value::from(1000.5)),
+    ];
+    for (field, value) in bad {
+        let mut v = text_value(TextProps::new("x", 12.0));
+        nodes_mut(&mut v)[1]["props"]["Text"][field] = value;
+        assert_invalid(load_value(&v));
+    }
+    for (field, value) in [("case", "Shouting"), ("vertical_align", "Centre"), ("auto_resize", "Auto"), ("line_height", "Huge")] {
+        let mut v = text_value(TextProps::new("x", 12.0));
+        nodes_mut(&mut v)[1]["props"]["Text"][field] = value.into();
+        assert!(matches!(load_value(&v), Err(IoError::Parse(_))), "{field}");
+    }
+    let d = text_doc(TextProps { letter_spacing: f32::NAN, ..TextProps::new("x", 12.0) });
+    assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))));
+}
+
+#[test]
+fn star_and_polygon_counts_are_range_checked_on_load() {
+    let doc_with = |props: NodeProps, kind: NodeKind| {
+        let mut d = Document::new(3);
+        let mut n = NewNode::new(kind, "s", Size::new(10.0, 10.0));
+        n.props = props;
+        d.insert(d.root(), 0, n).unwrap();
+        d
+    };
+    let star = |points, inner_ratio| doc_with(NodeProps::Star { points, inner_ratio }, NodeKind::Star);
+    let poly = |sides| doc_with(NodeProps::RegularPolygon { sides }, NodeKind::RegularPolygon);
+    for d in [star(3, 0.05), star(60, 0.95), poly(3), poly(60)] {
+        assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
+    }
+    for d in [star(2, 0.5), star(61, 0.5), star(0, 0.5), star(5, 0.04), star(5, 0.96), star(5, 0.0), star(5, 1.0), poly(2), poly(61), poly(0)] {
+        assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))), "saved {:?}", d.get(d.children(d.root())[0]).unwrap().props);
+        // The same values hand-written into a valid file are refused on load.
+        let mut ok = if matches!(d.get(d.children(d.root())[0]).unwrap().props, NodeProps::Star { .. }) { star(5, 0.5) } else { poly(5) };
+        let id = ok.children(ok.root())[0];
+        let mut v: Value = serde_json::from_str(&document_to_string(&ok).unwrap()).unwrap();
+        ok.get_mut(id).unwrap().props = d.get(d.children(d.root())[0]).unwrap().props.clone();
+        nodes_mut(&mut v)[1]["props"] = serde_json::to_value(&ok.get(id).unwrap().props).unwrap();
+        assert_invalid(load_value(&v));
+    }
 }
 
 /// A version-1 file written before text existed (no Text props anywhere) still loads.
@@ -357,4 +465,94 @@ fn v1_file_without_text_still_loads() {
     let r = d.get(d.children(d.root())[0]).unwrap();
     assert_eq!(r.props, NodeProps::RoundedRect { radii: [1.0, 2.0, 3.0, 4.0] });
     assert_eq!(r.transform, Affine::translate((5.0, 6.0)));
+}
+
+// ---- appearance: gradients, multiple paints, layer opacity and blend ----
+
+fn gradient_doc() -> Document {
+    use rf_model::{BlendMode, Gradient, GradientStop, PaintKind};
+    let mut d = Document::new(1);
+    let mut n = NewNode::new(NodeKind::RoundedRectangle, "g", Size::new(40.0, 20.0));
+    let red = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let blue = Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+    let stops = vec![GradientStop::new(0.0, red), GradientStop::new(1.0, blue)];
+    n.fills = vec![
+        Paint::Solid(red),
+        Paint::LinearGradient(Gradient::linear_at(45.0, stops.clone())).with_style(0.5, true),
+        Paint::RadialGradient(Gradient::new(PaintKind::Radial, stops.clone())).with_style(1.0, false),
+    ];
+    n.strokes = vec![Stroke { paint: Paint::AngularGradient(Gradient::new(PaintKind::Angular, stops)), width: 3.0 }];
+    let id = d.insert(d.root(), 0, n).unwrap();
+    let node = d.get_mut(id).unwrap();
+    node.opacity = 0.4;
+    node.blend_mode = BlendMode::Multiply;
+    d
+}
+
+#[test]
+fn appearance_round_trips() {
+    let d = gradient_doc();
+    let back = document_from_str(&document_to_string(&d).unwrap()).unwrap();
+    assert_eq!(back, d);
+}
+
+#[test]
+fn appearance_rejected_on_load() {
+    let base: Value = serde_json::from_str(&document_to_string(&gradient_doc()).unwrap()).unwrap();
+    type Edit = Box<dyn Fn(&mut Value)>;
+    let edits: Vec<(&str, Edit)> = vec![
+        ("opacity > 1", Box::new(|n| n["opacity"] = 1.5.into())),
+        ("opacity < 0", Box::new(|n| n["opacity"] = (-0.1).into())),
+        ("paint opacity", Box::new(|n| n["fills"][1]["Styled"]["opacity"] = 2.0.into())),
+        ("one stop", Box::new(|n| n["fills"][1]["Styled"]["paint"]["LinearGradient"]["stops"].as_array_mut().unwrap().truncate(1))),
+        ("unsorted stops", Box::new(|n| {
+            n["strokes"][0]["paint"]["AngularGradient"]["stops"][0]["offset"] = 0.9.into();
+            n["strokes"][0]["paint"]["AngularGradient"]["stops"][1]["offset"] = 0.5.into();
+        })),
+        ("stop offset range", Box::new(|n| n["fills"][2]["Styled"]["paint"]["RadialGradient"]["stops"][1]["offset"] = 1.5.into())),
+        ("colour range", Box::new(|n| n["fills"][0]["Solid"]["g"] = 3.0.into())),
+        ("gradient point", Box::new(|n| n["fills"][1]["Styled"]["paint"]["LinearGradient"]["end"] = serde_json::json!([1e9, 0.0]))),
+        ("nested styled", Box::new(|n| {
+            let inner = n["fills"][1].clone();
+            n["fills"][1] = serde_json::json!({"Styled": {"paint": inner, "opacity": 0.5, "visible": true}});
+        })),
+        ("too many fills", Box::new(|n| n["fills"] = Value::Array(vec![n["fills"][0].clone(); rf_model::MAX_PAINTS + 1]))),
+        ("too many strokes", Box::new(|n| n["strokes"] = Value::Array(vec![n["strokes"][0].clone(); rf_model::MAX_PAINTS + 1]))),
+        ("too many stops", Box::new(|n| {
+            let s = n["strokes"][0]["paint"]["AngularGradient"]["stops"][0].clone();
+            n["strokes"][0]["paint"]["AngularGradient"]["stops"] = Value::Array(vec![s; rf_model::MAX_GRADIENT_STOPS + 1]);
+        })),
+    ];
+    for (what, f) in edits {
+        let mut v = base.clone();
+        f(&mut nodes_mut(&mut v)[1]);
+        let r = load_value(&v);
+        assert!(matches!(r, Err(IoError::Invalid(_))), "{what}: {r:?}");
+    }
+    // Exactly at the caps is fine.
+    let mut v = base.clone();
+    let n = &mut nodes_mut(&mut v)[1];
+    n["fills"] = Value::Array(vec![n["fills"][0].clone(); rf_model::MAX_PAINTS]);
+    assert!(load_value(&v).is_ok());
+    // Unknown blend mode is a parse error.
+    let mut v = base;
+    nodes_mut(&mut v)[1]["blend_mode"] = "Plus".into();
+    assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
+}
+
+/// Files and clipboard payloads written before appearance fields existed load unchanged.
+#[test]
+fn v1_payloads_without_appearance_fields_load() {
+    let d = sample();
+    let text = document_to_string(&d).unwrap();
+    assert!(!text.contains("opacity") && !text.contains("blend_mode"), "defaults are not written");
+    let back = document_from_str(&text).unwrap();
+    assert!(back.get(back.children(back.root())[0]).is_some_and(|n| n.opacity == 1.0));
+    let clip = r#"{"format":"rf-clipboard","version":1,"nodes":[
+        {"id":{"session":3,"seq":4},"kind":"Ellipse","name":"e","parent":null,"children":[],
+         "transform":[1.0,0.0,0.0,1.0,0.0,0.0],"size":{"width":5.0,"height":5.0},"props":"Ellipse",
+         "fills":[{"Solid":{"r":0.0,"g":1.0,"b":0.0,"a":1.0}}],"strokes":[],"visible":true,"locked":false}]}"#;
+    let c = clipboard_from_str(clip).unwrap().unwrap();
+    let e = c.get(c.children(c.root())[0]).unwrap();
+    assert_eq!((e.opacity, e.blend_mode, e.fills.len()), (1.0, rf_model::BlendMode::Normal, 1));
 }

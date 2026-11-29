@@ -1,6 +1,6 @@
 use super::*;
 use kurbo::{Affine, Size};
-use rf_model::{Document, NewNode, NodeId, NodeKind, Paint};
+use rf_model::{Color, Document, NewNode, NodeId, NodeKind, Paint};
 use rf_scene::world_bounds;
 
 const NONE: Mods = Mods { shift: false, ctrl: false, alt: false };
@@ -173,10 +173,15 @@ fn keys_nudge_fill_and_tools() {
     i.key(KeyIn::Right, NONE);
     i.key(KeyIn::Down, SHIFT);
     assert_eq!(origin(&i, a), Point::new(101.0, 110.0));
+    // Digits set layer opacity: 5 = 50%, 0 = 100%; one undo step each.
+    let fills = i.editor.doc().get(a).unwrap().fills.clone();
     i.key(KeyIn::Char('5'), NONE);
-    let [r, g, b] = PALETTE[4];
-    let want = Color { r: f32::from(r) / 255.0, g: f32::from(g) / 255.0, b: f32::from(b) / 255.0, a: 1.0 };
-    assert_eq!(i.editor.doc().get(a).unwrap().fills, vec![Paint::Solid(want)]);
+    assert_eq!(i.editor.doc().get(a).unwrap().opacity, 0.5);
+    assert_eq!(i.editor.doc().get(a).unwrap().fills, fills, "digits no longer change the fill");
+    i.key(KeyIn::Char('0'), NONE);
+    assert_eq!(i.editor.doc().get(a).unwrap().opacity, 1.0);
+    assert!(i.editor.undo());
+    assert_eq!(i.editor.doc().get(a).unwrap().opacity, 0.5);
     for (c, t) in [('o', Tool::Ellipse), ('l', Tool::Line), ('v', Tool::Select)] {
         i.key(KeyIn::Char(c), NONE);
         assert_eq!(i.tool, t);
@@ -644,7 +649,7 @@ fn command_keys_map_without_collisions() {
     assert_eq!(app_command(c('+'), m(true, true, false)), Some(AppCommand::ZoomIn));
     assert_eq!(app_command(c('-'), CTRL), Some(AppCommand::ZoomOut));
     assert_eq!(app_command(c('v'), NONE), None);
-    assert_eq!(app_command(c('1'), NONE), None, "1-6 stay fill colours");
+    assert_eq!(app_command(c('1'), NONE), None, "digits set layer opacity");
     assert_eq!(edit_command(c('a'), ALT), Some(EditCmd::Align(rf_editor::AlignMode::Left)));
     assert_eq!(edit_command(c('h'), m(false, true, true)), Some(EditCmd::Distribute(rf_editor::Axis::Horizontal)));
     // Old keys keep their meaning.
@@ -661,3 +666,6 @@ fn command_keys_map_without_collisions() {
         }
     }
 }
+
+/// Frame, polygon and star tools; Shift and Alt while drawing shapes.
+mod shape_tools;

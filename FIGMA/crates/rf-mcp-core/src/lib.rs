@@ -8,6 +8,7 @@
 //! Coordinates: world units (pixels at 100% zoom), origin at the canvas top-left, y grows
 //! downward. `x, y, w, h` are a node's world-space bounding box.
 
+mod paints;
 mod render;
 mod types;
 
@@ -16,10 +17,12 @@ use std::path::{Path, PathBuf};
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use rf_editor::{Editor, Handle, ShapeKind};
 use rf_model::{
-    Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextAlign, TextProps,
-    MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_TEXT_CHARS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
+    Color, Document, LineHeight, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, TextAlign, TextAutoResize,
+    TextCase, TextProps, TextVerticalAlign, MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_LINE_HEIGHT_PERCENT,
+    MAX_LINE_HEIGHT_PX, MAX_POINT_COUNT, MAX_SPACING, MAX_STAR_RATIO, MAX_TEXT_CHARS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
+    MIN_POINT_COUNT, MIN_STAR_RATIO,
 };
-use rf_render::measure_text;
+use rf_render::{fit_text_box, measure_text};
 use rf_scene::{is_top_level_frame, world_bounds, world_transform};
 use serde::Serialize;
 
@@ -43,8 +46,6 @@ const NEW_FONT_SIZE: f64 = 24.0;
 const DUPLICATE_OFFSET: f64 = 10.0;
 /// The editor's own duplicate offset.
 const EDITOR_DUPLICATE_OFFSET: f64 = 10.0;
-/// A text box this close to its unwrapped width grows with its content (as in the app).
-const AUTO_WIDTH_TOL: f64 = 0.5;
 
 /// A failed tool call: what went wrong and how to fix the call.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -168,17 +169,12 @@ fn check_count(what: &str, n: usize, max: usize) -> ToolResult<()> {
     Ok(())
 }
 
-fn stroke_from(s: &StrokeIn) -> ToolResult<Stroke> {
-    let color = parse_color(&s.color)?;
-    let width = check_range("stroke.width", s.width, 0.0, MAX_STROKE_WIDTH)?;
-    Ok(Stroke { paint: Paint::Solid(color), width })
-}
-
 fn align_to_model(a: Align) -> TextAlign {
     match a {
         Align::Left => TextAlign::Left,
         Align::Center => TextAlign::Center,
         Align::Right => TextAlign::Right,
+        Align::Justify => TextAlign::Justify,
     }
 }
 
@@ -187,6 +183,85 @@ fn align_from_model(a: TextAlign) -> Align {
         TextAlign::Left => Align::Left,
         TextAlign::Center => Align::Center,
         TextAlign::Right => Align::Right,
+        TextAlign::Justify => Align::Justify,
+    }
+}
+
+/// "auto", "<n>%" or "<n>" / "<n>px", n above 0 and at most 1000.
+fn parse_line_height(s: &str) -> ToolResult<LineHeight> {
+    let t = s.trim().to_ascii_lowercase();
+    if t == "auto" {
+        return Ok(LineHeight::Auto);
+    }
+    let (num, percent) = match t.strip_suffix('%') {
+        Some(n) => (n, true),
+        None => (t.strip_suffix("px").unwrap_or(&t), false),
+    };
+    let lh = num.trim().parse::<f32>().ok().map(|v| if percent { LineHeight::Percent(v) } else { LineHeight::Px(v) });
+    match lh.filter(|l| l.is_valid()) {
+        Some(l) => Ok(l),
+        None => err(
+            format!("invalid text.line_height {:?}", truncate(s, 20)),
+            format!("use \"auto\", a percent of the font size like \"120%\" (up to {MAX_LINE_HEIGHT_PERCENT}) or units like \"28\" (up to {MAX_LINE_HEIGHT_PX})"),
+        ),
+    }
+}
+
+fn format_line_height(l: LineHeight) -> String {
+    match l {
+        LineHeight::Auto => "auto".into(),
+        LineHeight::Percent(v) => format!("{}%", round3(f64::from(v))),
+        LineHeight::Px(v) => format!("{}px", round3(f64::from(v))),
+    }
+}
+
+fn case_to_model(c: Case) -> TextCase {
+    match c {
+        Case::Original => TextCase::Original,
+        Case::Upper => TextCase::Upper,
+        Case::Lower => TextCase::Lower,
+        Case::Title => TextCase::Title,
+    }
+}
+
+fn case_from_model(c: TextCase) -> Case {
+    match c {
+        TextCase::Original => Case::Original,
+        TextCase::Upper => Case::Upper,
+        TextCase::Lower => Case::Lower,
+        TextCase::Title => Case::Title,
+    }
+}
+
+fn valign_to_model(v: VerticalAlign) -> TextVerticalAlign {
+    match v {
+        VerticalAlign::Top => TextVerticalAlign::Top,
+        VerticalAlign::Middle => TextVerticalAlign::Middle,
+        VerticalAlign::Bottom => TextVerticalAlign::Bottom,
+    }
+}
+
+fn valign_from_model(v: TextVerticalAlign) -> VerticalAlign {
+    match v {
+        TextVerticalAlign::Top => VerticalAlign::Top,
+        TextVerticalAlign::Middle => VerticalAlign::Middle,
+        TextVerticalAlign::Bottom => VerticalAlign::Bottom,
+    }
+}
+
+fn resize_to_model(r: AutoResize) -> TextAutoResize {
+    match r {
+        AutoResize::WidthAndHeight => TextAutoResize::WidthAndHeight,
+        AutoResize::Height => TextAutoResize::Height,
+        AutoResize::Fixed => TextAutoResize::Fixed,
+    }
+}
+
+fn resize_from_model(r: TextAutoResize) -> AutoResize {
+    match r {
+        TextAutoResize::WidthAndHeight => AutoResize::WidthAndHeight,
+        TextAutoResize::Height => AutoResize::Height,
+        TextAutoResize::Fixed => AutoResize::Fixed,
     }
 }
 
@@ -223,8 +298,44 @@ fn merge_text(base: &TextProps, t: &TextIn) -> ToolResult<TextProps> {
     if let Some(a) = t.align {
         p.align = align_to_model(a);
     }
+    if let Some(l) = &t.line_height {
+        p.line_height = parse_line_height(l)?;
+    }
+    let spacing = f64::from(MAX_SPACING);
+    if let Some(v) = t.letter_spacing {
+        p.letter_spacing = check_range("text.letter_spacing", v, -spacing, spacing)? as f32;
+    }
+    if let Some(v) = t.paragraph_spacing {
+        p.paragraph_spacing = check_range("text.paragraph_spacing", v, 0.0, spacing)? as f32;
+    }
+    if let Some(c) = t.case {
+        p.case = case_to_model(c);
+    }
+    if let Some(u) = t.underline {
+        p.underline = u;
+    }
+    if let Some(st) = t.strikethrough {
+        p.strikethrough = st;
+    }
+    if let Some(v) = t.vertical_align {
+        p.vertical_align = valign_to_model(v);
+    }
+    if let Some(r) = t.auto_resize {
+        p.auto_resize = resize_to_model(r);
+    }
     debug_assert!(p.is_valid());
     Ok(p)
+}
+
+/// `w` needs a wrapping or fixed box, `h` a fixed one.
+fn check_text_box(mode: TextAutoResize, w: bool, h: bool) -> ToolResult<()> {
+    if h && mode != TextAutoResize::Fixed {
+        return err("h cannot be set for auto-height text", "text height follows its content; pass text.auto_resize \"fixed\" for a fixed box");
+    }
+    if w && mode == TextAutoResize::WidthAndHeight {
+        return err("w cannot be set for auto-width text", "drop w, or pass text.auto_resize \"height\" (wrap at w) or \"fixed\"");
+    }
+    Ok(())
 }
 
 fn round3(v: f64) -> f64 {
@@ -501,9 +612,6 @@ impl Session {
         let b = self.bounds_of(id);
         let world = world_transform(doc, id).unwrap_or(Affine::IDENTITY);
         let c = world.as_coeffs();
-        let paint = |p: &Paint| match p {
-            Paint::Solid(c) => format_color(*c),
-        };
         let text = match &n.props {
             NodeProps::Text(t) => Some(TextOut {
                 content: t.content.clone(),
@@ -512,6 +620,14 @@ impl Session {
                 weight: t.weight,
                 italic: t.italic,
                 align: align_from_model(t.align),
+                line_height: format_line_height(t.line_height),
+                letter_spacing: round3(f64::from(t.letter_spacing)),
+                paragraph_spacing: round3(f64::from(t.paragraph_spacing)),
+                case: case_from_model(t.case),
+                underline: t.underline,
+                strikethrough: t.strikethrough,
+                vertical_align: valign_from_model(t.vertical_align),
+                auto_resize: resize_from_model(t.auto_resize),
             }),
             _ => None,
         };
@@ -532,10 +648,24 @@ impl Session {
             local_w: round3(n.size.width),
             local_h: round3(n.size.height),
             rotation: round3(c[1].atan2(c[0]).to_degrees()),
-            fills: n.fills.iter().map(paint).collect(),
-            strokes: n.strokes.iter().map(|s| StrokeOut { color: paint(&s.paint), width: s.width }).collect(),
+            fills: n.fills.iter().map(paints::paint_out).collect(),
+            strokes: n.strokes.iter().map(paints::stroke_out).collect(),
+            opacity: round3(f64::from(n.opacity)),
+            blend_mode: paints::blend_from_model(n.blend_mode),
             corner_radius: match n.props {
                 NodeProps::RoundedRect { radii } => Some(radii.map(round3)),
+                _ => None,
+            },
+            sides: match n.props {
+                NodeProps::RegularPolygon { sides } => Some(sides),
+                _ => None,
+            },
+            points: match n.props {
+                NodeProps::Star { points, .. } => Some(points),
+                _ => None,
+            },
+            inner_ratio: match n.props {
+                NodeProps::Star { inner_ratio, .. } => Some(round3(inner_ratio)),
                 _ => None,
             },
             text,
@@ -583,16 +713,10 @@ impl Session {
         self.room_for(1)?;
         let parent = p.parent.as_deref().map(|s| self.container(s)).transpose()?;
         let name = p.name.as_deref().map(check_name).transpose()?;
-        let fill = match &p.fill {
-            Some(Some(s)) => Some(Some(parse_color(s)?)),
-            Some(None) => Some(None),
-            None => None,
-        };
-        let stroke = match &p.stroke {
-            Some(Some(s)) => Some(Some(stroke_from(s)?)),
-            Some(None) => Some(None),
-            None => None,
-        };
+        let fill = paints::fills_param(&p.fill, &p.fills)?;
+        let stroke = paints::strokes_param(&p.stroke, &p.strokes)?;
+        let opacity = paints::opacity_param(p.opacity)?;
+        let blend = p.blend_mode.map(paints::blend_to_model);
         let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
         let kind = p.kind;
         let is_line = kind == CreateKind::Line;
@@ -605,6 +729,20 @@ impl Session {
         if radius.is_some() && kind != CreateKind::Rect {
             return err("corner_radius applies to rect only", "remove corner_radius");
         }
+        if p.sides.is_some() && kind != CreateKind::Polygon {
+            return err("sides applies to polygon only", "remove sides (stars take points)");
+        }
+        if (p.points.is_some() || p.inner_ratio.is_some()) && kind != CreateKind::Star {
+            return err("points and inner_ratio apply to star only", "remove them (polygons take sides)");
+        }
+        let count = |name: &str, v: Option<u32>| match v {
+            Some(n) if !(MIN_POINT_COUNT..=MAX_POINT_COUNT).contains(&n) => {
+                err(format!("{name} = {n} is out of range"), format!("{name} must be in {MIN_POINT_COUNT}..={MAX_POINT_COUNT}"))
+            }
+            _ => Ok(v),
+        };
+        let point_count = count("sides", p.sides)?.or(count("points", p.points)?);
+        let inner_ratio = opt(p.inner_ratio, |v| check_range("inner_ratio", v, MIN_STAR_RATIO, MAX_STAR_RATIO))?;
         if p.text.is_some() != (kind == CreateKind::Text) {
             return err("text is required for kind text and only allowed there", "pass text: {\"content\": \"...\"} with kind text");
         }
@@ -612,7 +750,7 @@ impl Session {
         let label = format!("Create {kind:?}").to_lowercase();
         self.edit(&label, |s| {
             let id = match kind {
-                CreateKind::Rect | CreateKind::Ellipse => {
+                CreateKind::Rect | CreateKind::Ellipse | CreateKind::Polygon | CreateKind::Star | CreateKind::Frame => {
                     let x = coord("x", need("x", p.x)?)?;
                     let y = coord("y", need("y", p.y)?)?;
                     let w = size_value("w", need("w", p.w)?)?;
@@ -620,8 +758,14 @@ impl Session {
                     if w < 1.0 || h < 1.0 {
                         return err("w and h must be at least 1", "use a size of 1 or more");
                     }
-                    let shape = if kind == CreateKind::Rect { ShapeKind::Rectangle } else { ShapeKind::Ellipse };
-                    s.ed.add_shape(shape, Rect::new(x, y, x + w, y + h))
+                    let r = Rect::new(x, y, x + w, y + h);
+                    match kind {
+                        CreateKind::Frame => s.ed.add_frame(r),
+                        CreateKind::Rect => s.ed.add_shape(ShapeKind::Rectangle, r),
+                        CreateKind::Ellipse => s.ed.add_shape(ShapeKind::Ellipse, r),
+                        CreateKind::Polygon => s.ed.add_shape(ShapeKind::Polygon, r),
+                        _ => s.ed.add_shape(ShapeKind::Star, r),
+                    }
                 }
                 CreateKind::Line => {
                     let a = Point::new(coord("x1", need("x1", p.x1)?)?, coord("y1", need("y1", p.y1)?)?);
@@ -634,19 +778,22 @@ impl Session {
                 CreateKind::Text => {
                     let x = coord("x", need("x", p.x)?)?;
                     let y = coord("y", need("y", p.y)?)?;
-                    if p.h.is_some() {
-                        return err("h cannot be set for text", "text height follows its content; set w (wrap width) or text.font_size");
-                    }
                     let t = p.text.as_ref().expect("checked above");
                     if t.content.is_none() {
                         return err("text.content is required", "pass text: {\"content\": \"Hello\"}");
                     }
-                    let props = merge_text(&TextProps::new("", NEW_FONT_SIZE), t)?;
-                    let wrap = match p.w {
-                        Some(w) => check_range("w", w, 1.0, MAX_SIZE)?,
-                        None => f64::INFINITY,
+                    let mut props = merge_text(&TextProps::new("", NEW_FONT_SIZE), t)?;
+                    if t.auto_resize.is_none() && p.w.is_some() {
+                        props.auto_resize = TextAutoResize::Height;
+                    }
+                    let w = opt(p.w, |w| check_range("w", w, 1.0, MAX_SIZE))?;
+                    let h = opt(p.h, |h| check_range("h", h, 1.0, MAX_SIZE))?;
+                    check_text_box(props.auto_resize, w.is_some(), h.is_some())?;
+                    let natural = measure_text(&props, w.unwrap_or(f64::INFINITY));
+                    let size = match props.auto_resize {
+                        TextAutoResize::Fixed => Size::new(w.unwrap_or(natural.width), h.unwrap_or(natural.height)),
+                        _ => natural,
                     };
-                    let size = measure_text(&props, wrap);
                     s.ed.add_text(Point::new(x, y), props, size)
                 }
             };
@@ -664,16 +811,26 @@ impl Session {
             if let Some(n) = name {
                 s.ed.rename(id, n);
             }
-            match fill {
-                Some(Some(c)) => s.ed.set_fill(c),
-                Some(None) => s.ed.set_fills(Vec::new()),
-                None => {}
+            if let Some(f) = fill {
+                s.ed.set_fills(f);
             }
             if let Some(st) = stroke {
-                s.ed.set_stroke(st);
+                s.ed.set_strokes(st);
+            }
+            if let Some(o) = opacity {
+                s.ed.set_opacity(o);
+            }
+            if let Some(b) = blend {
+                s.ed.set_blend_mode(b);
             }
             if let Some(r) = radius {
                 s.ed.set_corner_radius(r);
+            }
+            if let Some(c) = point_count {
+                s.ed.set_point_count(c);
+            }
+            if let Some(r) = inner_ratio {
+                s.ed.set_star_ratio(r);
             }
             let n = s.doc().get(id).expect("just created");
             Ok(Created {
@@ -693,19 +850,12 @@ impl Session {
         let h = opt(p.h, |v| size_value("h", v))?;
         let rotation = opt(p.rotation, |v| check_range("rotation", v, -3600.0, 3600.0))?;
         let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
-        let fill = match &p.fill {
-            Some(Some(s)) => Some(Some(parse_color(s)?)),
-            Some(None) => Some(None),
-            None => None,
-        };
-        let stroke = match &p.stroke {
-            Some(Some(s)) => Some(Some(stroke_from(s)?)),
-            Some(None) => Some(None),
-            None => None,
-        };
+        let fill = paints::fills_param(&p.fill, &p.fills)?;
+        let stroke = paints::strokes_param(&p.stroke, &p.strokes)?;
+        let opacity = paints::opacity_param(p.opacity)?;
+        let blend = p.blend_mode.map(paints::blend_to_model);
         let name = p.name.as_deref().map(check_name).transpose()?;
         let node = self.doc().get(id).expect("checked").clone();
-        let is_text = matches!(node.props, NodeProps::Text(_));
         let text = match (&p.text, &node.props) {
             (Some(t), NodeProps::Text(old)) => Some(merge_text(old, t)?),
             (Some(_), _) => return err(format!("{} is a {}, not text", p.id, kind_name(node.kind)), "remove the text field"),
@@ -714,15 +864,24 @@ impl Session {
         if radius.is_some() && !matches!(node.props, NodeProps::RoundedRect { .. }) {
             return err(format!("corner_radius applies to rect only; {} is a {}", p.id, kind_name(node.kind)), "remove corner_radius");
         }
-        if is_text && h.is_some() {
-            return err("h cannot be set for text", "text height follows its content; set w (wrap width) or text.font_size");
+        // The text's mode after this call: as asked, else `w` makes an auto-width box wrap.
+        let text_mode = match &node.props {
+            NodeProps::Text(old) => Some(text.as_ref().map_or(old.auto_resize, |t| t.auto_resize)),
+            _ => None,
+        };
+        let asked = p.text.as_ref().is_some_and(|t| t.auto_resize.is_some());
+        let text_mode = text_mode.map(|m| if w.is_some() && !asked && m == TextAutoResize::WidthAndHeight { TextAutoResize::Height } else { m });
+        if let Some(m) = text_mode {
+            check_text_box(m, w.is_some(), h.is_some())?;
         }
         let geometry_or_paint = [x, y, w, h, rotation, radius].iter().any(Option::is_some)
             || fill.is_some()
             || stroke.is_some()
+            || opacity.is_some()
+            || blend.is_some()
             || text.is_some();
         if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() {
-            return err("nothing to update", "pass at least one of x, y, w, h, rotation, corner_radius, fill, stroke, name, visible, locked, text");
+            return err("nothing to update", "pass at least one of x, y, w, h, rotation, corner_radius, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text");
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
             self.unlocked(id)?;
@@ -742,16 +901,12 @@ impl Session {
                 NodeProps::Text(t) => Some(t.clone()),
                 _ => None,
             };
-            let new_text = text.clone().or_else(|| old_text.clone().filter(|_| w.is_some()));
-            if let (Some(t), Some(old)) = (new_text, &old_text) {
+            let new_text = text.clone().or_else(|| old_text.clone().filter(|_| w.is_some() || h.is_some()));
+            if let (Some(mut t), Some(mode)) = (new_text, text_mode) {
+                t.auto_resize = mode;
                 let cur = s.doc().get(id).expect("exists").size;
-                let auto = (measure_text(old, f64::INFINITY).width - cur.width).abs() <= AUTO_WIDTH_TOL;
-                let wrap = match w {
-                    Some(w) => w.max(1.0),
-                    None if auto => f64::INFINITY,
-                    None => cur.width,
-                };
-                let size = measure_text(&t, wrap);
+                let want = Size::new(w.map_or(cur.width, |w| w.max(1.0)), h.map_or(cur.height, |h| h.max(1.0)));
+                let size = fit_text_box(&t, want);
                 s.ed.set_text(id, t, size);
             } else if w.is_some() || h.is_some() {
                 let b = world_bounds(s.doc(), id).unwrap_or_default();
@@ -786,13 +941,17 @@ impl Session {
                     }
                 }
             }
-            match fill {
-                Some(Some(c)) => s.ed.set_fill(c),
-                Some(None) => s.ed.set_fills(Vec::new()),
-                None => {}
+            if let Some(f) = fill.clone() {
+                s.ed.set_fills(f);
             }
             if let Some(st) = stroke.clone() {
-                s.ed.set_stroke(st);
+                s.ed.set_strokes(st);
+            }
+            if let Some(o) = opacity {
+                s.ed.set_opacity(o);
+            }
+            if let Some(b) = blend {
+                s.ed.set_blend_mode(b);
             }
             if let Some(n) = name.clone() {
                 s.ed.rename(id, n);

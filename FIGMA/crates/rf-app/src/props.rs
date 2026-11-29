@@ -5,18 +5,23 @@
 //!   `begin_resize`, `update_drag` with the total change, `end_drag` when the gesture ends.
 //! - Paint, corner radius and rotation run inside the editor's property-edit session
 //!   (`begin_paint_edit` / `end_paint_edit`), which folds the gesture into one step.
-//! - Font size, alignment, family, weight and italic of a text node run inside a text-edit
-//!   session (one undo step per change unless a typing session is already open).
+//! - Text styles (font size, alignment, family, weight, italic, line height, spacing, case,
+//!   decoration, vertical alignment, auto-resize mode) run inside a text-edit session (one
+//!   undo step per change unless a typing session is already open).
+//! - Corner radii, polygon/star counts and star ratio run in the property-edit session too.
 
 use kurbo::{Rect, Vec2};
 use rf_editor::{Editor, Handle};
-use rf_model::{Color, Node, NodeId, NodeProps, Paint, Stroke, TextAlign, TextProps};
+use rf_model::{
+    Color, LineHeight, Node, NodeId, NodeProps, TextAlign, TextAutoResize, TextCase, TextProps,
+    TextVerticalAlign, MAX_LINE_HEIGHT_PERCENT, MAX_LINE_HEIGHT_PX, MAX_SPACING,
+};
 use rf_scene::world_transform;
 
+use crate::appearance::{self, Appearance, AppearanceEdit};
 use crate::text;
 
-/// Width of a stroke turned on from the panel, and of a stroke given a colour when none of
-/// the selection has one.
+/// Width of a stroke added from the panel.
 pub const DEFAULT_STROKE_WIDTH: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,14 +62,16 @@ pub struct Summary {
     pub bounds: Rect,
     /// Degrees, from each node's world transform.
     pub rotation: Value<f64>,
-    /// First fill's colour, `None` inside `Same` = no fill.
-    pub fill: Value<Option<Color>>,
-    pub stroke_on: Value<bool>,
-    /// Over the stroked nodes only.
-    pub stroke_color: Value<Color>,
-    pub stroke_width: Value<f64>,
+    /// Fills, strokes, layer opacity and blend mode.
+    pub appearance: Appearance,
     /// Over rounded rectangles only; all four corners equal, else `Mixed`.
     pub radius: Value<f64>,
+    /// Corner radii (tl, tr, br, bl) over rounded rectangles only.
+    pub radii: Value<[f64; 4]>,
+    /// Polygon sides and star points, over polygons and stars only.
+    pub point_count: Value<u32>,
+    /// Inner-radius ratio over stars only.
+    pub star_ratio: Value<f64>,
     /// The node and its text when exactly one text node is selected.
     pub text: Option<(NodeId, TextProps)>,
 }
@@ -72,12 +79,6 @@ pub struct Summary {
 fn selected_nodes(ed: &Editor) -> Vec<&Node> {
     let doc = ed.doc();
     ed.selection().iter().filter(|id| **id != doc.root()).filter_map(|id| doc.get(*id)).collect()
-}
-
-fn solid(p: &Paint) -> Color {
-    match p {
-        Paint::Solid(c) => *c,
-    }
 }
 
 /// `None` when nothing is selected.
@@ -90,11 +91,11 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
         // Rounded so float noise does not read as "Mixed".
         (c[1].atan2(c[0]).to_degrees() * 100.0).round() / 100.0
     }));
-    let stroked = || nodes.iter().filter_map(|n| n.strokes.first());
     let radius = common(nodes.iter().filter_map(|n| match n.props {
         NodeProps::RoundedRect { radii } => Some(radii),
         _ => None,
     }));
+    let radii = radius;
     let radius = match radius {
         Value::Same(r) if r.iter().all(|v| *v == r[0]) => Value::Same(r[0]),
         Value::Same(_) | Value::Mixed => Value::Mixed,
@@ -104,11 +105,18 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
         count: nodes.len(),
         bounds,
         rotation,
-        fill: common(nodes.iter().map(|n| n.fills.first().map(solid))),
-        stroke_on: common(nodes.iter().map(|n| !n.strokes.is_empty())),
-        stroke_color: common(stroked().map(|s| solid(&s.paint))),
-        stroke_width: common(stroked().map(|s| s.width)),
+        appearance: appearance::summarize(ed)?,
         radius,
+        radii,
+        point_count: common(nodes.iter().filter_map(|n| match n.props {
+            NodeProps::RegularPolygon { sides } => Some(sides),
+            NodeProps::Star { points, .. } => Some(points),
+            _ => None,
+        })),
+        star_ratio: common(nodes.iter().filter_map(|n| match n.props {
+            NodeProps::Star { inner_ratio, .. } => Some(inner_ratio),
+            _ => None,
+        })),
         text: match nodes[..] {
             [n] => text::text_props(ed, n.id).map(|(p, _)| (n.id, p)),
             _ => None,
@@ -119,17 +127,18 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
 /// A paint change for every selected node.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PaintEdit {
+    /// One solid fill of this colour (replacing all fills): the swatch row.
     Fill(Color),
-    /// On with the given colour, or off (no fills).
-    FillOn(Option<Color>),
-    /// On with the current colour/width (or black, `DEFAULT_STROKE_WIDTH`), or off.
-    StrokeOn(bool),
-    /// Each node keeps its own width (unstroked nodes get `DEFAULT_STROKE_WIDTH`).
-    StrokeColor(Color),
-    /// Each node keeps its own colour (unstroked nodes get black).
-    StrokeWidth(f64),
+    /// Fill and stroke lists, layer opacity and blend mode.
+    Appearance(AppearanceEdit),
     /// Rounded rectangles in the selection.
     Radius(f64),
+    /// Each corner (tl, tr, br, bl) of the rounded rectangles in the selection.
+    Radii([f64; 4]),
+    /// Sides of the polygons and points of the stars in the selection.
+    PointCount(u32),
+    /// Inner-radius ratio of the stars in the selection.
+    StarRatio(f64),
     /// Degrees, absolute, each node about its own centre.
     Rotation(f64),
 }
@@ -145,6 +154,19 @@ pub enum TextEdit {
     /// `MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT` (clamped).
     Weight(u16),
     Italic(bool),
+    /// A value outside the valid range is clamped (1..=1000 px or %).
+    LineHeight(LineHeight),
+    /// World units, clamped to ±`MAX_SPACING`.
+    LetterSpacing(f32),
+    /// World units, clamped to 0..=`MAX_SPACING`.
+    ParagraphSpacing(f32),
+    Case(TextCase),
+    Underline(bool),
+    Strikethrough(bool),
+    VerticalAlign(TextVerticalAlign),
+    /// Re-fits the box: auto width measures the text unwrapped, auto height keeps the width,
+    /// fixed keeps the box.
+    AutoResize(TextAutoResize),
 }
 
 /// In-progress property gesture, if any.
@@ -205,8 +227,7 @@ impl Props {
 
     /// Applies `edit` to the selection. `dragging` as in `set_geometry`.
     pub fn set_paint(&mut self, ed: &mut Editor, edit: PaintEdit, dragging: bool) {
-        if matches!(edit, PaintEdit::StrokeWidth(v) | PaintEdit::Radius(v) | PaintEdit::Rotation(v) if !v.is_finite())
-            || matches!(edit, PaintEdit::StrokeWidth(w) if w < 0.0)
+        if matches!(edit, PaintEdit::Radius(v) | PaintEdit::Rotation(v) if !v.is_finite())
         {
             return;
         }
@@ -232,7 +253,13 @@ impl Props {
     /// Changes the font size or alignment of text node `id`: inside its open text-edit
     /// session if there is one, else as one undo step per gesture.
     pub fn set_text_style(&mut self, ed: &mut Editor, id: NodeId, edit: TextEdit, dragging: bool) {
-        if matches!(edit, TextEdit::FontSize(v) if !v.is_finite()) {
+        let bad = match edit {
+            TextEdit::FontSize(v) => !v.is_finite(),
+            TextEdit::LetterSpacing(v) | TextEdit::ParagraphSpacing(v) => !v.is_finite(),
+            TextEdit::LineHeight(LineHeight::Px(v) | LineHeight::Percent(v)) => !v.is_finite(),
+            _ => false,
+        };
+        if bad {
             return;
         }
         self.end_geometry(ed);
@@ -247,6 +274,20 @@ impl Props {
             }
             TextEdit::Weight(w) => props.weight = w.clamp(rf_model::MIN_FONT_WEIGHT, rf_model::MAX_FONT_WEIGHT),
             TextEdit::Italic(i) => props.italic = i,
+            TextEdit::LineHeight(lh) => {
+                props.line_height = match lh {
+                    LineHeight::Auto => LineHeight::Auto,
+                    LineHeight::Px(v) => LineHeight::Px(v.clamp(1.0, MAX_LINE_HEIGHT_PX)),
+                    LineHeight::Percent(v) => LineHeight::Percent(v.clamp(1.0, MAX_LINE_HEIGHT_PERCENT)),
+                }
+            }
+            TextEdit::LetterSpacing(v) => props.letter_spacing = v.clamp(-MAX_SPACING, MAX_SPACING),
+            TextEdit::ParagraphSpacing(v) => props.paragraph_spacing = v.clamp(0.0, MAX_SPACING),
+            TextEdit::Case(c) => props.case = c,
+            TextEdit::Underline(u) => props.underline = u,
+            TextEdit::Strikethrough(st) => props.strikethrough = st,
+            TextEdit::VerticalAlign(v) => props.vertical_align = v,
+            TextEdit::AutoResize(m) => props.auto_resize = m,
         }
         if dragging && ed.text_editing().is_none() && ed.begin_text_edit(id) {
             self.text = true;
@@ -319,22 +360,13 @@ fn fit_style_to_family(props: &mut TextProps) {
 }
 
 fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
-    let first = selected_nodes(ed).into_iter().find_map(|n| n.strokes.first().cloned());
-    let black = Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
-    let base = first.unwrap_or(Stroke { paint: black, width: DEFAULT_STROKE_WIDTH });
     match edit {
         PaintEdit::Fill(c) => ed.set_fill(c),
-        PaintEdit::FillOn(Some(c)) => ed.set_fill(c),
-        PaintEdit::FillOn(None) => ed.set_fills(Vec::new()),
-        PaintEdit::StrokeOn(true) => ed.edit_stroke(|s| Some(s.cloned().unwrap_or_else(|| base.clone()))),
-        PaintEdit::StrokeOn(false) => ed.set_stroke(None),
-        PaintEdit::StrokeColor(c) => ed.edit_stroke(|s| {
-            Some(Stroke { paint: Paint::Solid(c), width: s.map_or(DEFAULT_STROKE_WIDTH, |s| s.width) })
-        }),
-        PaintEdit::StrokeWidth(width) => ed.edit_stroke(|s| {
-            Some(Stroke { width, paint: s.map_or_else(|| base.paint.clone(), |s| s.paint.clone()) })
-        }),
+        PaintEdit::Appearance(e) => appearance::apply(ed, e),
         PaintEdit::Radius(r) => ed.set_corner_radius(r),
+        PaintEdit::Radii(r) => ed.set_corner_radii(r),
+        PaintEdit::PointCount(n) => ed.set_point_count(n),
+        PaintEdit::StarRatio(r) => ed.set_star_ratio(r),
         PaintEdit::Rotation(d) => ed.set_rotation(d),
     }
 }
@@ -343,7 +375,7 @@ fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
 mod tests {
     use super::*;
     use kurbo::{Affine, Point, Size};
-    use rf_model::{Document, NewNode, NodeKind};
+    use rf_model::{Document, NewNode, NodeKind, Paint, Stroke};
 
     fn rgb(r: f32, g: f32, b: f32) -> Color {
         Color { r, g, b, a: 1.0 }
@@ -390,19 +422,20 @@ mod tests {
     fn summary_shows_mixed_values_across_a_multi_selection() {
         let (mut ed, _, _) = setup();
         let s = summarize(&ed).unwrap();
-        assert_eq!(s.fill, Value::Same(Some(rgb(0.5, 0.5, 0.5))));
-        assert_eq!(s.stroke_on, Value::Same(false));
-        assert_eq!(s.stroke_width, Value::None);
+        let one = |s: &Summary| match &s.appearance.fills {
+            appearance::List::Items(v) => v[0].color,
+            appearance::List::Mixed => Value::Mixed,
+        };
+        assert_eq!(one(&s), Value::Same(rgb(0.5, 0.5, 0.5)));
+        assert_eq!(s.appearance.strokes, appearance::List::Items(Vec::new()));
         assert_eq!(s.radius, Value::Same(0.0));
         assert_eq!(s.rotation, Value::Same(0.0));
         ed.click(Point::new(110.0, 15.0), 0.0, true);
         let s = summarize(&ed).unwrap();
         assert_eq!(s.count, 2);
         assert_eq!(s.bounds, Rect::new(10.0, 10.0, 140.0, 30.0));
-        assert_eq!(s.fill, Value::Mixed);
-        assert_eq!(s.stroke_on, Value::Mixed);
-        // Stroke colour/width come from the stroked node only.
-        assert_eq!(s.stroke_width, Value::Same(2.0));
+        assert_eq!(one(&s), Value::Mixed);
+        assert_eq!(s.appearance.strokes, appearance::List::Mixed);
         assert_eq!(s.radius, Value::Same(0.0));
         ed.clear_selection();
         assert!(summarize(&ed).is_none());
@@ -512,70 +545,6 @@ mod tests {
         p.set_paint(&mut ed, PaintEdit::Fill(rgb(0.0, 0.0, 1.0)), false);
         assert_eq!(ed.doc().get(a).unwrap().fills, vec![Paint::Solid(rgb(0.0, 0.0, 1.0))]);
         assert_eq!(undo_depth(&mut ed), 3);
-    }
-
-    #[test]
-    fn stroke_toggle_colour_and_width() {
-        let (mut ed, a, _) = setup();
-        let mut p = Props::default();
-        p.set_paint(&mut ed, PaintEdit::StrokeOn(true), false);
-        let black = Paint::Solid(rgb(0.0, 0.0, 0.0));
-        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![Stroke { paint: black.clone(), width: 1.0 }]);
-        for w in [1.5, 2.5, 4.0] {
-            p.set_paint(&mut ed, PaintEdit::StrokeWidth(w), true);
-        }
-        p.end(&mut ed);
-        p.set_paint(&mut ed, PaintEdit::StrokeColor(rgb(1.0, 0.0, 0.0)), false);
-        let red = Paint::Solid(rgb(1.0, 0.0, 0.0));
-        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![Stroke { paint: red, width: 4.0 }]);
-        p.set_paint(&mut ed, PaintEdit::StrokeWidth(f64::NAN), false);
-        p.set_paint(&mut ed, PaintEdit::StrokeOn(false), false);
-        assert!(ed.doc().get(a).unwrap().strokes.is_empty());
-        assert_eq!(undo_depth(&mut ed), 4);
-        ed.undo();
-        ed.undo();
-        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![Stroke { paint: black, width: 4.0 }]);
-    }
-
-    #[test]
-    fn stroke_width_on_a_mixed_selection_uses_the_stroked_nodes_colour() {
-        let (mut ed, a, b) = setup();
-        ed.click(Point::new(110.0, 15.0), 0.0, true);
-        let mut p = Props::default();
-        p.set_paint(&mut ed, PaintEdit::StrokeWidth(3.0), false);
-        let blue = Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 3.0 };
-        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![blue.clone()]);
-        assert_eq!(ed.doc().get(b).unwrap().strokes, vec![blue]);
-        assert_eq!(summarize(&ed).unwrap().stroke_on, Value::Same(true));
-    }
-
-    #[test]
-    fn fill_turns_off_and_on() {
-        let (mut ed, a, _) = setup();
-        let mut p = Props::default();
-        p.set_paint(&mut ed, PaintEdit::FillOn(None), false);
-        assert!(ed.doc().get(a).unwrap().fills.is_empty());
-        assert_eq!(summarize(&ed).unwrap().fill, Value::Same(None));
-        p.set_paint(&mut ed, PaintEdit::FillOn(Some(rgb(0.2, 0.2, 0.2))), false);
-        assert_eq!(ed.doc().get(a).unwrap().fills, vec![Paint::Solid(rgb(0.2, 0.2, 0.2))]);
-        assert_eq!(undo_depth(&mut ed), 2);
-    }
-
-    #[test]
-    fn multi_selection_stroke_edits_change_only_the_edited_property() {
-        let (mut ed, a, b) = setup();
-        // a: green 5 px; b: blue 2 px.
-        ed.set_stroke(Some(Stroke { paint: Paint::Solid(rgb(0.0, 1.0, 0.0)), width: 5.0 }));
-        ed.select_ids(&[a, b], false);
-        let mut p = Props::default();
-        p.set_paint(&mut ed, PaintEdit::StrokeColor(rgb(1.0, 0.0, 0.0)), false);
-        let red = |w| vec![Stroke { paint: Paint::Solid(rgb(1.0, 0.0, 0.0)), width: w }];
-        assert_eq!(ed.doc().get(a).unwrap().strokes, red(5.0));
-        assert_eq!(ed.doc().get(b).unwrap().strokes, red(2.0));
-        ed.undo();
-        p.set_paint(&mut ed, PaintEdit::StrokeWidth(7.0), false);
-        assert_eq!(ed.doc().get(a).unwrap().strokes, vec![Stroke { paint: Paint::Solid(rgb(0.0, 1.0, 0.0)), width: 7.0 }]);
-        assert_eq!(ed.doc().get(b).unwrap().strokes, vec![Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 7.0 }]);
     }
 
     #[test]

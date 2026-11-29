@@ -3,15 +3,12 @@
 
 use kurbo::{Point, Size};
 use rf_editor::Editor;
-use rf_model::{NodeId, NodeProps, TextProps};
-use rf_render::measure_text;
+use rf_model::{NodeId, NodeProps, TextAutoResize, TextProps};
+use rf_render::{fit_text_box, measure_text};
 
 /// Content and font size of a text node made with the Text tool.
 pub const PLACEHOLDER: &str = "Text";
 pub const NEW_FONT_SIZE: f64 = 24.0;
-/// A box this close (world units) to its text's unwrapped width is "auto width": it grows
-/// and shrinks with its content. Any other width is a wrap width the user chose.
-const AUTO_WIDTH_TOL: f64 = 0.5;
 
 pub fn text_props(ed: &Editor, id: NodeId) -> Option<(TextProps, Size)> {
     let n = ed.doc().get(id)?;
@@ -21,21 +18,26 @@ pub fn text_props(ed: &Editor, id: NodeId) -> Option<(TextProps, Size)> {
     }
 }
 
-pub fn is_auto_width(props: &TextProps, size: Size) -> bool {
-    (measure_text(props, f64::INFINITY).width - size.width).abs() <= AUTO_WIDTH_TOL
+/// The box grows and shrinks with its content (auto-resize mode "width and height").
+#[cfg(test)]
+pub fn is_auto_width(props: &TextProps, _size: Size) -> bool {
+    props.auto_resize == TextAutoResize::WidthAndHeight
 }
 
-/// Box for `new` text in a box that held `old` at `old_size`: an auto-width box fits the
-/// new text unwrapped; any other keeps its wrap width. Height always from measurement.
-pub fn box_for(old: &TextProps, old_size: Size, new: &TextProps) -> Size {
-    let wrap = if is_auto_width(old, old_size) { f64::INFINITY } else { old_size.width };
-    measure_text(new, wrap)
+/// Box for `new` text in a box of `old_size`, per `new`'s auto-resize mode: auto width fits
+/// the unwrapped text, auto height keeps the width and fits the height, fixed keeps the box.
+pub fn box_for(_old: &TextProps, old_size: Size, new: &TextProps) -> Size {
+    fit_text_box(new, old_size)
 }
 
-/// Creates a placeholder text node at `at` (world), auto width, or wrapped at `drag_width`
-/// when the press was dragged; selects it and opens an edit session on it.
+/// Creates a placeholder text node at `at` (world): auto width and height on a click, or
+/// auto height wrapped at `drag_width` when the press was dragged; selects it and opens an
+/// edit session on it.
 pub fn create(ed: &mut Editor, at: Point, drag_width: Option<f64>) -> Option<NodeId> {
-    let props = TextProps::new(PLACEHOLDER, NEW_FONT_SIZE);
+    let mut props = TextProps::new(PLACEHOLDER, NEW_FONT_SIZE);
+    if drag_width.is_some() {
+        props.auto_resize = TextAutoResize::Height;
+    }
     let size = measure_text(&props, drag_width.map_or(f64::INFINITY, |w| w.max(1.0)));
     let id = ed.add_text(at, props, size)?;
     ed.begin_text_edit(id);
@@ -57,13 +59,16 @@ pub fn apply(ed: &mut Editor, id: NodeId, new: TextProps) -> bool {
     }
 }
 
-/// During a resize drag: re-measures every selected text node at its (new) wrap width and
-/// fits its height. Call after each `update_drag`.
+/// During a resize drag: re-measures every selected auto-height text node at its (new) wrap
+/// width and fits its height (fixed boxes keep the dragged height). Call after each
+/// `update_drag`.
 pub fn fit_heights(ed: &mut Editor) {
     let fits: Vec<(NodeId, f64)> = ed
         .selection()
         .iter()
-        .filter_map(|id| text_props(ed, *id).map(|(p, s)| (*id, measure_text(&p, s.width).height)))
+        .filter_map(|id| text_props(ed, *id).map(|t| (*id, t)))
+        .filter(|(_, (p, _))| p.auto_resize != TextAutoResize::Fixed)
+        .map(|(id, (p, s))| (id, measure_text(&p, s.width).height))
         .collect();
     for (id, h) in fits {
         ed.fit_text_height(id, h);
@@ -116,7 +121,7 @@ mod tests {
         assert_eq!(text_props(&ed, id).unwrap().1.width, 60.0);
         let one_line = text_props(&ed, id).unwrap().1.height;
         // Outside a session: one undo step, width kept, text wraps onto more lines.
-        let mut p = TextProps::new("a long line of text that wraps", NEW_FONT_SIZE);
+        let mut p = TextProps { content: "a long line of text that wraps".into(), ..text_props(&ed, id).unwrap().0 };
         p.align = TextAlign::Center;
         assert!(apply(&mut ed, id, p.clone()));
         let s = text_props(&ed, id).unwrap().1;
@@ -140,5 +145,40 @@ mod tests {
         assert!(after.height > before.height * 1.5, "{before:?} -> {after:?}");
         assert!(ed.undo());
         assert_eq!(text_props(&ed, id).unwrap().1, before, "resize and refit are one step");
+    }
+
+    #[test]
+    fn auto_resize_modes_on_content_change_and_handle_resize() {
+        let mut ed = editor();
+        let id = create(&mut ed, Point::new(10.0, 10.0), None).unwrap();
+        ed.commit_text_edit();
+        let mode = |ed: &Editor| text_props(ed, id).unwrap().0.auto_resize;
+        assert_eq!(mode(&ed), TextAutoResize::WidthAndHeight);
+        // Side handle: auto width becomes auto height at the dragged width; the height refits.
+        ed.begin_resize(Handle::Right);
+        ed.update_drag(Vec2::new(-20.0, 0.0));
+        fit_heights(&mut ed);
+        ed.end_drag();
+        let s1 = text_props(&ed, id).unwrap().1;
+        assert_eq!(mode(&ed), TextAutoResize::Height);
+        // Longer content wraps at that width.
+        let p = TextProps { content: "more words that wrap onto lines".into(), ..text_props(&ed, id).unwrap().0 };
+        assert!(apply(&mut ed, id, p));
+        let s2 = text_props(&ed, id).unwrap().1;
+        assert!(s2.width == s1.width && s2.height > s1.height * 2.0, "{s1:?} -> {s2:?}");
+        // Bottom handle: a fixed box keeps the dragged height; nothing refits it.
+        ed.begin_resize(Handle::Bottom);
+        ed.update_drag(Vec2::new(0.0, 100.0));
+        fit_heights(&mut ed);
+        ed.end_drag();
+        let s3 = text_props(&ed, id).unwrap().1;
+        assert_eq!((mode(&ed), s3), (TextAutoResize::Fixed, Size::new(s2.width, s2.height + 100.0)));
+        let p = TextProps { content: "short".into(), ..text_props(&ed, id).unwrap().0 };
+        assert!(apply(&mut ed, id, p));
+        assert_eq!(text_props(&ed, id).unwrap().1, s3, "fixed: content does not move the box");
+        // Back to auto width: fits the unwrapped text again.
+        let p = TextProps { auto_resize: TextAutoResize::WidthAndHeight, ..text_props(&ed, id).unwrap().0 };
+        assert!(apply(&mut ed, id, p.clone()));
+        assert_eq!(text_props(&ed, id).unwrap().1, measure_text(&p, f64::INFINITY));
     }
 }

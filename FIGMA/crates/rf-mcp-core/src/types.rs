@@ -23,10 +23,127 @@ pub struct Bounds {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StrokeIn {
-    /// `#RRGGBB` or `#RRGGBBAA`.
-    pub color: String,
+    /// `#RRGGBB` / `#RRGGBBAA`, or a paint object (gradient).
+    pub color: PaintIn,
     /// Stroke width in world units, 0..=10000.
     pub width: f64,
+}
+
+/// A paint: `"#RRGGBB"` / `"#RRGGBBAA"`, or an object
+/// `{"type": "solid"|"linear"|"radial"|"angular", ...}`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PaintIn {
+    Hex(String),
+    Paint(PaintSpec),
+}
+
+impl PaintIn {
+    /// The hex colour of the string form.
+    pub fn as_hex(&self) -> Option<&str> {
+        match self {
+            PaintIn::Hex(s) => Some(s),
+            PaintIn::Paint(_) => None,
+        }
+    }
+}
+
+impl From<&str> for PaintIn {
+    fn from(s: &str) -> Self {
+        PaintIn::Hex(s.to_string())
+    }
+}
+
+impl PartialEq<&str> for PaintIn {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_hex() == Some(*other)
+    }
+}
+
+impl<'de> Deserialize<'de> for PaintIn {
+    /// A string is a hex colour; an object is a [`PaintSpec`] (its own errors kept).
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(s) => Ok(PaintIn::Hex(s)),
+            v @ serde_json::Value::Object(_) => serde_json::from_value(v).map(PaintIn::Paint).map_err(D::Error::custom),
+            _ => Err(D::Error::custom("a paint is a hex colour string or an object with a \"type\"")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PaintType {
+    Solid,
+    Linear,
+    Radial,
+    Angular,
+}
+
+/// A paint object. Geometry is in fractions of the node's box (0..1), so it scales with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PaintSpec {
+    #[serde(rename = "type")]
+    pub kind: PaintType,
+    /// Solid only: `#RRGGBB` / `#RRGGBBAA`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Gradients: 2..=32 stops, offsets 0..=1 in ascending order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stops: Option<Vec<StopIn>>,
+    /// Degrees, clockwise on screen. Linear: direction through the box centre (0 = left to
+    /// right, 90 = top to bottom; default 0). Angular: where offset 0 starts (0 = pointing right).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
+    /// Linear: exact start and end points `[x, y]` instead of `angle`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<[f64; 2]>,
+    /// Radial / angular centre `[x, y]` (default `[0.5, 0.5]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<[f64; 2]>,
+    /// Radial radius (default 0.5 = to the box edge; stretches with the box).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Paint opacity 0..=1 (default 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// false keeps the paint but hides it (default true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StopIn {
+    pub offset: f64,
+    /// `#RRGGBB` / `#RRGGBBAA`.
+    pub color: String,
+}
+
+/// How a node (with its children) blends with what is below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendModeIn {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -35,6 +152,36 @@ pub enum Align {
     Left,
     Center,
     Right,
+    Justify,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Case {
+    Original,
+    Upper,
+    Lower,
+    Title,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VerticalAlign {
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// How a text box follows its content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoResize {
+    /// One line per paragraph; width and height fit the text.
+    WidthAndHeight,
+    /// Wraps at the box width; the height fits the text.
+    Height,
+    /// The box keeps its size (text may overflow; nothing is clipped).
+    Fixed,
 }
 
 /// Text properties. On `create` (kind text) `content` is required; on `update` every field
@@ -52,6 +199,22 @@ pub struct TextIn {
     pub weight: Option<u16>,
     pub italic: Option<bool>,
     pub align: Option<Align>,
+    /// "auto", a percent of the font size ("120%") or world units ("28" or "28px"); above 0,
+    /// at most 1000.
+    pub line_height: Option<String>,
+    /// Extra space after each character, -1000..=1000 world units.
+    pub letter_spacing: Option<f64>,
+    /// Extra space between paragraphs (lines split by `\n`), 0..=1000 world units.
+    pub paragraph_spacing: Option<f64>,
+    /// Applied when drawn; the content is stored as given.
+    pub case: Option<Case>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+    /// Where the text sits in a taller fixed box.
+    pub vertical_align: Option<VerticalAlign>,
+    /// Default on create: width_and_height, or height when `w` is given. Giving `w` to an
+    /// auto-width text switches it to height; `h` needs fixed.
+    pub auto_resize: Option<AutoResize>,
 }
 
 // ---- read tools ----
@@ -134,7 +297,8 @@ pub struct IdsParams {
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct StrokeOut {
-    pub color: String,
+    /// Hex for a plain solid colour, else a paint object.
+    pub color: PaintIn,
     pub width: f64,
 }
 
@@ -146,6 +310,15 @@ pub struct TextOut {
     pub weight: u16,
     pub italic: bool,
     pub align: Align,
+    /// "auto", "<n>%" or "<n>px".
+    pub line_height: String,
+    pub letter_spacing: f64,
+    pub paragraph_spacing: f64,
+    pub case: Case,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub vertical_align: VerticalAlign,
+    pub auto_resize: AutoResize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -167,10 +340,19 @@ pub struct NodeInfo {
     pub local_h: f64,
     /// World rotation in degrees (clockwise on screen, since y grows downward).
     pub rotation: f64,
-    pub fills: Vec<String>,
+    /// Bottom to top: hex for a plain solid colour, else a paint object.
+    pub fills: Vec<PaintIn>,
     pub strokes: Vec<StrokeOut>,
+    /// Layer opacity 0..=1.
+    pub opacity: f64,
+    pub blend_mode: BlendModeIn,
     /// tl, tr, br, bl; rectangles only.
     pub corner_radius: Option<[f64; 4]>,
+    /// Polygons only.
+    pub sides: Option<u32>,
+    /// Stars only.
+    pub points: Option<u32>,
+    pub inner_ratio: Option<f64>,
     pub text: Option<TextOut>,
     /// World end points; lines only.
     pub line: Option<[f64; 4]>,
@@ -207,6 +389,10 @@ pub enum CreateKind {
     Ellipse,
     Line,
     Text,
+    /// On empty canvas: a new artboard (white). Inside a frame: a nested frame there.
+    Frame,
+    Polygon,
+    Star,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -219,8 +405,8 @@ pub struct CreateParams {
     /// Top-left corner (rect, ellipse, text).
     pub x: Option<f64>,
     pub y: Option<f64>,
-    /// Size (rect, ellipse). For text, `w` is an optional wrap width; text height always
-    /// follows the content.
+    /// Size (rect, ellipse, frame, polygon, star). For text, `w` is an optional wrap width
+    /// and `h` is only for a fixed box (text.auto_resize = fixed).
     pub w: Option<f64>,
     pub h: Option<f64>,
     /// Line start and end points (line only).
@@ -229,16 +415,29 @@ pub struct CreateParams {
     pub x2: Option<f64>,
     pub y2: Option<f64>,
     pub name: Option<String>,
-    /// `#RRGGBB` / `#RRGGBBAA`, or null for no fill.
+    /// `#RRGGBB` / `#RRGGBBAA` or a paint object; null for no fill.
     #[serde(default, deserialize_with = "nullable")]
-    #[schemars(with = "Option<String>")]
-    pub fill: Option<Option<String>>,
+    #[schemars(with = "Option<PaintIn>")]
+    pub fill: Option<Option<PaintIn>>,
     /// `{color, width}`, or null for no stroke.
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<StrokeIn>")]
     pub stroke: Option<Option<StrokeIn>>,
+    /// Several fills, bottom to top (at most 16; [] = none). Not with `fill`.
+    pub fills: Option<Vec<PaintIn>>,
+    /// Several strokes, bottom to top (at most 16; [] = none). Not with `stroke`.
+    pub strokes: Option<Vec<StrokeIn>>,
+    /// Layer opacity 0..=1 (the node and its children together).
+    pub opacity: Option<f64>,
+    pub blend_mode: Option<BlendModeIn>,
     /// Rect only.
     pub corner_radius: Option<f64>,
+    /// Polygon only: 3..=60 (default 3).
+    pub sides: Option<u32>,
+    /// Star only: 3..=60 (default 5).
+    pub points: Option<u32>,
+    /// Star only: inner radius / outer radius, 0.05..=0.95 (default 0.5).
+    pub inner_ratio: Option<f64>,
     /// Text only (required for text).
     pub text: Option<TextIn>,
 }
@@ -255,8 +454,8 @@ pub struct Created {
 #[serde(deny_unknown_fields)]
 pub struct UpdateParams {
     pub id: String,
-    /// New world bounding box (any subset). For text, `w` is the wrap width and `h` is
-    /// not settable.
+    /// New world bounding box (any subset). For text, `w` is the wrap width (an auto-width
+    /// text becomes auto height) and `h` needs a fixed box (text.auto_resize = fixed).
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub w: Option<f64>,
@@ -265,11 +464,18 @@ pub struct UpdateParams {
     pub rotation: Option<f64>,
     pub corner_radius: Option<f64>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schemars(with = "Option<String>")]
-    pub fill: Option<Option<String>>,
+    #[schemars(with = "Option<PaintIn>")]
+    pub fill: Option<Option<PaintIn>>,
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<StrokeIn>")]
     pub stroke: Option<Option<StrokeIn>>,
+    /// Several fills, bottom to top (at most 16; [] = none). Not with `fill`.
+    pub fills: Option<Vec<PaintIn>>,
+    /// Several strokes, bottom to top (at most 16; [] = none). Not with `stroke`.
+    pub strokes: Option<Vec<StrokeIn>>,
+    /// Layer opacity 0..=1 (the node and its children together).
+    pub opacity: Option<f64>,
+    pub blend_mode: Option<BlendModeIn>,
     pub name: Option<String>,
     pub visible: Option<bool>,
     pub locked: Option<bool>,

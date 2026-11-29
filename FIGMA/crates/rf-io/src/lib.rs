@@ -2,9 +2,11 @@
 
 use kurbo::{PathEl, Rect};
 use rf_model::{
-    Document, Node, NodeId, NodeProps, MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_TEXT_CHARS,
-    MIN_FONT_SIZE, MIN_FONT_WEIGHT,
+    Document, Node, NodeId, NodeProps, MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_LINE_HEIGHT_PERCENT,
+    MAX_LINE_HEIGHT_PX, MAX_POINT_COUNT, MAX_SPACING, MAX_STAR_RATIO, MAX_TEXT_CHARS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
+    MIN_POINT_COUNT, MIN_STAR_RATIO,
 };
+use rf_model::{Paint, MAX_GRADIENT_STOPS, MAX_PAINTS, MIN_GRADIENT_STOPS};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
@@ -104,9 +106,34 @@ pub fn document_from_str(s: &str) -> Result<Document, IoError> {
             }
         }
     }
-    let file = FileOwned::deserialize(value).map_err(|e| IoError::Parse(e.to_string()))?;
+    let legacy = legacy_text_nodes(value.pointer("/document/nodes"));
+    let mut file = FileOwned::deserialize(value).map_err(|e| IoError::Parse(e.to_string()))?;
     validate(&file.document)?;
+    infer_text_modes(&mut file.document, &legacy);
     Ok(file.document)
+}
+
+/// Ids of the text nodes in a raw node list saved without an auto-resize mode.
+fn legacy_text_nodes(nodes: Option<&serde_json::Value>) -> Vec<NodeId> {
+    let Some(nodes) = nodes.and_then(serde_json::Value::as_array) else { return Vec::new() };
+    nodes
+        .iter()
+        .filter(|n| n.pointer("/props/Text").and_then(serde_json::Value::as_object).is_some_and(|t| !t.contains_key("auto_resize")))
+        .filter_map(|n| NodeId::deserialize(n.get("id")?).ok())
+        .collect()
+}
+
+/// Gives each of `ids` (text saved before auto-resize modes) the mode it behaved like: auto
+/// width when its box is as wide as its unwrapped text, else auto height.
+fn infer_text_modes(doc: &mut Document, ids: &[NodeId]) {
+    for id in ids {
+        if let Some(n) = doc.get_mut(*id) {
+            let size = n.size;
+            if let NodeProps::Text(p) = &mut n.props {
+                p.auto_resize = rf_render::infer_auto_resize(p, size);
+            }
+        }
+    }
 }
 
 pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
@@ -183,16 +210,23 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
             return Err(bad(format!("node {id:?}: invalid stroke width")));
         }
     }
+    validate_appearance(n)?;
     match &n.props {
         NodeProps::RoundedRect { radii } => {
             if !finite_all(radii) || radii.iter().any(|r| *r < 0.0) {
                 return Err(bad(format!("node {id:?}: invalid corner radii")));
             }
         }
-        NodeProps::Star { inner_ratio, .. } => {
-            if !inner_ratio.is_finite() {
-                return Err(bad(format!("node {id:?}: non-finite star ratio")));
+        NodeProps::Star { points, inner_ratio } => {
+            if !(MIN_POINT_COUNT..=MAX_POINT_COUNT).contains(points) {
+                return Err(bad(format!("node {id:?}: star points must be in {MIN_POINT_COUNT}..={MAX_POINT_COUNT}")));
             }
+            if !inner_ratio.is_finite() || !(MIN_STAR_RATIO..=MAX_STAR_RATIO).contains(inner_ratio) {
+                return Err(bad(format!("node {id:?}: star inner ratio must be in {MIN_STAR_RATIO}..={MAX_STAR_RATIO}")));
+            }
+        }
+        NodeProps::RegularPolygon { sides } if !(MIN_POINT_COUNT..=MAX_POINT_COUNT).contains(sides) => {
+            return Err(bad(format!("node {id:?}: polygon sides must be in {MIN_POINT_COUNT}..={MAX_POINT_COUNT}")));
         }
         NodeProps::Vector { path } => {
             let ok = path.elements().iter().all(|el| match *el {
@@ -208,11 +242,31 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
         NodeProps::Text(t) if !t.is_valid() => {
             return Err(bad(format!(
                 "node {id:?}: text needs a font size in {MIN_FONT_SIZE}..={MAX_FONT_SIZE}, \
-                 at most {MAX_TEXT_CHARS} chars, a weight in {MIN_FONT_WEIGHT}..={MAX_FONT_WEIGHT} \
-                 and a family name of at most {MAX_FAMILY_CHARS} chars"
+                 at most {MAX_TEXT_CHARS} chars, a weight in {MIN_FONT_WEIGHT}..={MAX_FONT_WEIGHT}, \
+                 a family name of at most {MAX_FAMILY_CHARS} chars, a line height above 0 and at most \
+                 {MAX_LINE_HEIGHT_PX} px or {MAX_LINE_HEIGHT_PERCENT} %, letter spacing within \
+                 ±{MAX_SPACING} and paragraph spacing in 0..={MAX_SPACING}"
             )));
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// Paint counts, colours, gradient stops, paint and layer opacity.
+fn validate_appearance(n: &Node) -> Result<(), IoError> {
+    let id = n.id;
+    if n.fills.len() > MAX_PAINTS || n.strokes.len() > MAX_PAINTS {
+        return Err(bad(format!("node {id:?}: at most {MAX_PAINTS} fills and {MAX_PAINTS} strokes")));
+    }
+    if !n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)).all(Paint::is_valid) {
+        return Err(bad(format!(
+            "node {id:?}: invalid paint (colour channels and opacity must be in 0..=1; a gradient needs \
+             {MIN_GRADIENT_STOPS}..={MAX_GRADIENT_STOPS} stops sorted by offset in 0..=1 and finite points)"
+        )));
+    }
+    if !rf_model::valid_opacity(n.opacity) {
+        return Err(bad(format!("node {id:?}: opacity must be in 0..=1")));
     }
     Ok(())
 }
@@ -342,6 +396,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         return Err(IoError::UnsupportedVersion(header.version));
     }
     let raw = value.get("nodes").cloned().ok_or_else(|| bad("no nodes"))?;
+    let legacy = legacy_text_nodes(Some(&raw));
     let mut nodes: Vec<Node> = serde_json::from_value(raw).map_err(|e| IoError::Parse(e.to_string()))?;
     if nodes.is_empty() || nodes.len() > MAX_CLIPBOARD_NODES {
         return Err(bad(format!("clipboard needs 1 to {MAX_CLIPBOARD_NODES} nodes, has {}", nodes.len())));
@@ -372,11 +427,14 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         strokes: Vec::new(),
         visible: true,
         locked: true,
+        opacity: 1.0,
+        blend_mode: rf_model::BlendMode::Normal,
     };
     nodes.push(root_node);
     let repr = serde_json::json!({ "root": root, "nodes": nodes, "next_seq": 0, "session": root.session });
-    let doc: Document = serde_json::from_value(repr).map_err(|e| IoError::Parse(e.to_string()))?;
+    let mut doc: Document = serde_json::from_value(repr).map_err(|e| IoError::Parse(e.to_string()))?;
     validate(&doc)?;
+    infer_text_modes(&mut doc, &legacy);
     Ok(Some(doc))
 }
 

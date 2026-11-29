@@ -16,7 +16,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Canvas | Pan, zoom, fit, render on demand, artboards |
 | Shapes | Rectangle (corner radius), ellipse, line, text |
 | Editing | Select, marquee, move, resize, rotate, nudge, duplicate, delete, undo/redo |
-| Appearance | One solid fill and one stroke (colour, width) per node |
+| Appearance | Fills and strokes (solid, linear, radial, angular gradients; up to 16 each), layer opacity, blend modes |
 | Text | Nine bundled font families, font picker, weight, italic, size, alignment, wrapping |
 | Interface | Toolbar, top bar, properties panel, layers list (select, hide, lock, rename) |
 | Files | Save and open `.rf`, PNG export, open a file passed on the command line |
@@ -34,10 +34,12 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Bring forward, send backward, group, ungroup | S | Done |
 | Zoom shortcuts | S | Done |
 | Headless MCP server (`rf-mcp`) for AI assistants | M | Done |
-| Gradients (linear, radial, angular), layer opacity, blend modes | M | Planned |
-| Multiple fills and strokes per node | S | Planned |
-| Text: line height, letter and paragraph spacing, case, underline, auto-resize modes | S | Planned |
-| Polygon, star and arc tools; per-corner radius | S | Planned |
+| Gradients (linear, radial, angular), layer opacity, blend modes | M | Done (on-canvas gradient handles planned) |
+| Multiple fills and strokes per node | S | Done |
+| Text: line height, letter and paragraph spacing, case, underline, auto-resize modes | S | Done |
+| Frame tool (artboards and nested frames) | S | Done |
+| Polygon and star tools; per-corner radius | S | Done |
+| Arcs, pies and donuts on ellipses | S | Planned |
 | Pages | S | Planned |
 
 ## Wave 2 — precision and interchange

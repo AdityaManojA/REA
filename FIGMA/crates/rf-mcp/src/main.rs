@@ -36,24 +36,29 @@ const GET_TREE: &str = concat!(
 );
 const GET_NODES: &str = concat!(
     "Full properties of up to 50 nodes: bounds, local size, rotation (degrees), fills and strokes ",
-    "(hex colours), corner radii, text properties, line end points, children, flags.",
+    "(bottom to top; hex, or a paint object for gradients / paint opacity), opacity, blend_mode, ",
+    "corner radii, text properties, line end points, children, flags.",
     coords!()
 );
 const GET_SELECTION: &str = concat!("Ids and union bounds of the current selection.", coords!());
 const SET_SELECTION: &str =
     "Select nodes by id (replaces the selection, or adds with additive=true; [] clears). Not an undo step. Ids look like \"1:23\".";
 const CREATE: &str = concat!(
-    "Create one node and return its id and bounds. kind: rect | ellipse (x, y, w, h; w, h >= 1), ",
-    "line (x1, y1, x2, y2), text (x, y, text.content; optional w = wrap width, height follows the text). ",
+    "Create one node; returns id and bounds. kind: rect | ellipse | polygon (sides) | star (points, ",
+    "inner_ratio) | frame (in a frame: nested, else an artboard): x, y, w, h >= 1; line (x1, y1, x2, y2); ",
+    "text (x, y, text.content; w wraps; h needs text.auto_resize fixed). ",
     "Default parent: the top-most artboard containing the node, else the root; or give parent (a frame, ",
-    "group or the root). fill: \"#RRGGBB\"/\"#RRGGBBAA\" or null; stroke: {color, width} or null. ",
-    "Creating frames/artboards is not supported yet. One undo step; the new node becomes the selection.",
+    "group or the root). fill (hex or gradient), stroke {color, width}, fills/strokes; null = none; ",
+    "opacity, blend_mode. ",
+    "One undo step; the new node becomes the selection.",
     coords!()
 );
 const UPDATE: &str = concat!(
     "Change one node: any of x, y, w, h (new bounding box), rotation (degrees), corner_radius (rect), ",
-    "fill (hex or null), stroke ({color, width} or null), name, visible, locked, text {content, font_size, ",
-    "family, weight, italic, align}. For text, w is the wrap width and h cannot be set. Locked nodes need ",
+    "fill / fills, stroke / strokes, opacity, blend_mode (as in create), name, visible, locked, text {content, ",
+    "font_size, family, weight, italic, align, line_height (\"auto\"/\"120%\"/\"28px\"), letter_spacing, ",
+    "paragraph_spacing, case, underline, strikethrough, vertical_align, auto_resize}. Text: w = wrap ",
+    "width, h needs fixed. Locked nodes need ",
     "locked:false in the same call. One undo step; repeating the same call changes nothing.",
     coords!()
 );

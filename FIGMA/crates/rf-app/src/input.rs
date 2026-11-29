@@ -3,7 +3,7 @@
 
 use kurbo::{Point, Rect, Vec2};
 use rf_editor::{handle_at, AlignMode, Axis, Editor, Handle, ResizeOpts, ShapeKind, ZOrder};
-use rf_model::{Color, NodeId};
+use rf_model::NodeId;
 use rf_render::{Draft, Overlay};
 use rf_scene::{hit_test, is_container, is_top_level_frame, node_bounds, select_target, world_bounds, Viewport};
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ const ZOOM_PER_PX: f64 = 0.0025;
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_PX: f64 = 4.0;
 
-/// Fill colours for keys 1-6: near-black, white, red, green, blue, yellow.
+/// Fill swatches in the properties panel: near-black, white, red, green, blue, yellow.
 pub const PALETTE: [[u8; 3]; 6] = [
     [0x1A, 0x1A, 0x1A],
     [0xFF, 0xFF, 0xFF],
@@ -35,8 +35,11 @@ pub const PALETTE: [[u8; 3]; 6] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Select,
+    Frame,
     Rectangle,
     Ellipse,
+    Polygon,
+    Star,
     Line,
     Text,
 }
@@ -173,6 +176,8 @@ enum Press {
     Resize(Handle),
     Marquee,
     Draw(ShapeKind),
+    /// Frame tool: an artboard, or a nested frame inside one.
+    Frame,
     /// Text tool: a click makes an auto-width box, a drag sets the wrap width.
     Text,
 }
@@ -265,8 +270,11 @@ impl Input {
             let rect = Rect::from_points(self.world(start), self.world(self.cursor));
             match press {
                 Press::Marquee => o.marquee = Some(rect),
-                Press::Draw(ShapeKind::Rectangle) => o.draft = Some(Draft::Rectangle(rect)),
-                Press::Draw(ShapeKind::Ellipse) => o.draft = Some(Draft::Ellipse(rect)),
+                // Exactly the box pointer_up will create.
+                Press::Draw(ShapeKind::Ellipse) => o.draft = Some(Draft::Ellipse(self.draw_rect(start, self.cursor))),
+                Press::Draw(ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star) | Press::Frame => {
+                    o.draft = Some(Draft::Rectangle(self.draw_rect(start, self.cursor)));
+                }
                 Press::Text => o.draft = Some(Draft::Rectangle(rect)),
                 // Exactly the segment pointer_up will create.
                 Press::Draw(ShapeKind::Line) => {
@@ -289,6 +297,22 @@ impl Input {
         let step = std::f64::consts::FRAC_PI_4;
         let angle = (v.atan2() / step).round() * step;
         a + Vec2::from_angle(angle) * v.hypot()
+    }
+
+    /// World box of a shape dragged from `start` to `end` (screen): with Shift held its sides
+    /// are equal (the longer one wins), with Alt `start` is its centre.
+    fn draw_rect(&self, start: Point, end: Point) -> Rect {
+        let a = self.world(start);
+        let mut d = self.world(end) - a;
+        if self.mods.shift {
+            let m = d.x.abs().max(d.y.abs());
+            d = Vec2::new(m.copysign(d.x), m.copysign(d.y));
+        }
+        if self.mods.alt {
+            Rect::from_points(a - d, a + d)
+        } else {
+            Rect::from_points(a, a + d)
+        }
     }
 
     /// Current modifier state; returns true so a line preview can re-snap (a resize in
@@ -356,8 +380,11 @@ impl Input {
         }
         let world = self.world(screen);
         let press = match self.tool {
+            Tool::Frame => Press::Frame,
             Tool::Rectangle => Press::Draw(ShapeKind::Rectangle),
             Tool::Ellipse => Press::Draw(ShapeKind::Ellipse),
+            Tool::Polygon => Press::Draw(ShapeKind::Polygon),
+            Tool::Star => Press::Draw(ShapeKind::Star),
             Tool::Line => Press::Draw(ShapeKind::Line),
             Tool::Text => Press::Text,
             Tool::Select => self.select_press(world, mods),
@@ -450,7 +477,11 @@ impl Input {
                         self.tool = Tool::Select;
                     }
                     (Press::Draw(kind), true) => {
-                        self.editor.add_shape(kind, Rect::from_points(a, b));
+                        self.editor.add_shape(kind, self.draw_rect(start, screen));
+                        self.tool = Tool::Select;
+                    }
+                    (Press::Frame, true) => {
+                        self.editor.add_frame(self.draw_rect(start, screen));
                         self.tool = Tool::Select;
                     }
                     (Press::Text, _) => {
@@ -642,14 +673,15 @@ impl Input {
     fn char_key(&mut self, c: char) -> bool {
         let tool = match c {
             'v' => Tool::Select,
+            'f' => Tool::Frame,
             'r' => Tool::Rectangle,
             'o' => Tool::Ellipse,
             'l' => Tool::Line,
             't' => Tool::Text,
-            '1'..='6' => {
-                let [r, g, b] = PALETTE[c as usize - '1' as usize];
-                let f = |v: u8| f32::from(v) / 255.0;
-                self.editor.set_fill(Color { r: f(r), g: f(g), b: f(b), a: 1.0 });
+            '0'..='9' => {
+                // Layer opacity: 1 = 10% ... 9 = 90%, 0 = 100%.
+                let d = c as u32 - '0' as u32;
+                self.editor.set_opacity(if d == 0 { 1.0 } else { d as f32 / 10.0 });
                 return true;
             }
             _ => return false,

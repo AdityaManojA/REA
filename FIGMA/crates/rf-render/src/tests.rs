@@ -1,6 +1,7 @@
 use super::*;
 use kurbo::{Size, Vec2};
-use rf_model::{Color as RfColor, NewNode, NodeKind, Stroke, TextAlign, TextProps};
+use rf_model::{Color as RfColor, NewNode, NodeKind, Paint, Stroke, TextAlign, TextProps};
+use rf_scene::draw_order;
 
 const VIEW: Viewport = Viewport { pan: Vec2::ZERO, zoom: 1.0 };
 
@@ -28,7 +29,7 @@ fn fixture() -> Document {
 
 #[test]
 fn stats_count_visible_paints_only() {
-    assert_eq!(scene_stats(&fixture(), &VIEW), SceneStats { fills: 1, strokes: 1 });
+    assert_eq!(scene_stats(&fixture(), &VIEW), SceneStats { fills: 1, strokes: 1, layers: 0 });
 }
 
 #[test]
@@ -51,7 +52,7 @@ fn demo_document_builds_and_has_every_drawable_kind() {
         assert!(kinds.contains(&k), "demo is missing {k:?}");
     }
     let stats = scene_stats(&doc, &VIEW);
-    assert_eq!(stats, SceneStats { fills: 9, strokes: 5 });
+    assert_eq!(stats, SceneStats { fills: 9, strokes: 5, layers: 0 });
 }
 
 /// Real GPU render of the fixture. Skips (with a message) when no adapter exists.

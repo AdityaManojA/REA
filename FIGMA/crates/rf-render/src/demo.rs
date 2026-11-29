@@ -71,8 +71,8 @@ pub fn demo_document() -> Document {
     vector.strokes = vec![stroke(0.25, 0.08, 0.35, 2.0)];
     add(&mut doc, frame, vector);
 
-    // Text box: 560 wide; height measured from the system font (an estimate without one).
-    let title = TextProps::new("rf \u{2014} a small vector editor", 40.0);
+    // Text box: wraps at 560; height measured from the system font (an estimate without one).
+    let title = TextProps { auto_resize: rf_model::TextAutoResize::Height, ..TextProps::new("rf \u{2014} a small vector editor", 40.0) };
     let box_size = crate::measure_text(&title, 560.0);
     let mut text = node(NodeKind::Text, "Title", 40.0, 450.0, box_size.width, box_size.height);
     text.props = NodeProps::Text(title);

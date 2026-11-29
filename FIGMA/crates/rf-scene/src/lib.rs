@@ -46,7 +46,7 @@ pub fn draw_order(doc: &Document) -> Vec<NodeId> {
     out
 }
 
-/// Front-most visible, unlocked node hit by `world_point`. A node is hit when it has a fill
+/// Front-most visible, unlocked node hit by `world_point`. A node is hit when it has a visible fill
 /// (or is text: glyphs count as filled) and its outline contains the point, or when the point is within half a stroke width
 /// plus `tolerance` (world units) of the outline. Lines count as stroked even with no stroke.
 /// Top-level frames (artboards) are hit only on their outline, never by their interior, so
@@ -67,7 +67,8 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
         let path = local_path(node);
         let is_line = matches!(node.props, NodeProps::Line);
         let artboard = is_top_level_frame(doc, id);
-        let filled = !node.fills.is_empty() || matches!(node.props, NodeProps::Text(_));
+        // Hidden fills do not count; layer opacity does not matter.
+        let filled = node.fills.iter().any(|f| f.visible()) || matches!(node.props, NodeProps::Text(_));
 
         if !is_line && !artboard && filled && path.contains(p) {
             return Some(id);
@@ -189,6 +190,21 @@ mod tests {
 
     fn close(a: Point, b: Point) -> bool {
         (a - b).hypot() < 1e-9
+    }
+
+    #[test]
+    fn hidden_fills_hit_only_on_the_stroke_and_layer_opacity_is_ignored() {
+        let mut d = Document::new(1);
+        let mut r = rect("r", 100.0, 100.0);
+        r.fills = vec![fill().with_style(1.0, false)];
+        r.strokes = vec![Stroke { paint: fill(), width: 2.0 }];
+        let r = d.insert(d.root(), 0, r).unwrap();
+        assert_eq!(hit_test(&d, Point::new(50.0, 50.0), 0.0), None, "interior of a hidden fill");
+        assert_eq!(hit_test(&d, Point::new(0.5, 50.0), 0.0), Some(r), "on the stroke");
+        d.get_mut(r).unwrap().fills.push(fill().with_style(0.0, true));
+        assert_eq!(hit_test(&d, Point::new(50.0, 50.0), 0.0), Some(r), "a visible fill, even at 0% paint opacity");
+        d.get_mut(r).unwrap().opacity = 0.0;
+        assert_eq!(hit_test(&d, Point::new(50.0, 50.0), 0.0), Some(r), "layer opacity does not affect hits");
     }
 
     #[test]

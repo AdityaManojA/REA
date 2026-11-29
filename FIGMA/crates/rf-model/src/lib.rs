@@ -39,11 +39,13 @@ pub struct Color {
     pub a: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Paint {
-    Solid(Color),
-}
+mod paint;
+pub use paint::{
+    valid_opacity, BlendMode, Gradient, GradientStop, Paint, PaintKind, MAX_GRADIENT_STOPS, MAX_PAINTS,
+    MIN_GRADIENT_STOPS,
+};
 
+/// A stroke along the node's outline; its paint carries its own opacity and visibility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stroke {
     pub paint: Paint,
@@ -79,6 +81,76 @@ pub enum TextAlign {
     Left,
     Center,
     Right,
+    /// Lines are stretched to the box width; the last line of a paragraph stays left.
+    Justify,
+}
+
+/// Distance between baselines.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum LineHeight {
+    /// The font's own line spacing.
+    #[default]
+    Auto,
+    /// Percent of the font size (100 = the font size).
+    Percent(f32),
+    /// Absolute, in world units.
+    Px(f32),
+}
+
+/// Case applied when the text is laid out; the stored content is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextCase {
+    #[default]
+    Original,
+    Upper,
+    Lower,
+    /// First letter of every word upper-case, the rest unchanged.
+    Title,
+}
+
+/// Where the text sits in a box taller than the text (`TextAutoResize::Fixed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextVerticalAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// How a text box follows its content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextAutoResize {
+    /// One line per paragraph; the box width and height fit the text.
+    #[default]
+    WidthAndHeight,
+    /// Lines wrap at the box width; the height fits the text.
+    Height,
+    /// The box keeps its size; the text may overflow it or leave space (nothing is clipped).
+    Fixed,
+}
+
+/// Inclusive line-height limits: `Px` in 0 (exclusive)..=`MAX_LINE_HEIGHT_PX`, `Percent` in
+/// 0 (exclusive)..=`MAX_LINE_HEIGHT_PERCENT`.
+pub const MAX_LINE_HEIGHT_PX: f32 = 1000.0;
+pub const MAX_LINE_HEIGHT_PERCENT: f32 = 1000.0;
+/// Letter spacing in -`MAX_SPACING`..=`MAX_SPACING`; paragraph spacing in 0..=`MAX_SPACING`.
+pub const MAX_SPACING: f32 = 1000.0;
+
+impl LineHeight {
+    /// Finite, positive and within the limits above.
+    pub fn is_valid(self) -> bool {
+        match self {
+            LineHeight::Auto => true,
+            LineHeight::Percent(v) => v.is_finite() && v > 0.0 && v <= MAX_LINE_HEIGHT_PERCENT,
+            LineHeight::Px(v) => v.is_finite() && v > 0.0 && v <= MAX_LINE_HEIGHT_PX,
+        }
+    }
+}
+
+/// Files written before auto-resize modes existed: wrap at the stored box width (looks the
+/// same as before); rf-io re-infers the mode on load.
+fn legacy_auto_resize() -> TextAutoResize {
+    TextAutoResize::Height
 }
 
 /// Inclusive font-weight range (CSS numeric weights; 400 regular, 700 bold).
@@ -107,10 +179,30 @@ pub struct TextProps {
     pub weight: u16,
     #[serde(default)]
     pub italic: bool,
+    #[serde(default)]
+    pub line_height: LineHeight,
+    /// Extra advance after every character, world units (negative tightens).
+    #[serde(default)]
+    pub letter_spacing: f32,
+    /// Extra space between paragraphs (lines separated by `\n`), world units.
+    #[serde(default)]
+    pub paragraph_spacing: f32,
+    #[serde(default)]
+    pub case: TextCase,
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub strikethrough: bool,
+    #[serde(default)]
+    pub vertical_align: TextVerticalAlign,
+    /// Missing in older files: see `legacy_auto_resize`.
+    #[serde(default = "legacy_auto_resize")]
+    pub auto_resize: TextAutoResize,
 }
 
 impl TextProps {
-    /// Default family, regular weight, upright, left-aligned.
+    /// Default family, regular weight, upright, left-aligned, auto line height, no spacing
+    /// or decoration, original case, top-aligned, auto width and height.
     pub fn new(content: impl Into<String>, font_size: f64) -> Self {
         TextProps {
             content: content.into(),
@@ -119,20 +211,64 @@ impl TextProps {
             family: String::new(),
             weight: DEFAULT_FONT_WEIGHT,
             italic: false,
+            line_height: LineHeight::Auto,
+            letter_spacing: 0.0,
+            paragraph_spacing: 0.0,
+            case: TextCase::Original,
+            underline: false,
+            strikethrough: false,
+            vertical_align: TextVerticalAlign::Top,
+            auto_resize: TextAutoResize::WidthAndHeight,
         }
     }
 
     /// Font size finite and within `MIN_FONT_SIZE..=MAX_FONT_SIZE`, content at most
     /// `MAX_TEXT_CHARS` chars, weight within `MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT`, family at
-    /// most `MAX_FAMILY_CHARS` chars. Empty content is valid.
+    /// most `MAX_FAMILY_CHARS` chars, a valid line height, letter spacing within
+    /// ±`MAX_SPACING` and paragraph spacing within 0..=`MAX_SPACING`. Empty content is valid.
     pub fn is_valid(&self) -> bool {
         self.font_size.is_finite()
             && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size)
             && self.content.chars().count() <= MAX_TEXT_CHARS
             && (MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT).contains(&self.weight)
             && self.family.chars().count() <= MAX_FAMILY_CHARS
+            && self.line_height.is_valid()
+            && self.letter_spacing.is_finite()
+            && self.letter_spacing.abs() <= MAX_SPACING
+            && self.paragraph_spacing.is_finite()
+            && (0.0..=MAX_SPACING).contains(&self.paragraph_spacing)
+    }
+
+    /// `content` in this text's case, as it is laid out.
+    pub fn display_content(&self) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+        match self.case {
+            TextCase::Original => Cow::Borrowed(&self.content),
+            TextCase::Upper => Cow::Owned(self.content.to_uppercase()),
+            TextCase::Lower => Cow::Owned(self.content.to_lowercase()),
+            TextCase::Title => {
+                let mut out = String::with_capacity(self.content.len());
+                let mut start = true;
+                for c in self.content.chars() {
+                    if start && c.is_alphanumeric() {
+                        out.extend(c.to_uppercase());
+                    } else {
+                        out.push(c);
+                    }
+                    start = c.is_whitespace();
+                }
+                Cow::Owned(out)
+            }
+        }
     }
 }
+
+/// Inclusive polygon side and star point counts accepted by the editor and on load.
+pub const MIN_POINT_COUNT: u32 = 3;
+pub const MAX_POINT_COUNT: u32 = 60;
+/// Inclusive star inner-radius ratio range accepted by the editor and on load.
+pub const MIN_STAR_RATIO: f64 = 0.05;
+pub const MAX_STAR_RATIO: f64 = 0.95;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -146,10 +282,19 @@ pub struct Node {
     pub transform: Affine,
     pub size: Size,
     pub props: NodeProps,
+    /// Drawn bottom to top; at most `MAX_PAINTS`.
     pub fills: Vec<Paint>,
+    /// Drawn bottom to top, above the fills; at most `MAX_PAINTS`.
     pub strokes: Vec<Stroke>,
     pub visible: bool,
     pub locked: bool,
+    /// Layer opacity 0..=1, applied to the node and its children composited together.
+    /// Files written before this field existed load with 1.
+    #[serde(default = "paint::default_opacity", skip_serializing_if = "paint::is_default_opacity")]
+    pub opacity: f32,
+    /// How the node (with its children) blends with what is below it.
+    #[serde(default, skip_serializing_if = "paint::is_normal")]
+    pub blend_mode: BlendMode,
 }
 
 /// Caller-supplied fields of a node; the document assigns id, parent and children.
@@ -291,6 +436,8 @@ impl Document {
             strokes: n.strokes,
             visible: true,
             locked: false,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
         }
     }
 
@@ -633,6 +780,14 @@ mod tests {
             family: "Playfair Display".into(),
             weight: 700,
             italic: true,
+            line_height: LineHeight::Percent(140.0),
+            letter_spacing: -0.5,
+            paragraph_spacing: 8.0,
+            case: TextCase::Title,
+            underline: true,
+            strikethrough: true,
+            vertical_align: TextVerticalAlign::Bottom,
+            auto_resize: TextAutoResize::Fixed,
         });
         t.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
         let t = d.insert(a, 3, t).unwrap();
@@ -643,9 +798,75 @@ mod tests {
     }
 
     #[test]
+    fn node_without_appearance_fields_loads_with_defaults_and_writes_none() {
+        let old = r#"{"id":{"session":1,"seq":1},"kind":"RoundedRectangle","name":"r","parent":null,
+            "children":[],"transform":[1.0,0.0,0.0,1.0,0.0,0.0],"size":{"width":10.0,"height":10.0},
+            "props":{"RoundedRect":{"radii":[0.0,0.0,0.0,0.0]}},
+            "fills":[{"Solid":{"r":1.0,"g":0.0,"b":0.0,"a":1.0}}],
+            "strokes":[{"paint":{"Solid":{"r":0.0,"g":0.0,"b":0.0,"a":1.0}},"width":2.0}],
+            "visible":true,"locked":false}"#;
+        let n: Node = serde_json::from_str(old).unwrap();
+        assert_eq!((n.opacity, n.blend_mode), (1.0, BlendMode::Normal));
+        let json = serde_json::to_string(&n).unwrap();
+        assert!(!json.contains("opacity") && !json.contains("blend_mode") && !json.contains("Styled"), "{json}");
+        let n2 = Node { opacity: 0.5, blend_mode: BlendMode::Multiply, ..n };
+        let back: Node = serde_json::from_str(&serde_json::to_string(&n2).unwrap()).unwrap();
+        assert_eq!(back, n2);
+    }
+
+    #[test]
     fn text_props_without_font_fields_deserialize_with_defaults() {
         let p: TextProps = serde_json::from_str(r#"{"content":"a","font_size":12.0,"align":"Right"}"#).unwrap();
-        assert_eq!(p, TextProps { align: TextAlign::Right, ..TextProps::new("a", 12.0) });
+        // Older files have no auto-resize mode: wrap at the stored width (rf-io re-infers it).
+        let want = TextProps { align: TextAlign::Right, auto_resize: TextAutoResize::Height, ..TextProps::new("a", 12.0) };
+        assert_eq!(p, want);
+        let d = TextProps::new("a", 12.0);
+        assert_eq!(
+            (d.line_height, d.letter_spacing, d.paragraph_spacing, d.case, d.underline, d.strikethrough),
+            (LineHeight::Auto, 0.0, 0.0, TextCase::Original, false, false)
+        );
+        assert_eq!((d.vertical_align, d.auto_resize), (TextVerticalAlign::Top, TextAutoResize::WidthAndHeight));
+    }
+
+    #[test]
+    fn text_case_is_applied_for_display_only() {
+        let mut p = TextProps::new("hello wORLD (x) straße", 12.0);
+        assert_eq!(p.display_content(), "hello wORLD (x) straße");
+        p.case = TextCase::Upper;
+        assert_eq!(p.display_content(), "HELLO WORLD (X) STRASSE");
+        p.case = TextCase::Lower;
+        assert_eq!(p.display_content(), "hello world (x) straße");
+        p.case = TextCase::Title;
+        assert_eq!(p.display_content(), "Hello WORLD (x) Straße");
+        assert_eq!(p.content, "hello wORLD (x) straße");
+    }
+
+    #[test]
+    fn text_spacing_and_line_height_limits() {
+        let base = TextProps::new("x", 12.0);
+        let ok = |f: &dyn Fn(&mut TextProps)| {
+            let mut p = base.clone();
+            f(&mut p);
+            p.is_valid()
+        };
+        for (lh, valid) in [
+            (LineHeight::Auto, true),
+            (LineHeight::Px(1000.0), true),
+            (LineHeight::Px(1000.5), false),
+            (LineHeight::Px(0.0), false),
+            (LineHeight::Px(-1.0), false),
+            (LineHeight::Percent(1000.0), true),
+            (LineHeight::Percent(1001.0), false),
+            (LineHeight::Percent(f32::NAN), false),
+        ] {
+            assert_eq!(ok(&|p| p.line_height = lh), valid, "{lh:?}");
+        }
+        for (v, valid) in [(-1000.0, true), (1000.0, true), (-1000.5, false), (1001.0, false), (f32::INFINITY, false)] {
+            assert_eq!(ok(&|p| p.letter_spacing = v), valid, "letter {v}");
+        }
+        for (v, valid) in [(0.0, true), (1000.0, true), (-0.5, false), (1001.0, false), (f32::NAN, false)] {
+            assert_eq!(ok(&|p| p.paragraph_spacing = v), valid, "paragraph {v}");
+        }
     }
 
     #[test]

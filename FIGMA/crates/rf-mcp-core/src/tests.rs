@@ -211,14 +211,14 @@ fn create_rejections_change_nothing() {
     }
     // Values JSON cannot carry are still checked when called directly.
     for bad in [f64::NAN, f64::INFINITY] {
-        let p = CreateParams { kind: CreateKind::Rect, parent: None, x: Some(bad), y: Some(0.0), w: Some(5.0), h: Some(5.0),
-            x1: None, y1: None, x2: None, y2: None, name: None, fill: None, stroke: None, corner_radius: None, text: None };
+        let mut p: CreateParams = serde_json::from_value(json!({"kind":"rect","x":0,"y":0,"w":5,"h":5})).unwrap();
+        p.x = Some(bad);
         let r = s.create(&p);
         rejected(&s, &before, r, "finite");
     }
     // Unknown fields are refused by the parameter types.
     assert!(serde_json::from_value::<CreateParams>(json!({"kind":"rect","colour":"#000000"})).is_err());
-    assert!(serde_json::from_value::<CreateParams>(json!({"kind":"frame"})).is_err());
+    assert!(serde_json::from_value::<CreateParams>(json!({"kind":"hexagon"})).is_err());
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn update_geometry_paint_and_flags_as_one_step() {
     assert!(u.changed);
     assert_eq!(u.bounds, Bounds { x: 200.0, y: 150.0, w: 120.0, h: 80.0 });
     let n = info(&s, &id);
-    assert_eq!((n.name.as_str(), n.fills[0].as_str()), ("Box", "#00FF00"));
+    assert_eq!((n.name.as_str(), n.fills[0].as_hex().unwrap()), ("Box", "#00FF00"));
     assert_eq!(n.corner_radius, Some([4.0; 4]));
     assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Update Rectangle 1"));
     // Same values again: idempotent, no new step.
@@ -509,7 +509,7 @@ fn batch_is_one_step_and_resolves_references() {
     let n = info(&s, &button);
     assert_eq!((n.name.as_str(), n.x), ("Button", 110.0));
     let c = info(&s, &copy);
-    assert_eq!((c.fills[0].as_str(), c.y), ("#43A047", 160.0));
+    assert_eq!((c.fills[0].as_hex().unwrap(), c.y), ("#43A047", 160.0));
     assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Make button"));
     assert_eq!(s.doc_summary().node_count, 5);
     let u = undo(&mut s, 1);
@@ -714,3 +714,138 @@ fn scenario_card_with_buttons() {
     let n = Session::open(s.path(), false).unwrap();
     assert_eq!(n.get_tree(&GetTreeParams::default()).unwrap().total, 6);
 }
+
+// ---- appearance: gradients, multiple paints, opacity, blend ----
+
+#[test]
+fn gradient_and_multi_paint_inputs_round_trip_through_get_nodes() {
+    let mut s = session();
+    let id = create(
+        &mut s,
+        json!({"kind":"rect","x":10,"y":10,"w":100,"h":50,
+            "fills":["#FF0000",
+                     {"type":"linear","angle":90,"opacity":0.5,"stops":[{"offset":0,"color":"#FFFFFF"},{"offset":1,"color":"#00000080"}]},
+                     {"type":"radial","center":[0.25,0.5],"radius":0.75,"visible":false,"stops":[{"offset":0,"color":"#00FF00"},{"offset":0.5,"color":"#0000FF"},{"offset":1,"color":"#000000"}]}],
+            "strokes":[{"color":"#000000","width":1},{"color":{"type":"angular","angle":45,"stops":[{"offset":0,"color":"#FF0000"},{"offset":1,"color":"#0000FF"}]},"width":4}],
+            "opacity":0.75,"blend_mode":"multiply"}),
+    )
+    .unwrap()
+    .id;
+    assert_eq!(s.doc_summary().undo_label.as_deref(), Some("create rect"));
+    let n = info(&s, &id);
+    assert_eq!(n.fills.len(), 3);
+    assert_eq!(n.fills[0], "#FF0000");
+    let v = serde_json::to_value(&n).unwrap();
+    assert_eq!(v["fills"][1], json!({"type":"linear","angle":90.0,"opacity":0.5,"stops":[{"offset":0.0,"color":"#FFFFFF"},{"offset":1.0,"color":"#00000080"}]}));
+    assert_eq!(v["fills"][2]["type"], "radial");
+    assert_eq!(v["fills"][2]["center"], json!([0.25, 0.5]));
+    assert_eq!(v["fills"][2]["radius"], json!(0.75));
+    assert_eq!(v["fills"][2]["visible"], json!(false));
+    assert_eq!(v["strokes"][0]["color"], "#000000");
+    assert_eq!(v["strokes"][1]["color"]["type"], "angular");
+    assert_eq!(v["strokes"][1]["color"]["angle"], json!(45.0));
+    assert_eq!((v["opacity"].clone(), v["blend_mode"].clone()), (json!(0.75), json!("multiply")));
+    // What get_nodes reports is accepted back unchanged.
+    let back = update(&mut s, json!({"id":id,"fills":v["fills"],"strokes":v["strokes"],"opacity":0.75,"blend_mode":"multiply"})).unwrap();
+    assert!(!back.changed, "re-applying the reported paints changes nothing");
+    // A linear gradient off the centre line reports exact start/end points.
+    update(&mut s, json!({"id":id,"fill":{"type":"linear","start":[0,0],"end":[0.5,0.25],"stops":[{"offset":0,"color":"#FFFFFF"},{"offset":1,"color":"#000000"}]}})).unwrap();
+    let v = serde_json::to_value(info(&s, &id)).unwrap();
+    assert_eq!((v["fills"][0]["start"].clone(), v["fills"][0]["end"].clone()), (json!([0.0, 0.0]), json!([0.5, 0.25])));
+    assert!(v["fills"][0].get("angle").is_none());
+    // The hex forms work exactly as before; null and [] clear.
+    update(&mut s, json!({"id":id,"fill":"#123456","stroke":{"color":"#654321","width":2}})).unwrap();
+    let n = info(&s, &id);
+    assert_eq!((n.fills.clone(), n.strokes.len()), (vec![PaintIn::Hex("#123456".into())], 1));
+    update(&mut s, json!({"id":id,"fills":[],"stroke":null,"opacity":1,"blend_mode":"normal"})).unwrap();
+    let n = info(&s, &id);
+    assert!(n.fills.is_empty() && n.strokes.is_empty());
+    assert_eq!((n.opacity, n.blend_mode), (1.0, BlendModeIn::Normal));
+}
+
+#[test]
+fn opacity_and_blend_alone_are_one_update_step() {
+    let mut s = session();
+    let id = rect(&mut s, 10.0, 10.0);
+    let before = s.doc_summary();
+    let r = update(&mut s, json!({"id":id,"opacity":0.3,"blend_mode":"color_dodge"})).unwrap();
+    assert!(r.changed);
+    let n = s.doc().get(parse_id(&id).unwrap()).unwrap();
+    assert_eq!((n.opacity, n.blend_mode), (0.3, rf_model::BlendMode::ColorDodge));
+    let u = undo(&mut s, 1);
+    assert_eq!(u.done, 1);
+    assert_eq!(s.doc_summary().node_count, before.node_count);
+    assert_eq!(info(&s, &id).opacity, 1.0);
+}
+
+#[test]
+fn bad_paints_are_rejected_and_change_nothing() {
+    let mut s = session();
+    let id = rect(&mut s, 10.0, 10.0);
+    let before = snapshot(&s);
+    let stops = |a: f64, b: f64| json!([{"offset":a,"color":"#FFFFFF"},{"offset":b,"color":"#000000"}]);
+    let cases = [
+        (json!({"id":id,"fill":{"type":"linear","stops":[{"offset":0,"color":"#FFFFFF"}]}}), "2..=32 stops"),
+        (json!({"id":id,"fill":{"type":"linear"}}), "needs stops"),
+        (json!({"id":id,"fill":{"type":"linear","stops":stops(0.8, 0.2)}}), "ascending"),
+        (json!({"id":id,"fill":{"type":"linear","stops":stops(0.0, 1.5)}}), "offset"),
+        (json!({"id":id,"fill":{"type":"linear","stops":[{"offset":0,"color":"red"},{"offset":1,"color":"#000000"}]}}), "#RRGGBB"),
+        (json!({"id":id,"fill":{"type":"linear","angle":10,"start":[0,0],"end":[1,1],"stops":stops(0.0, 1.0)}}), "angle, or both"),
+        (json!({"id":id,"fill":{"type":"linear","start":[0,0],"stops":stops(0.0, 1.0)}}), "angle, or both"),
+        (json!({"id":id,"fill":{"type":"radial","angle":10,"stops":stops(0.0, 1.0)}}), "does not apply"),
+        (json!({"id":id,"fill":{"type":"radial","radius":0,"stops":stops(0.0, 1.0)}}), "radius"),
+        (json!({"id":id,"fill":{"type":"angular","center":[500,0],"stops":stops(0.0, 1.0)}}), "center"),
+        (json!({"id":id,"fill":{"type":"solid"}}), "needs color"),
+        (json!({"id":id,"fill":{"type":"solid","color":"#FFFFFF","opacity":2}}), "opacity"),
+        (json!({"id":id,"fill":"#FFFFFF","fills":["#000000"]}), "not both"),
+        (json!({"id":id,"stroke":null,"strokes":[]}), "not both"),
+        (json!({"id":id,"fills":vec!["#000000"; 17]}), "at most 16"),
+        (json!({"id":id,"strokes":[{"color":{"type":"linear","stops":stops(1.0, 0.0)},"width":1}]}), "ascending"),
+        (json!({"id":id,"opacity":1.5}), "opacity"),
+    ];
+    for (v, needle) in cases {
+        let r = update(&mut s, v.clone());
+        rejected(&s, &before, r, needle);
+    }
+    let too_many: Vec<serde_json::Value> = (0..33).map(|i| json!({"offset": f64::from(i) / 32.0, "color":"#000000"})).collect();
+    let r = update(&mut s, json!({"id":id,"fill":{"type":"linear","stops":too_many}}));
+    rejected(&s, &before, r, "2..=32 stops");
+    // Shapes the parameter types refuse outright.
+    for bad in [
+        json!({"id":id,"blend_mode":"plus"}),
+        json!({"id":id,"fill":{"type":"conic","stops":[]}}),
+        json!({"id":id,"fill":{"type":"solid","color":"#FFFFFF","bogus":1}}),
+        json!({"id":id,"fill":5}),
+    ] {
+        assert!(serde_json::from_value::<UpdateParams>(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn render_shows_gradients_and_layer_opacity() {
+    let mut s = session();
+    let id = create(&mut s, json!({"kind":"rect","x":0,"y":0,"w":100,"h":20,
+        "fill":{"type":"linear","stops":[{"offset":0,"color":"#FF0000"},{"offset":1,"color":"#0000FF"}]}})).unwrap().id;
+    let img = match s.render(&RenderParams { node: Some(id.clone()), scale: Some(1.0) }) {
+        Ok(r) => r,
+        Err(e) if e.message.contains("adapter") || e.message.contains("GPU") => {
+            println!("SKIPPED: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let (w, _, px) = png_pixels(&img.png);
+    let at = |x: u32| &px[((10 * w + x) * 4) as usize..((10 * w + x) * 4 + 4) as usize];
+    assert!(at(1)[0] > 220 && at(1)[2] < 40, "left red: {:?}", at(1));
+    assert!(at(w - 2)[2] > 220 && at(w - 2)[0] < 40, "right blue: {:?}", at(w - 2));
+    update(&mut s, json!({"id":id,"opacity":0.5})).unwrap();
+    let img = s.render(&RenderParams { node: Some(id), scale: Some(1.0) }).unwrap();
+    let (w, _, px) = png_pixels(&img.png);
+    let i = ((10 * w + 1) * 4) as usize;
+    let c = &px[i..i + 3];
+    // Half-transparent red over the white artboard.
+    assert!(c[0] > 245 && (i32::from(c[1]) - 128).abs() <= 8 && (i32::from(c[2]) - 128).abs() <= 8, "{c:?}");
+}
+
+/// Frame, polygon and star creation and the text layout fields.
+mod shapes_text;

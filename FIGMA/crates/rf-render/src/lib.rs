@@ -4,18 +4,19 @@ mod demo;
 mod fonts;
 mod gpu;
 mod overlay;
+mod paint;
 mod text;
 
 pub use demo::demo_document;
 pub use fonts::{font_families, FontFamilyInfo, DEFAULT_FAMILY};
 pub use overlay::{build_overlay, Draft, Overlay, HANDLE_PX, SELECTION_BLUE};
-pub use text::{measure_text, TextLayout, TextLayouter};
+pub use text::{fit_text_box, infer_auto_resize, measure_text, TextLayout, TextLayouter};
 pub use gpu::{offscreen_device, render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
 
 use kurbo::Affine;
-use rf_model::{local_path, Document, Node, NodeProps, Paint};
-use rf_scene::{draw_order, world_transform, Viewport};
-use vello::peniko::{Color, Fill};
+use rf_model::{local_path, BlendMode, Document, Node, NodeId, NodeProps};
+use rf_scene::Viewport;
+use vello::peniko::Fill;
 use vello::Scene;
 
 /// Number of fill and stroke draws a document produces.
@@ -23,6 +24,8 @@ use vello::Scene;
 pub struct SceneStats {
     pub fills: usize,
     pub strokes: usize,
+    /// Compositing layers (nodes with opacity below 1 or a blend mode).
+    pub layers: usize,
 }
 
 /// Appends every visible node of `doc`, back to front, to `out`. Text uses this thread's
@@ -36,51 +39,101 @@ pub fn build_scene(doc: &Document, view: &Viewport, out: &mut Scene) {
 /// Layouts are reused across calls while a node's text, size, alignment and width are
 /// unchanged; only the layouts used by the latest call are kept.
 pub fn build_scene_with(doc: &Document, view: &Viewport, text: &mut TextLayouter, out: &mut Scene) {
-    walk(doc, view, |t, node| {
+    walk(doc, view, |step| {
+        let (t, node) = match step {
+            Walk::Node(t, node) => (t, node),
+            Walk::End => return out.pop_layer(),
+        };
+        if needs_layer(node) {
+            // Composites the node and its children as one image (group opacity, blending).
+            out.push_layer(Fill::NonZero, paint::blend(node.blend_mode), node.opacity, Affine::IDENTITY, &LAYER_CLIP);
+        }
+        let unit = paint::unit_box(node.size);
         if let NodeProps::Text(props) = &node.props {
             let layout = text.layout_cached(props, node.size.width);
-            for paint in &node.fills {
-                layout.draw(out, t, color(paint), Fill::NonZero);
+            let off = layout.offset_in_box(props.vertical_align, node.size.height);
+            let t = t * Affine::translate((0.0, off));
+            // Gradients span the node's box, not the glyphs' line box.
+            let bt = Some(Affine::translate((0.0, -off)) * unit);
+            for brush in node.fills.iter().filter_map(paint::brush) {
+                layout.draw_with_brush_transform(out, t, &brush, bt, Fill::NonZero);
             }
             for s in &node.strokes {
-                layout.draw(out, t, color(&s.paint), &kurbo::Stroke::new(s.width));
+                if let Some(brush) = paint::brush(&s.paint) {
+                    layout.draw_with_brush_transform(out, t, &brush, bt, &kurbo::Stroke::new(s.width));
+                }
             }
             return;
         }
         let path = local_path(node);
-        for paint in &node.fills {
-            out.fill(Fill::NonZero, t, color(paint), None, &path);
+        for brush in node.fills.iter().filter_map(paint::brush) {
+            out.fill(Fill::NonZero, t, &brush, Some(unit), &path);
         }
         for s in &node.strokes {
-            out.stroke(&kurbo::Stroke::new(s.width), t, color(&s.paint), None, &path);
+            if let Some(brush) = paint::brush(&s.paint) {
+                out.stroke(&kurbo::Stroke::new(s.width), t, &brush, Some(unit), &path);
+            }
         }
     });
     text.sweep_cache();
 }
 
-/// Counts the fill and stroke paints `build_scene` draws, using the same walk.
+/// Counts the fill and stroke paints `build_scene` draws (visible ones), and the layers it
+/// pushes, using the same walk.
 pub fn scene_stats(doc: &Document, view: &Viewport) -> SceneStats {
     let mut stats = SceneStats::default();
-    walk(doc, view, |_, node| {
-        stats.fills += node.fills.len();
-        stats.strokes += node.strokes.len();
+    walk(doc, view, |step| {
+        if let Walk::Node(_, node) = step {
+            stats.fills += node.fills.iter().filter(|p| paint::brush(p).is_some()).count();
+            stats.strokes += node.strokes.iter().filter(|s| paint::brush(&s.paint).is_some()).count();
+            stats.layers += usize::from(needs_layer(node));
+        }
     });
     stats
 }
 
-/// Visits every visible node back to front with its local-to-screen transform.
-fn walk(doc: &Document, view: &Viewport, mut visit: impl FnMut(Affine, &Node)) {
-    let screen = view.to_affine();
-    for id in draw_order(doc) {
-        if let (Some(node), Some(world)) = (doc.get(id), world_transform(doc, id)) {
-            visit(screen * world, node);
-        }
-    }
+/// Clip of a node's compositing layer: everything (in screen pixels).
+const LAYER_CLIP: kurbo::Rect = kurbo::Rect::new(-1e6, -1e6, 1e6, 1e6);
+
+/// A node below full opacity or with a blend mode is drawn into its own layer.
+fn needs_layer(node: &Node) -> bool {
+    node.opacity < 1.0 || node.blend_mode != BlendMode::Normal
 }
 
-fn color(paint: &Paint) -> Color {
-    match paint {
-        Paint::Solid(c) => Color::new([c.r, c.g, c.b, c.a]),
+enum Walk<'a> {
+    /// A node to draw, with its local-to-screen transform; its children follow.
+    Node(Affine, &'a Node),
+    /// After the children of a node that `needs_layer`.
+    End,
+}
+
+/// Visits every visible node back to front (parents before children) with its
+/// local-to-screen transform. Nodes with zero layer opacity are skipped with their subtree.
+/// Iterative, so deep trees cannot overflow the stack.
+fn walk<'a>(doc: &'a Document, view: &Viewport, mut visit: impl FnMut(Walk<'a>)) {
+    enum Item {
+        Visit(NodeId, Affine),
+        End,
+    }
+    let Some(root) = doc.get(doc.root()) else { return };
+    let base = view.to_affine() * root.transform;
+    let mut stack: Vec<Item> = root.children.iter().rev().map(|c| Item::Visit(*c, base)).collect();
+    while let Some(item) = stack.pop() {
+        match item {
+            Item::Visit(id, parent) => {
+                let Some(node) = doc.get(id) else { continue };
+                if !node.visible || node.opacity <= 0.0 {
+                    continue;
+                }
+                let t = parent * node.transform;
+                visit(Walk::Node(t, node));
+                if needs_layer(node) {
+                    stack.push(Item::End);
+                }
+                stack.extend(node.children.iter().rev().map(|c| Item::Visit(*c, t)));
+            }
+            Item::End => visit(Walk::End),
+        }
     }
 }
 
