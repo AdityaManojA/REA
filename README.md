@@ -2,7 +2,7 @@
 
 A vector design editor built in Rust, aiming for near-complete Figma Design functionality.
 
-![rf editor — frames, effects, text and layers](docs/screenshots/editor-frames-effects.png)
+![rf editor — a full dashboard wireframe built in rf](docs/screenshots/hytz-wireframe.png)
 
 ## Features
 
@@ -22,6 +22,10 @@ A vector design editor built in Rust, aiming for near-complete Figma Design func
 - **GPU accelerated**: wgpu + vello rendering, runs on Vulkan/DX12/Metal
 
 ## Screenshots
+
+### Nested frames, effects and clipping
+
+![Nested frames, drop and inner shadows, layer blur, clipping](docs/screenshots/editor-frames-effects.png)
 
 ### Shape tools and layer hierarchy
 
