@@ -2,11 +2,11 @@
 
 Run this once on the Windows machine (python rf_runner.py) and leave it running.
 It watches the .runner folder next to this file for a request.json and carries out
-one of a fixed list of actions on this project: build, run, stop, test, release,
-screenshot, status, restart. Anything not in ACTIONS is refused, and file arguments
-must stay inside this folder. Note that "restart" reloads this script from disk, and
-"release" runs build-release.cmd, so whoever can write those files in this folder
-can change what the runner does. Close the runner window to switch it off.
+one of a fixed list of actions on this project: build, run, stop, test, screenshot,
+status. Anything not in ACTIONS is refused, and file arguments must stay inside this
+folder. The script cannot be reloaded or replaced through a request: to update it,
+close the runner window and start it again by hand. Building and running still
+execute this project's own code. Close the runner window to switch it off.
 
 Request (written by whoever drives it):   .runner/request.json
     {"id": "any-string", "action": "build_run", "file": "optional.rf", "backend": "auto"}
@@ -32,11 +32,11 @@ STATUS = RUN / "status.json"
 ALIVE = RUN / "alive.txt"
 EXE = ROOT / "target" / "release" / ("rf.exe" if os.name == "nt" else "rf")
 BACKENDS = {"auto", "dx12", "vulkan", "gl"}
-RUNNER_VERSION = 3
+RUNNER_VERSION = 4
 POLL_SECONDS = 1.0
 JOB_TIMEOUT_SECONDS = 60 * 60
 
-CARGO_BUILD = ["cargo", "build", "-p", "rf-app", "--release"]
+CARGO_BUILD = ["cargo", "build", "-p", "rf-app", "-p", "rf-mcp", "--release"]
 CARGO_TEST = ["cargo", "test", "--workspace"]
 
 
@@ -286,26 +286,8 @@ class Runner:
             if req.get("verbose"):
                 command += ["--test-threads=1", "--nocapture"]
             self.start_job(req, command)
-        elif action == "release":
-            script = ROOT / "build-release.cmd"
-            if os.name != "nt" or not script.exists():
-                return self.report(req, "failed", reason="build-release.cmd is only available on Windows")
-            self.start_job(req, ["cmd", "/c", str(script)])
         elif action == "screenshot":
             self.screenshot(req)
-        elif action == "restart":
-            # Start a fresh copy of this script (picking up any update to it) and exit.
-            if self.job is not None:
-                return self.report(req, "refused", reason="a job is still running")
-            self.stop_app()
-            self.report(req, "done", note="restarting the runner")
-            try:
-                os.replace(REQUEST, RUN / "last-request.json")
-            except OSError:
-                pass
-            flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve())], cwd=ROOT, creationflags=flags)
-            sys.exit(0)
         else:
             self.report(req, "refused", reason=f"unknown action; allowed: {sorted(ACTIONS)}")
 
@@ -334,7 +316,7 @@ class Runner:
             time.sleep(POLL_SECONDS)
 
 
-ACTIONS = {"status", "build", "build_run", "run", "stop", "test", "release", "screenshot", "restart"}
+ACTIONS = {"status", "build", "build_run", "run", "stop", "test", "screenshot"}
 
 if __name__ == "__main__":
     runner = Runner()
