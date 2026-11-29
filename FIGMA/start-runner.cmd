@@ -1,7 +1,7 @@
 @echo off
 rem Starts the rf remote runner. Leave this window open while you are away.
 cd /d "%~dp0"
-where py >/dev/null 2>nul
+where py >nul 2>nul
 if errorlevel 1 goto usepython
 py -3 rf_runner.py
 goto end
