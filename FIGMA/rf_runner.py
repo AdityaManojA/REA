@@ -12,7 +12,8 @@ Results:  .runner/status.json, .runner/alive.txt (heartbeat), .runner/log-<actio
           .runner/run-log.txt (the app's own output), .runner/screenshot.png
 
 Only the standard library is needed. The screenshot action also needs Pillow
-(pip install pillow) and captures only the rectangle of the rf window.
+(pip install pillow). It asks the rf window to draw itself into an image, so it
+records only that window's own pixels, even when other windows are in front.
 """
 
 import json
@@ -157,7 +158,7 @@ class Runner:
         if not self.app_running():
             return self.report(req, "failed", reason="rf is not running (it must be started by this runner)")
         try:
-            from PIL import ImageGrab
+            from PIL import Image
         except ImportError:
             return self.report(req, "failed", reason="Pillow is not installed: pip install pillow")
         import ctypes
@@ -182,23 +183,65 @@ class Runner:
         if not found:
             return self.report(req, "failed", reason="could not find the rf window")
         hwnd = found[0]
-        user32.ShowWindow(hwnd, 9)  # restore if minimised
-        user32.SetForegroundWindow(hwnd)
-        time.sleep(0.6)
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # restore if minimised
+            time.sleep(0.6)
+        # Ask the window to draw itself into a bitmap. This captures only rf's own
+        # pixels, even when another window is in front of it; nothing else on screen
+        # is read. If Windows cannot do it, fail instead of grabbing the screen.
+        gdi32 = ctypes.windll.gdi32
+        user32.GetWindowDC.restype = wintypes.HDC
+        user32.GetWindowDC.argtypes = [wintypes.HWND]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
         rect = wintypes.RECT()
-        # The visible frame, without the invisible resize border that GetWindowRect
-        # includes (that border would show a strip of whatever is behind the window).
-        DWMWA_EXTENDED_FRAME_BOUNDS = 9
-        got = ctypes.windll.dwmapi.DwmGetWindowAttribute(
-            hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(rect), ctypes.sizeof(rect))
-        if got != 0:
-            user32.GetWindowRect(hwnd, ctypes.byref(rect))
-        box = (max(rect.left, 0), max(rect.top, 0), rect.right, rect.bottom)
-        if box[2] - box[0] < 50 or box[3] - box[1] < 50:
-            return self.report(req, "failed", reason="the rf window is too small or off screen")
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        if width < 50 or height < 50 or width > 16384 or height > 16384:
+            return self.report(req, "failed", reason="the rf window has an unusable size")
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                        ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                        ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                        ("biClrImportant", wintypes.DWORD)]
+
+        window_dc = user32.GetWindowDC(hwnd)
+        mem_dc = gdi32.CreateCompatibleDC(window_dc)
+        bitmap = gdi32.CreateCompatibleBitmap(window_dc, width, height)
+        old = gdi32.SelectObject(mem_dc, bitmap)
+        PW_RENDERFULLCONTENT = 2
+        ok = user32.PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT)
+        header = BITMAPINFOHEADER()
+        header.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        header.biWidth, header.biHeight = width, -height  # top-down rows
+        header.biPlanes, header.biBitCount, header.biCompression = 1, 32, 0
+        pixels = ctypes.create_string_buffer(width * height * 4)
+        gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+                                    ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+        rows = gdi32.GetDIBits(mem_dc, bitmap, 0, height, pixels, ctypes.byref(header), 0)
+        gdi32.SelectObject(mem_dc, old)
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(mem_dc)
+        user32.ReleaseDC(hwnd, window_dc)
+        if not ok or rows != height:
+            return self.report(req, "failed", reason="Windows could not capture the rf window")
+        image = Image.frombuffer("RGBA", (width, height), pixels.raw, "raw", "BGRA", 0, 1).convert("RGB")
+        if image.getbbox() is None:
+            return self.report(req, "failed", reason="the capture came back blank")
         out = RUN / "screenshot.png"
-        ImageGrab.grab(bbox=box).save(out)
-        self.report(req, "done", image=str(out), size=[box[2] - box[0], box[3] - box[1]])
+        image.save(out)
+        self.report(req, "done", image=str(out), size=[width, height])
 
     # ---- dispatch ---------------------------------------------------------
     def handle(self, req):
