@@ -1,4 +1,4 @@
-# rf: fonts, libraries and packaging research
+# rf: research notes (fonts, libraries, packaging, feature gap, Claude integration)
 
 Compiled 2026-11-29 from three research agents (web research, GitHub first). Versions and
 dates were read from crates.io or the project's own pages that day. Items marked
@@ -187,3 +187,91 @@ without an administrator prompt.
 10. Tag `v0.1.0` and test on a clean machine.
 11. Publish SHA-256 sums and a note about the SmartScreen warning.
 12. Apply to SignPath Foundation; submit winget and Scoop manifests.
+
+---
+
+## 4. Offline feature gap against Figma
+
+From Figma's public help pages and plugin API reference. Effort and value ratings are the
+research agent's estimates; it judged rf's state from the README, not the code.
+
+- Nearly all of Figma's single-user editor can run offline. Collaboration, comments, cloud
+  libraries and AI features cannot.
+- About 39 offline-feasible features are missing or partial in rf: roughly a third small,
+  40% medium, a quarter large.
+
+### Recommended releases
+
+| Release | Theme | Features |
+|---|---|---|
+| 1 | Daily-use basics | Copy/paste, Alt-drag duplicate, deep-select keys; align, distribute, flip; text spacing, case and auto-resize; gradients, opacity, blend modes, multiple fills |
+| 2 | Precision and interchange | Snapping, smart guides, distance labels; stroke options (dashes, caps, joins, alignment); image import and image fills; SVG import/export and export settings |
+| 3 | Structure and vectors | Pen tool; nested frames, clipping, constraints; boolean operations; shadows and blur |
+
+Auto layout follows release 3, then components. Both are large.
+
+### Behaviours that make an editor feel like Figma
+
+1. Snapping to edges and centres with guide lines; Alt shows distances to another layer
+   ([help](https://help.figma.com/hc/en-us/articles/360039956974)).
+2. Nested selection: click selects the top-level parent, double-click or Enter steps in,
+   Ctrl-click picks the deepest layer
+   ([help](https://help.figma.com/hc/en-us/articles/360040449873)).
+3. Alt-drag to duplicate (**unverified** from the pages read).
+4. Auto layout and constraints
+   ([auto layout](https://help.figma.com/hc/en-us/articles/360040451373),
+   [constraints](https://help.figma.com/hc/en-us/articles/360039957734)).
+5. Consistent modifier keys: Shift snaps rotation to 15°, Ctrl or Shift toggles aspect lock
+   ([help](https://help.figma.com/hc/en-us/articles/360039956914)).
+
+### Skip
+
+Collaboration and cloud features; video fills; glass, noise and texture effects; vector
+networks; a `.fig` importer.
+
+---
+
+## 5. Letting Claude edit rf documents (MCP)
+
+### Recommendation
+
+Build one tool layer over the editor's existing undoable commands, and ship it in this order:
+
+| Step | What | Result |
+|---|---|---|
+| 1 | `rf-mcp`, a headless stdio server working on a `.rf` file | Usable from Claude Code immediately; renders PNGs so Claude can check its work |
+| 2 | A local server inside the running app | Edits appear live, Ctrl+Z undoes them, Claude can request a canvas screenshot |
+| 3 | A stdio proxy to the app's server | Lets the Claude desktop app reach the live server |
+
+- Stdio servers are documented for both Claude Code and the Claude desktop app.
+- **Not confirmed:** that the desktop app can use a local HTTP server directly.
+- claude.ai custom connectors are remote-only and cannot reach a local app.
+
+### Proposed tools (14)
+
+| Group | Tools |
+|---|---|
+| Read | `doc_summary`, `get_tree`, `get_nodes`, `get_selection` |
+| Edit | `create`, `update`, `arrange`, `delete`, `duplicate`, `set_selection`, `undo_redo` |
+| Output | `render` (returns an image), `export` |
+| Batch | `batch`: several operations as one labelled undo step |
+
+### Security checklist for the in-app server
+
+- Off by default, with a switch and an indicator in the app.
+- Bind to 127.0.0.1 only, on a random port, with a per-run token.
+- Reject requests with a missing or wrong `Origin` or `Host`.
+- Cap request size, operations per batch and text length.
+- Validate all input the same way file loading does.
+- No code execution; file access only inside the document's folder.
+
+### Setup as documented (read 2026-11-29)
+
+- Claude Code: `claude mcp add rf -- <path>\rf-mcp.exe --file <path>\x.rf`
+  ([docs](https://code.claude.com/docs/en/mcp)).
+- Claude desktop app: add an `mcpServers` entry to `claude_desktop_config.json`, then fully
+  restart the app ([docs](https://modelcontextprotocol.io/docs/develop/connect-local-servers)).
+
+Library: [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.12.0 (Apache 2.0),
+the official Rust SDK, which needs the tokio runtime.
+**Unverified:** whether Claude Code displays images returned by a tool.
