@@ -109,11 +109,23 @@ pub fn document_from_str(s: &str) -> Result<Document, IoError> {
             }
         }
     }
+    unique_style_ids(value.pointer("/document/styles"))?;
     let legacy = legacy_text_nodes(value.pointer("/document/nodes"));
     let mut file = FileOwned::deserialize(value).map_err(|e| IoError::Parse(e.to_string()))?;
     validate(&file.document)?;
     infer_text_modes(&mut file.document, &legacy);
     Ok(file.document)
+}
+
+/// Document stores styles in a map, which silently merges duplicate ids; check the raw list.
+fn unique_style_ids(styles: Option<&serde_json::Value>) -> Result<(), IoError> {
+    let mut seen = HashSet::new();
+    for s in styles.and_then(serde_json::Value::as_array).into_iter().flatten() {
+        if let Some(id) = s.get("id").filter(|id| !seen.insert(id.to_string())) {
+            return Err(IoError::Invalid(format!("duplicate style id {id}")));
+        }
+    }
+    Ok(())
 }
 
 /// Ids of the text nodes in a raw node list saved without an auto-resize mode.
@@ -308,6 +320,15 @@ fn validate_appearance(n: &Node) -> Result<(), IoError> {
 
 /// Checks tree structure and numeric sanity using only the public `Document` API.
 fn validate(doc: &Document) -> Result<(), IoError> {
+    validate_refs(doc, wave4::Refs::Closed)
+}
+
+/// `validate` for clipboard data, which may refer to nodes outside it.
+fn validate_clip(doc: &Document) -> Result<(), IoError> {
+    validate_refs(doc, wave4::Refs::ExternalNodes)
+}
+
+fn validate_refs(doc: &Document, refs: wave4::Refs) -> Result<(), IoError> {
     let root = doc.get(doc.root()).ok_or_else(|| bad("root node missing"))?;
     if root.parent.is_some() {
         return Err(bad("root has a parent"));
@@ -336,12 +357,14 @@ fn validate(doc: &Document) -> Result<(), IoError> {
     }
     validate_pages(doc)?;
     images::validate_images(doc)?;
-    for id in seen {
-        if let Some(missing) = doc.get(id).and_then(|n| n.image_refs().find(|i| doc.image(i).is_none())) {
+    for id in &seen {
+        if let Some(missing) = doc.get(*id).and_then(|n| n.image_refs().find(|i| doc.image(i).is_none())) {
             return Err(bad(format!("node {id:?}: image fill refers to missing image {}", missing.0.chars().take(40).collect::<String>())));
         }
     }
-    Ok(())
+    let mut nodes: Vec<&Node> = seen.iter().filter_map(|id| doc.get(*id)).collect();
+    nodes.sort_by_key(|n| n.id);
+    wave4::validate_wave4(doc, &nodes, refs)
 }
 
 /// Pages: the root holds 1..=`MAX_PAGES` pages and nothing else; a page sits only under
@@ -448,14 +471,22 @@ struct ClipboardRef<'a> {
     /// The images the nodes use (absent when none).
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     images: std::collections::BTreeMap<&'a rf_model::ImageId, &'a rf_model::ImageBlob>,
+    /// The styles and variable collections the nodes use (absent when none; see
+    /// `rf_editor::Editor::copy_selection`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    styles: Vec<&'a rf_model::Style>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    variables: &'a [rf_model::VariableCollection],
 }
 
 /// Clipboard text for the subtrees on `clip`'s first page (top nodes in world space, as
 /// `rf_editor::Editor::copy_selection` builds them):
 /// `{"format":"rf-clipboard","version":1,"nodes":[...]}`, nodes depth-first, the top ones
-/// with `"parent": null`.
+/// with `"parent": null`; plus `"images"`, `"styles"` and `"variables"` the nodes use, each
+/// only when there are any. Component links and origins may point outside the payload (see
+/// `Editor::paste`, which resolves or drops them).
 pub fn clipboard_to_string(clip: &Document) -> Result<String, IoError> {
-    validate(clip)?;
+    validate_clip(clip)?;
     let root = clip.first_page();
     let mut nodes = Vec::new();
     let mut stack: Vec<NodeId> = clip.children(root).iter().rev().copied().collect();
@@ -468,7 +499,8 @@ pub fn clipboard_to_string(clip: &Document) -> Result<String, IoError> {
         nodes.push(n);
     }
     let images = nodes.iter().flat_map(Node::image_refs).filter_map(|i| clip.images().get_key_value(i)).collect();
-    serde_json::to_string(&ClipboardRef { format: CLIPBOARD_TAG, version: VERSION, nodes: &nodes, images })
+    let (styles, variables) = (clip.data().styles.values().collect(), clip.data().variables.as_slice());
+    serde_json::to_string(&ClipboardRef { format: CLIPBOARD_TAG, version: VERSION, nodes: &nodes, images, styles, variables })
         .map_err(|e| IoError::Encode(e.to_string()))
 }
 
@@ -538,17 +570,30 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         constraints: rf_model::Constraints::default(),
         effects: Vec::new(),
         is_mask: false,
+        layout: None,
+        item: Default::default(),
+        style_refs: Default::default(),
+        link: None,
+        origin: None,
+        overrides: Vec::new(),
+        bindings: Default::default(),
+        var_modes: Default::default(),
     };
     nodes.push(root_node);
-    let images = value.get("images").cloned().unwrap_or_else(|| serde_json::json!({}));
-    let repr = serde_json::json!({ "root": root, "nodes": nodes, "next_seq": 0, "session": root.session, "images": images });
+    unique_style_ids(value.get("styles"))?;
+    let field = |k: &str, empty: serde_json::Value| value.get(k).cloned().unwrap_or(empty);
+    let repr = serde_json::json!({
+        "root": root, "nodes": nodes, "next_seq": 0, "session": root.session, "images": field("images", serde_json::json!({})),
+        "styles": field("styles", serde_json::json!([])), "variables": field("variables", serde_json::json!([])),
+    });
     let mut doc: Document = serde_json::from_value(repr).map_err(|e| IoError::Parse(e.to_string()))?;
-    validate(&doc)?;
+    validate_clip(&doc)?;
     infer_text_modes(&mut doc, &legacy);
     Ok(Some(doc))
 }
 
 mod images;
+mod wave4;
 pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg, IMAGE_EXTENSIONS};
 mod svg_in;
 mod svg_effects;
@@ -568,3 +613,5 @@ mod svg_tests;
 mod mask_tests;
 #[cfg(test)]
 mod stroke_tests;
+#[cfg(test)]
+mod wave4_tests;

@@ -1,0 +1,1172 @@
+{
+  "format": "rf",
+  "version": 1,
+  "document": {
+    "root": {
+      "session": 1,
+      "seq": 0
+    },
+    "nodes": [
+      {
+        "id": {
+          "session": 1,
+          "seq": 0
+        },
+        "kind": "Group",
+        "name": "root",
+        "parent": null,
+        "children": [
+          {
+            "session": 1,
+            "seq": 1
+          },
+          {
+            "session": 1,
+            "seq": 14
+          }
+        ],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "size": {
+          "width": 0.0,
+          "height": 0.0
+        },
+        "props": "None",
+        "fills": [],
+        "strokes": [],
+        "visible": true,
+        "locked": true
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 1
+        },
+        "kind": "Page",
+        "name": "Page 1",
+        "parent": {
+          "session": 1,
+          "seq": 0
+        },
+        "children": [
+          {
+            "session": 1,
+            "seq": 2
+          }
+        ],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "size": {
+          "width": 0.0,
+          "height": 0.0
+        },
+        "props": "None",
+        "fills": [],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 2
+        },
+        "kind": "Frame",
+        "name": "Artboard",
+        "parent": {
+          "session": 1,
+          "seq": 1
+        },
+        "children": [
+          {
+            "session": 1,
+            "seq": 3
+          },
+          {
+            "session": 1,
+            "seq": 4
+          },
+          {
+            "session": 1,
+            "seq": 5
+          },
+          {
+            "session": 1,
+            "seq": 6
+          },
+          {
+            "session": 1,
+            "seq": 7
+          },
+          {
+            "session": 1,
+            "seq": 8
+          },
+          {
+            "session": 1,
+            "seq": 9
+          },
+          {
+            "session": 1,
+            "seq": 10
+          }
+        ],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "size": {
+          "width": 900.0,
+          "height": 600.0
+        },
+        "props": "None",
+        "fills": [
+          {
+            "Solid": {
+              "r": 1.0,
+              "g": 1.0,
+              "b": 1.0,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [
+          {
+            "paint": {
+              "Solid": {
+                "r": 0.75,
+                "g": 0.75,
+                "b": 0.78,
+                "a": 1.0
+              }
+            },
+            "width": 1.0
+          }
+        ],
+        "visible": true,
+        "locked": false,
+        "clips_content": true
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 3
+        },
+        "kind": "RoundedRectangle",
+        "name": "Rounded rectangle",
+        "parent": {
+          "session": 1,
+          "seq": 2
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          40.0,
+          40.0
+        ],
+        "size": {
+          "width": 220.0,
+          "height": 140.0
+        },
+        "props": {
+          "RoundedRect": {
+            "radii": [
+              24.0,
+              24.0,
+              8.0,
+              8.0
+            ]
+          }
+        },
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.9,
+              "g": 0.22,
+              "b": 0.21,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 4
+        },
+        "kind": "Ellipse",
+        "name": "Ellipse",
+        "parent": {
+          "session": 1,
+          "seq": 2
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          320.0,
+          40.0
+        ],
+        "size": {
+          "width": 220.0,
+          "height": 140.0
+        },
+        "props": "Ellipse",
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.12,
+              "g": 0.47,
+              "b": 0.9,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [
+          {
+            "paint": {
+              "Solid": {
+                "r": 0.05,
+                "g": 0.2,
+                "b": 0.45,
+                "a": 1.0
+              }
+            },
+            "width": 4.0
+          }
+        ],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 5
+        },
+        "kind": "Star",
+        "name": "Star",
+        "parent": {
+          "session": 1,
+          "seq": 2
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          600.0,
+          30.0
+        ],
+        "size": {
+          "width": 170.0,
+          "height": 170.0
+        },
+        "props": {
+          "Star": {
+            "points": 5,
+            "inner_ratio": 0.45
+          }
+        },
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.98,
+              "g": 0.76,
+              "b": 0.18,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [
+          {
+            "paint": {
+              "Solid": {
+                "r": 0.55,
+                "g": 0.4,
+                "b": 0.0,
+                "a": 1.0
+              }
+            },
+            "width": 3.0
+          }
+        ],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 6
+        },
+        "kind": "RegularPolygon",
+        "name": "Hexagon",
+        "parent": {
+          "session": 1,
+          "seq": 2
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          40.0,
+          240.0
+        ],
+        "size": {
+          "width": 180.0,
+          "height": 160.0
+        },
+        "props": {
+          "RegularPolygon": {
+            "sides": 6
+          }
+        },
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.2,
+              "g": 0.66,
+              "b": 0.33,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 7
+        },
+        "kind": "Line",
+        "name": "Line",
+        "parent": {
+          "session": 1,
+          "seq": 2
+        },
+        "children": [],
+        "transform": [
+          0.8192319205190405,
+          0.5734623443633283,
+          -0.5734623443633283,
+          0.8192319205190405,
+          260.0,
+          250.0
+        ],
+        "size": {
+          "width": 244.13111231467406,
+          "height": 0.0
+        },
+        "props": "Line",
+        "fills": [],
+        "strokes": [
+          {
+            "paint": {
+              "Solid": {
+                "r": 0.15,
+                "g": 0.15,
+                "b": 0.15,
+                "a": 1.0
+              }
+            },
+            "width": 6.0
+          }
+        ],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 8
+        },
+        "kind": "Vector",
+        "name": "Vector",
+        "parent": {
+          "session": 1,
+          "seq": 2
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          500.0,
+          240.0
+        ],
+        "size": {
+          "width": 200.0,
+          "height": 160.0
+        },
+        "props": {
+          "Vector": {
+            "path": [
+              {
+                "MoveTo": {
+                  "x": 0.0,
+                  "y": 80.0
+                }
+              },
+              {
+                "CurveTo": [
+                  {
+                    "x": 40.0,
+                    "y": -20.0
+                  },
+                  {
+                    "x": 120.0,
+                    "y": 180.0
+                  },
+                  {
+                    "x": 180.0,
+                    "y": 60.0
+                  }
+                ]
+              },
+              {
+                "QuadTo": [
+                  {
+                    "x": 200.0,
+                    "y": 140.0
+                  },
+                  {
+                    "x": 90.0,
+                    "y": 150.0
+                  }
+                ]
+              },
+              "ClosePath"
+            ]
+          }
+        },
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.56,
+              "g": 0.27,
+              "b": 0.68,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [
+          {
+            "paint": {
+              "Solid": {
+                "r": 0.25,
+                "g": 0.08,
+                "b": 0.35,
+                "a": 1.0
+              }
+            },
+            "width": 2.0
+          }
+        ],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 9
+        },
+        "kind": "Text",
+        "name": "Title",
+        "parent": {
+          "session": 1,
+          "seq": 2
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          40.0,
+          450.0
+        ],
+        "size": {
+          "width": 560.0,
+          "height": 48.3984375
+        },
+        "props": {
+          "Text": {
+            "content": "rf — a small vector editor",
+            "font_size": 40.0,
+            "align": "Left",
+            "family": "",
+            "weight": 400,
+            "italic": false,
+            "line_height": "Auto",
+            "letter_spacing": 0.0,
+            "paragraph_spacing": 0.0,
+            "case": "Original",
+            "underline": false,
+            "strikethrough": false,
+            "vertical_align": "Top",
+            "auto_resize": "Height"
+          }
+        },
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.1,
+              "g": 0.1,
+              "b": 0.12,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 10
+        },
+        "kind": "Group",
+        "name": "Rotated group",
+        "parent": {
+          "session": 1,
+          "seq": 2
+        },
+        "children": [
+          {
+            "session": 1,
+            "seq": 11
+          }
+        ],
+        "transform": [
+          0.9396926207859084,
+          0.3420201433256687,
+          -0.3420201433256687,
+          0.9396926207859084,
+          760.0,
+          420.0
+        ],
+        "size": {
+          "width": 0.0,
+          "height": 0.0
+        },
+        "props": "None",
+        "fills": [],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 11
+        },
+        "kind": "Group",
+        "name": "Nested group",
+        "parent": {
+          "session": 1,
+          "seq": 10
+        },
+        "children": [
+          {
+            "session": 1,
+            "seq": 12
+          },
+          {
+            "session": 1,
+            "seq": 13
+          }
+        ],
+        "transform": [
+          0.9063077870366499,
+          0.42261826174069944,
+          -0.42261826174069944,
+          0.9063077870366499,
+          0.0,
+          0.0
+        ],
+        "size": {
+          "width": 0.0,
+          "height": 0.0
+        },
+        "props": "None",
+        "fills": [],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 12
+        },
+        "kind": "RoundedRectangle",
+        "name": "Nested square",
+        "parent": {
+          "session": 1,
+          "seq": 11
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          -40.0,
+          -40.0
+        ],
+        "size": {
+          "width": 80.0,
+          "height": 80.0
+        },
+        "props": {
+          "RoundedRect": {
+            "radii": [
+              10.0,
+              10.0,
+              10.0,
+              10.0
+            ]
+          }
+        },
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.0,
+              "g": 0.62,
+              "b": 0.62,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 13
+        },
+        "kind": "Ellipse",
+        "name": "Nested dot",
+        "parent": {
+          "session": 1,
+          "seq": 11
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          50.0,
+          -15.0
+        ],
+        "size": {
+          "width": 30.0,
+          "height": 30.0
+        },
+        "props": "Ellipse",
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.95,
+              "g": 0.45,
+              "b": 0.1,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 14
+        },
+        "kind": "Page",
+        "name": "Wave 3",
+        "parent": {
+          "session": 1,
+          "seq": 0
+        },
+        "children": [
+          {
+            "session": 1,
+            "seq": 15
+          },
+          {
+            "session": 1,
+            "seq": 20
+          }
+        ],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "size": {
+          "width": 0.0,
+          "height": 0.0
+        },
+        "props": "None",
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.9,
+              "g": 0.9,
+              "b": 0.9,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false,
+        "guides": [
+          {
+            "axis": "X",
+            "position": 12.5
+          }
+        ]
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 15
+        },
+        "kind": "Frame",
+        "name": "Card",
+        "parent": {
+          "session": 1,
+          "seq": 14
+        },
+        "children": [
+          {
+            "session": 1,
+            "seq": 16
+          },
+          {
+            "session": 1,
+            "seq": 17
+          },
+          {
+            "session": 1,
+            "seq": 18
+          },
+          {
+            "session": 1,
+            "seq": 19
+          }
+        ],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          40.0,
+          50.0
+        ],
+        "size": {
+          "width": 300.0,
+          "height": 200.0
+        },
+        "props": "None",
+        "fills": [
+          {
+            "Solid": {
+              "r": 1.0,
+              "g": 1.0,
+              "b": 1.0,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false,
+        "opacity": 0.8,
+        "blend_mode": "Multiply",
+        "export_settings": [
+          {
+            "format": "Png",
+            "scale": 2.0,
+            "suffix": "@2x"
+          }
+        ],
+        "layout_grid": {
+          "cell": 10.0,
+          "color": {
+            "r": 1.0,
+            "g": 0.0,
+            "b": 0.0,
+            "a": 0.1
+          }
+        },
+        "clips_content": true,
+        "effects": [
+          {
+            "DropShadow": {
+              "color": {
+                "r": 0.0,
+                "g": 0.0,
+                "b": 0.0,
+                "a": 0.25
+              },
+              "offset": {
+                "x": 0.0,
+                "y": 4.0
+              },
+              "blur": 4.0,
+              "spread": 0.0,
+              "visible": true,
+              "show_behind": false
+            }
+          },
+          {
+            "LayerBlur": {
+              "radius": 4.0,
+              "visible": true
+            }
+          }
+        ]
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 16
+        },
+        "kind": "Star",
+        "name": "Star 1",
+        "parent": {
+          "session": 1,
+          "seq": 15
+        },
+        "children": [],
+        "transform": [
+          0.955336489125606,
+          0.29552020666133955,
+          -0.29552020666133955,
+          0.955336489125606,
+          10.0,
+          10.0
+        ],
+        "size": {
+          "width": 40.0,
+          "height": 40.0
+        },
+        "props": {
+          "Star": {
+            "points": 5,
+            "inner_ratio": 0.5
+          }
+        },
+        "fills": [],
+        "strokes": [
+          {
+            "paint": {
+              "Solid": {
+                "r": 0.0,
+                "g": 0.0,
+                "b": 0.0,
+                "a": 1.0
+              }
+            },
+            "width": 3.0
+          }
+        ],
+        "visible": true,
+        "locked": false,
+        "constraints": {
+          "horizontal": "Stretch",
+          "vertical": "Center"
+        }
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 17
+        },
+        "kind": "Ellipse",
+        "name": "Mask",
+        "parent": {
+          "session": 1,
+          "seq": 15
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          60.0,
+          10.0
+        ],
+        "size": {
+          "width": 50.0,
+          "height": 30.0
+        },
+        "props": "Ellipse",
+        "fills": [],
+        "strokes": [],
+        "visible": true,
+        "locked": false,
+        "is_mask": true
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 18
+        },
+        "kind": "Vector",
+        "name": "Vector 1",
+        "parent": {
+          "session": 1,
+          "seq": 15
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "size": {
+          "width": 20.0,
+          "height": 20.0
+        },
+        "props": {
+          "Vector": {
+            "path": [
+              {
+                "MoveTo": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              },
+              {
+                "CurveTo": [
+                  {
+                    "x": 5.0,
+                    "y": 0.0
+                  },
+                  {
+                    "x": 20.0,
+                    "y": 15.0
+                  },
+                  {
+                    "x": 20.0,
+                    "y": 20.0
+                  }
+                ]
+              },
+              "ClosePath"
+            ]
+          }
+        },
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.2,
+              "g": 0.4,
+              "b": 0.6,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 19
+        },
+        "kind": "Text",
+        "name": "Text 1",
+        "parent": {
+          "session": 1,
+          "seq": 15
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          10.0,
+          120.0
+        ],
+        "size": {
+          "width": 120.0,
+          "height": 30.0
+        },
+        "props": {
+          "Text": {
+            "content": "Hello mixed world",
+            "font_size": 18.0,
+            "align": "Left",
+            "family": "",
+            "weight": 400,
+            "italic": false,
+            "line_height": {
+              "Percent": 130.0
+            },
+            "letter_spacing": 0.0,
+            "paragraph_spacing": 0.0,
+            "case": "Original",
+            "underline": false,
+            "strikethrough": false,
+            "vertical_align": "Top",
+            "auto_resize": "Height",
+            "runs": [
+              {
+                "start": 6,
+                "end": 11,
+                "style": {
+                  "weight": 700,
+                  "fill": {
+                    "r": 1.0,
+                    "g": 0.0,
+                    "b": 0.0,
+                    "a": 1.0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "fills": [
+          {
+            "Solid": {
+              "r": 0.0,
+              "g": 0.0,
+              "b": 0.0,
+              "a": 1.0
+            }
+          }
+        ],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 20
+        },
+        "kind": "Group",
+        "name": "Group 1",
+        "parent": {
+          "session": 1,
+          "seq": 14
+        },
+        "children": [
+          {
+            "session": 1,
+            "seq": 21
+          }
+        ],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          5.0,
+          5.0
+        ],
+        "size": {
+          "width": 0.0,
+          "height": 0.0
+        },
+        "props": "None",
+        "fills": [],
+        "strokes": [],
+        "visible": true,
+        "locked": false
+      },
+      {
+        "id": {
+          "session": 1,
+          "seq": 21
+        },
+        "kind": "Line",
+        "name": "Line 1",
+        "parent": {
+          "session": 1,
+          "seq": 20
+        },
+        "children": [],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          400.0,
+          400.0
+        ],
+        "size": {
+          "width": 80.0,
+          "height": 0.0
+        },
+        "props": "Line",
+        "fills": [],
+        "strokes": [
+          {
+            "paint": {
+              "Solid": {
+                "r": 0.0,
+                "g": 0.0,
+                "b": 0.0,
+                "a": 1.0
+              }
+            },
+            "width": 2.0
+          }
+        ],
+        "visible": true,
+        "locked": false
+      }
+    ],
+    "next_seq": 22,
+    "session": 1
+  }
+}

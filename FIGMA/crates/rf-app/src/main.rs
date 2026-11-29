@@ -97,11 +97,18 @@ struct App {
     proxy: Option<EventLoopProxy<mcp_server::UserEvent>>,
 }
 
+/// The editor on the demo document, measuring text with rf-render (for the settle pass).
+fn new_editor() -> Editor {
+    let mut ed = Editor::new(demo_document());
+    ed.set_text_measure(Arc::new(|p, wrap| rf_render::measure_text(p, wrap.unwrap_or(f64::INFINITY))));
+    ed
+}
+
 impl App {
     fn new(backend: BackendChoice) -> Self {
         Self {
             backend,
-            input: Input::new(Editor::new(demo_document()), canvas::initial_view(NO_PANELS)),
+            input: Input::new(new_editor(), canvas::initial_view(NO_PANELS)),
             scale: 1.0,
             scene: Scene::new(),
             window: None,
@@ -325,6 +332,10 @@ impl App {
             Action::Panel(a) => return self.panel(a),
             Action::SetGrid { id, grid } => _ = ed.set_layout_grid(id, grid),
             Action::Structure(e) => _ = e.apply(ed),
+            Action::LayoutEdit(e) => _ = e.apply(ed),
+            Action::StyleEdit(e) => _ = e.apply(ed),
+            Action::ComponentEdit(e) => _ = e.apply(ed),
+            Action::VariableEdit(e) => _ = e.apply(ed),
             Action::Io(cmd) => return self.run_io(cmd),
             Action::AssistantAccess => return self.toggle_assistant(),
             Action::Page(cmd) => return self.page_cmd(cmd),
@@ -752,6 +763,16 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn the_editor_measures_text_with_rf_render_also_after_opening_a_file() {
+        let mut app = App::new(BackendChoice::Auto);
+        let p = rf_model::TextProps::new("Hello", 20.0);
+        let want = rf_render::measure_text(&p, f64::INFINITY);
+        assert_eq!(app.input.editor.measure_text(&p, None), Some(want));
+        app.install(rf_model::Document::new(1), None);
+        assert_eq!(app.input.editor.measure_text(&p, Some(40.0)), Some(rf_render::measure_text(&p, 40.0)));
+    }
 
     #[test]
     fn ui_actions_commit_an_open_text_session_first_except_the_fields_own() {

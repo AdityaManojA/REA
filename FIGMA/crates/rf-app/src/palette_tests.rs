@@ -142,6 +142,7 @@ fn table_covers_every_command() {
             Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
             Action::Select { .. } | Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Rename { .. } => false,
             Action::SetGrid { .. } | Action::Structure(_) => false,
+            Action::LayoutEdit(_) | Action::StyleEdit(_) | Action::ComponentEdit(_) | Action::VariableEdit(_) => false,
             Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } => false,
             Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture => false,
         };

@@ -1,7 +1,7 @@
 //! Restoring a whole earlier version of the document as one undo step.
 
-use crate::arrange::{clone_into, copy_images, image_refs};
-use crate::{Editor, Op};
+use crate::arrange::{clone_into, copy_images, image_refs, retarget, IdMap};
+use crate::{subtree, Editor, Op};
 use kurbo::Affine;
 use rf_model::Document;
 
@@ -22,19 +22,16 @@ impl Editor {
             return false;
         }
         let at = self.doc.pages().iter().position(|p| *p == self.page).unwrap_or(0);
-        let mut ops = Vec::new();
         let mut pages = Vec::new();
+        let mut map = IdMap::new();
         // New pages first, so the document always has one.
-        for (i, top) in snap.pages().iter().enumerate() {
-            let Some(id) = clone_into(&mut self.doc, snap, *top, root, i, Affine::IDENTITY) else { continue };
-            // Record the subtree as inserted (root first, as `Document::remove` lists it).
-            if let Ok(nodes) = self.doc.remove(id) {
-                let r = self.doc.restore(nodes.clone(), i);
-                debug_assert!(r.is_ok());
-                ops.push(Op::Insert { nodes, index: i });
+        for top in snap.pages() {
+            if let Some(id) = clone_into(&mut self.doc, snap, top, root, pages.len(), Affine::IDENTITY, &mut map) {
                 pages.push(id);
             }
         }
+        retarget(&mut self.doc, &map);
+        let mut ops: Vec<Op> = pages.iter().enumerate().map(|(i, id)| Op::Insert { nodes: subtree(&self.doc, *id), index: i }).collect();
         let Some(&first) = pages.first() else {
             for op in ops.iter().rev() {
                 op.revert(&mut self.doc);
@@ -47,6 +44,11 @@ impl Editor {
             if let Ok(nodes) = self.doc.remove(id) {
                 ops.push(Op::Remove { nodes, index: n });
             }
+        }
+        // The version's styles and variables come back with its layers.
+        if self.doc.data() != snap.data() {
+            let old = std::mem::replace(self.doc.data_mut(), snap.data().clone());
+            ops.push(Op::SetDocData { old: Box::new(old), new: Box::new(snap.data().clone()) });
         }
         let before = std::mem::take(&mut self.selection);
         let (old_page, new_page) = (self.page, pages.get(at).copied().unwrap_or(first));

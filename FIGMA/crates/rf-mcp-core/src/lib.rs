@@ -8,15 +8,21 @@
 //! Coordinates: world units (pixels at 100% zoom), origin at the canvas top-left, y grows
 //! downward. `x, y, w, h` are a node's world-space bounding box.
 
+mod components;
 mod dispatch;
 mod effects;
+mod layout;
 mod pages;
 mod paints;
 mod render;
+mod repeat;
+mod reply;
 mod shapes;
 mod structure;
+mod styles;
 mod text_runs;
 mod types;
+mod variables;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -35,6 +41,8 @@ use serde::Serialize;
 
 pub use dispatch::{call_tool, instructions, is_read_only, list_tools, Content, Hints, Mode, ToolOutput, ToolSpec};
 pub use render::{render_rgba, BackendChoice};
+pub use repeat::{RepeatOverride, RepeatParams, Repeated, MAX_REPEAT};
+pub use reply::ReplyMode;
 pub use shapes::{BooleanOp, BooleanOut, BooleanParams};
 pub use text_runs::TextRun;
 pub use types::*;
@@ -393,7 +401,7 @@ fn to_json<T: Serialize>(v: &T) -> serde_json::Value {
 }
 
 /// The tools a batch may run.
-const BATCH_TOOLS: [&str; 6] = ["create", "update", "arrange", "delete", "duplicate", "set_selection"];
+const BATCH_TOOLS: [&str; 7] = ["create", "update", "arrange", "delete", "duplicate", "repeat", "set_selection"];
 
 // ---- context ----
 
@@ -519,7 +527,9 @@ impl Session {
         };
         let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
         path.parent().ok_or("the document path has no folder")?;
-        Ok(Session { ed: Editor::new(doc), path, host: Headless })
+        let mut ed = Editor::new(doc);
+        ed.set_text_measure(std::sync::Arc::new(|p, wrap| measure_text(p, wrap.unwrap_or(f64::INFINITY))));
+        Ok(Session { ed, path, host: Headless })
     }
 
     /// The tool context for this document.
@@ -579,6 +589,7 @@ session_tools! {
     arrange(p: &ArrangeParams) -> ToolResult<Arranged>;
     delete(p: &IdsParams) -> ToolResult<Deleted>;
     duplicate(p: &DuplicateParams) -> ToolResult<Duplicated>;
+    repeat(p: &RepeatParams) -> ToolResult<Repeated>;
     undo_redo(p: &UndoRedoParams) -> ToolResult<UndoRedoOut>;
     render(p: &RenderParams) -> ToolResult<Rendered>;
     save() -> ToolResult<Saved>;
@@ -1515,6 +1526,11 @@ impl Ctx<'_> {
                 let id = (r.ids.len() == 1).then(|| r.ids[0].clone());
                 (to_json(&r), id)
             }
+            "repeat" => {
+                let r = self.repeat(&parse(tool, params)?)?;
+                let id = (r.copies.len() == 1 && r.copies[0].len() == 1).then(|| r.copies[0][0].clone());
+                (to_json(&r), id)
+            }
             "set_selection" => (to_json(&self.set_selection(&parse(tool, params)?)?), None),
             _ => return err(format!("tool {tool:?} is not allowed in a batch"), format!("use one of {}; read tools, render, save, export_png, undo_redo and batch run on their own", BATCH_TOOLS.join(", "))),
         })
@@ -1532,10 +1548,15 @@ impl Ctx<'_> {
                 format!("batch ops may use {}; call read tools, render and save separately", BATCH_TOOLS.join(", ")),
             );
         }
+        if p.defaults.as_ref().is_some_and(|d| d.contains_key("kind")) {
+            return err("defaults must not set kind", "kind belongs to each create op; defaults hold shared fields such as fill or text");
+        }
+        let reply = p.reply.unwrap_or_default();
         let selection = self.ed.selection().to_vec();
         self.edit(label, |s| {
             let mut made: Vec<Option<String>> = Vec::new();
             let mut results = Vec::new();
+            let mut ids = Vec::new();
             for (i, op) in p.ops.iter().enumerate() {
                 let fail = |e: ToolError| {
                     ToolError::new(
@@ -1543,16 +1564,35 @@ impl Ctx<'_> {
                         e.hint,
                     )
                 };
-                let params = substitute(op.params.clone(), &made).map_err(fail)?;
+                let mut params = op.params.clone();
+                if let (Some(d), "create") = (&p.defaults, op.tool.as_str()) {
+                    params = reply::with_defaults(params, d);
+                }
+                let params = substitute(params, &made).map_err(fail)?;
                 let (r, id) = s.run_json(&op.tool, params).map_err(fail)?;
-                results.push(r);
+                if reply != ReplyMode::Full {
+                    ids.push(reply::affected(&op.tool, &r));
+                }
+                if reply == ReplyMode::Full {
+                    results.push(r);
+                }
                 made.push(id);
             }
             if !p.ops.iter().any(|o| o.tool == "set_selection") {
                 let live: Vec<NodeId> = selection.iter().copied().filter(|i| s.doc().get(*i).is_some()).collect();
                 s.select(&live);
             }
-            Ok(BatchOut { label: label.to_string(), results })
+            let label = label.to_string();
+            Ok(match reply {
+                ReplyMode::Full => BatchOut { label, results, ids: Vec::new(), ops: 0, bounds: None },
+                ReplyMode::Ids => BatchOut { label, results, ids, ops: 0, bounds: None },
+                ReplyMode::None => {
+                    let mut names = Vec::new();
+                    ids.iter().for_each(|v| reply::collect_ids(v, &mut names));
+                    let nodes: Vec<NodeId> = names.iter().filter_map(|n| parse_id(n).ok()).collect();
+                    BatchOut { label, results, ids: Vec::new(), ops: p.ops.len(), bounds: s.union_bounds(&nodes) }
+                }
+            })
         })
     }
 }

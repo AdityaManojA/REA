@@ -869,3 +869,9 @@ mod vectors;
 
 /// Mixed-style text runs on create, update and get.
 mod text_runs;
+
+/// Batch reply modes, the repeat tool and batch defaults.
+mod repeat;
+
+/// Wave 4 preparation: text measuring and the empty tool groups.
+mod wave4;

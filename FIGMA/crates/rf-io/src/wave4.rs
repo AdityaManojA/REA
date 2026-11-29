@@ -1,0 +1,177 @@
+//! Load-time checks of wave-4 data (auto layout, styles, components, variables), one
+//! function per part. Called by `validate` for files and clipboard data; nodes are the
+//! reachable tree (already checked for structure).
+
+use std::collections::BTreeSet;
+
+use rf_model::{valid_overrides, ComponentLink, Document, Node, NodeKind, VariableId};
+
+use crate::{bad, IoError};
+
+/// Where the document comes from: a clipboard payload may refer to nodes outside it (an
+/// instance copied without its main component); the editor resolves or drops those refs on
+/// paste. Files may not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refs {
+    Closed,
+    ExternalNodes,
+}
+
+pub(crate) fn validate_wave4(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<(), IoError> {
+    validate_layout(nodes)?;
+    validate_styles(doc, nodes)?;
+    validate_components(doc, nodes, refs)?;
+    validate_variables(doc, nodes)
+}
+
+// ---- part 1: auto layout ----
+
+/// Auto layout only on frames, with gap and padding in range; layout-item limits in range
+/// with min <= max. (Hug or Fill where they do not apply is ignored, not an error.)
+fn validate_layout(nodes: &[&Node]) -> Result<(), IoError> {
+    for n in nodes {
+        let id = n.id;
+        if let Some(l) = &n.layout {
+            if n.kind != NodeKind::Frame {
+                return Err(bad(format!("node {id:?}: only frames have auto layout")));
+            }
+            if !l.is_valid() {
+                return Err(bad(format!("node {id:?}: auto layout gap and padding must be in 0..={}", rf_model::MAX_LAYOUT_LENGTH)));
+            }
+        }
+        if !n.item.is_valid() {
+            return Err(bad(format!("node {id:?}: layout min/max sizes must be in 0..={} with min <= max", rf_model::MAX_LAYOUT_LENGTH)));
+        }
+    }
+    Ok(())
+}
+
+// ---- part 2: styles ----
+
+/// At most `MAX_STYLES` valid styles stored under their own ids; every node style reference
+/// names an existing style of the right kind.
+fn validate_styles(doc: &Document, nodes: &[&Node]) -> Result<(), IoError> {
+    let styles = &doc.data().styles;
+    if styles.len() > rf_model::MAX_STYLES {
+        return Err(bad(format!("{} styles; at most {} are allowed", styles.len(), rf_model::MAX_STYLES)));
+    }
+    for (key, s) in styles {
+        if *key != s.id {
+            return Err(bad(format!("style {:?} stored under id {:?}", s.id, key)));
+        }
+        if !s.is_valid() {
+            return Err(bad(format!(
+                "style {:?}: needs a name of 1..={} chars and a valid value",
+                s.id,
+                rf_model::MAX_STYLE_NAME_CHARS
+            )));
+        }
+    }
+    for n in nodes {
+        for (sid, kind) in n.style_refs.iter() {
+            match doc.data().style(sid) {
+                None => return Err(bad(format!("node {:?}: refers to missing style {sid:?}", n.id))),
+                Some(s) if s.value.kind() != kind => {
+                    return Err(bad(format!("node {:?}: style {sid:?} is a {:?} style, not {kind:?}", n.id, s.value.kind())));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- part 3: components ----
+
+/// Links only on frames; an instance's main exists, is a main component and is not one of the
+/// instance's ancestors; origins exist; overrides sorted without duplicates. With
+/// `Refs::ExternalNodes` a main or origin outside the document is allowed.
+fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<(), IoError> {
+    let external = refs == Refs::ExternalNodes;
+    for n in nodes {
+        let id = n.id;
+        if let Some(link) = n.link {
+            if n.kind != NodeKind::Frame {
+                return Err(bad(format!("node {id:?}: only frames are components or instances")));
+            }
+            if let ComponentLink::Instance { main } = link {
+                match doc.get(main) {
+                    None if external => {}
+                    None => return Err(bad(format!("instance {id:?}: main component {main:?} is missing"))),
+                    Some(m) if m.link != Some(ComponentLink::Main) => {
+                        return Err(bad(format!("instance {id:?}: {main:?} is not a main component")));
+                    }
+                    Some(_) => {}
+                }
+                let mut cur = Some(id);
+                while let Some(c) = cur {
+                    if c == main {
+                        return Err(bad(format!("instance {id:?} sits inside its own main component")));
+                    }
+                    cur = doc.get(c).and_then(|n| n.parent);
+                }
+            }
+        }
+        if let Some(o) = n.origin {
+            if !external && doc.get(o).is_none() {
+                return Err(bad(format!("node {id:?}: origin {o:?} is missing")));
+            }
+        }
+        if !valid_overrides(&n.overrides) {
+            return Err(bad(format!("node {id:?}: overrides must be sorted without duplicates")));
+        }
+    }
+    Ok(())
+}
+
+// ---- part 4: variables ----
+
+/// At most `MAX_COLLECTIONS` valid collections and `MAX_VARIABLES` variables, ids unique
+/// across the document; bindings name existing variables of the field's kind; modes name
+/// existing collections and one of their modes.
+fn validate_variables(doc: &Document, nodes: &[&Node]) -> Result<(), IoError> {
+    let cols = &doc.data().variables;
+    if cols.len() > rf_model::MAX_COLLECTIONS {
+        return Err(bad(format!("{} variable collections; at most {} are allowed", cols.len(), rf_model::MAX_COLLECTIONS)));
+    }
+    let total: usize = cols.iter().map(|c| c.variables.len()).sum();
+    if total > rf_model::MAX_VARIABLES {
+        return Err(bad(format!("{total} variables; at most {} are allowed", rf_model::MAX_VARIABLES)));
+    }
+    let mut ids = BTreeSet::new();
+    for c in cols {
+        if !c.is_valid() {
+            return Err(bad(format!(
+                "variable collection {:?}: needs names of 1..={} chars, 1..={} modes, unique variable names and one \
+                 valid value of the variable's type per mode",
+                c.id,
+                rf_model::MAX_VARIABLE_NAME_CHARS,
+                rf_model::MAX_MODES
+            )));
+        }
+        let own = std::iter::once(c.id.0).chain(c.modes.iter().map(|m| m.id.0)).chain(c.variables.iter().map(|v| v.id.0));
+        for id in own {
+            if !ids.insert(id) {
+                return Err(bad(format!("variable id {id:?} used twice")));
+            }
+        }
+    }
+    let var = |v: VariableId| doc.data().variable(v).map(|(_, v)| v.kind);
+    for n in nodes {
+        for (field, v) in &n.bindings {
+            match var(*v) {
+                None => return Err(bad(format!("node {:?}: {field:?} is bound to missing variable {v:?}", n.id))),
+                Some(k) if k != field.kind() => {
+                    return Err(bad(format!("node {:?}: {field:?} takes a {:?} variable, {v:?} is {k:?}", n.id, field.kind())));
+                }
+                Some(_) => {}
+            }
+        }
+        for (c, m) in &n.var_modes {
+            if !doc.data().collection(*c).is_some_and(|c| c.has_mode(*m)) {
+                return Err(bad(format!("node {:?}: mode {m:?} of collection {c:?} does not exist", n.id)));
+            }
+        }
+    }
+    Ok(())
+}

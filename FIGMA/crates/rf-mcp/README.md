@@ -28,12 +28,37 @@ y down; `x, y, w, h` is a node's world-space bounding box. Tools work on the cur
 | `get_selection` / `set_selection` | read / edit | the selection (not an undo step) |
 | `create`, `update`, `arrange`, `delete`, `duplicate` | edit | one undo step each |
 | `boolean` | edit | union / subtract / intersect / exclude layers into one vector (one undo step); `update` / `get_nodes` also carry `mask` |
-| `batch` | edit | up to 200 edits as ONE undo step, all-or-nothing; `"$N"` = id made by op N |
+| `repeat` | edit | `count` (1-200) copies of `sources`, each shifted by `dx, dy` from the previous, with per-copy `overrides`; one undo step; also a `batch` op |
+| `batch` | edit | up to 200 edits as ONE undo step, all-or-nothing; `"$N"` = id made by op N; `reply` and `defaults` keep big builds cheap |
 | `undo_redo` | edit | undo or redo 1–50 steps |
 | `list_pages`, `set_page`, `add_page` | read / edit | pages |
 | `render` | read | PNG image (≤ 1568 px) of the page or a node |
 | `save`, `export_png`, `export`, `import_svg` | file | files inside the document's folder only |
 | `get_viewport`, `set_viewport` | live only | the user's view |
+
+### Building large screens cheaply
+
+A long screen costs tokens twice: the ops you send and the reply you read back. Three tools of the
+trade keep both small:
+
+- `batch` `reply`: `"full"` (default) echoes every op's result; `"ids"` returns one entry per op
+  (a created/updated id, a list of ids, or per-copy lists for `repeat`); `"none"` returns only
+  `{label, ops, bounds}` (bounds of everything changed). Errors always name the failing op.
+- `repeat` instead of N near-identical `create` ops:
+
+      {"tool":"repeat","params":{"sources":["$1","$2"],"count":49,"dy":32,
+        "overrides":[{"copy":1,"node":1,"set":{"text":{"content":"Row 2"}}}]}}
+
+  `sources` are ids or `"$N"`; `node` is the index in `sources` (default 0); `set` takes what
+  `update` takes (without `id`; x, y are absolute). Each copy goes just above the node it copies,
+  in the same parent. Counts 1..=200, and the document node cap applies. In a batch, a repeat
+  of one node by one copy gives a `"$N"` id.
+- `batch` `defaults`: fields merged into every `create` op that does not set them, e.g.
+  `{"fill":"#FFFFFF","text":{"font_size":14,"weight":500}}` (`text` applies to text nodes only;
+  objects such as `text` and `stroke` merge one level deep; an explicit `null` is kept).
+
+A 100-node table: 100 `create` ops with the full reply read back about 9.9 KB; two `create` ops
+plus one `repeat`, with `reply: "none"`, read back 75 bytes.
 
 In the app, an untitled document has no folder yet: the file tools ask the user to save
 first. While the user drags on the canvas, edits are refused with a "retry" hint.

@@ -2,10 +2,11 @@
 //! clipboard's copy and paste. Each mutating command is one undo step and works on the
 //! top-level selection (a node whose ancestor is also selected moves with that ancestor).
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use kurbo::{Affine, Point, Rect, Vec2};
-use rf_model::{Document, NewNode, NodeId, NodeKind, NodeProps};
+use rf_model::{ComponentLink, Document, NewNode, Node, NodeId, NodeKind, NodeProps};
 use rf_scene::{is_artboard, is_page_or_root, node_bounds, world_transform};
 
 use crate::{invertible, numbered_suffix, subtree, Editor, Op, EPS};
@@ -60,28 +61,52 @@ impl fmt::Display for GroupError {
     }
 }
 
-/// Copies `src_id`'s subtree from `src` into `dst` as child `index` of `parent` (fresh ids,
-/// same names and flags); the copy's root gets transform `top`.
-pub(crate) fn clone_into(dst: &mut Document, src: &Document, src_id: NodeId, parent: NodeId, index: usize, top: Affine) -> Option<NodeId> {
-    let n = src.get(src_id)?;
-    let mut new = NewNode::new(n.kind, n.name.clone(), n.size);
-    (new.transform, new.props, new.fills, new.strokes) = (top, n.props.clone(), n.fills.clone(), n.strokes.clone());
-    let id = dst.insert(parent, index, new).ok()?;
+/// Original id -> id of its copy, for the nodes copied by `clone_tree` calls.
+pub(crate) type IdMap = BTreeMap<NodeId, NodeId>;
+
+/// Copies `src_id`'s subtree from `src` into `dst` (see `clone_tree`).
+pub(crate) fn clone_into(dst: &mut Document, src: &Document, src_id: NodeId, parent: NodeId, index: usize, top: Affine, map: &mut IdMap) -> Option<NodeId> {
+    clone_tree(dst, &subtree(src, src_id), parent, index, top, map)
+}
+
+/// Copies the subtree `nodes` (root first, as `subtree` lists it) into `dst` as child
+/// `index` of `parent`: every field, fresh ids; the copy's root gets transform `top`. Records
+/// each copy in `map`; references between nodes are not changed here (see `retarget`).
+pub(crate) fn clone_tree(dst: &mut Document, nodes: &[Node], parent: NodeId, index: usize, top: Affine, map: &mut IdMap) -> Option<NodeId> {
+    let by_id: HashMap<NodeId, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
+    copy_node(dst, &by_id, nodes.first()?.id, parent, index, Some(top), map)
+}
+
+fn copy_node(dst: &mut Document, src: &HashMap<NodeId, &Node>, src_id: NodeId, parent: NodeId, index: usize, top: Option<Affine>, map: &mut IdMap) -> Option<NodeId> {
+    let n = *src.get(&src_id)?;
+    let id = dst.insert(parent, index, NewNode::new(n.kind, n.name.clone(), n.size)).ok()?;
     if let Some(c) = dst.get_mut(id) {
-        (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
-        c.export_settings = n.export_settings.clone();
-        c.effects = n.effects.clone();
-        c.layout_grid = n.layout_grid;
-        c.guides = n.guides.clone();
-        (c.clips_content, c.constraints, c.is_mask) = (n.clips_content, n.constraints, n.is_mask);
+        *c = Node { id, parent: Some(parent), children: Vec::new(), transform: top.unwrap_or(n.transform), ..n.clone() };
     }
+    map.insert(src_id, id);
     for (i, child) in n.children.iter().enumerate() {
         // Cannot fail for a valid source; a lost child would still be recorded consistently.
-        if let Some(t) = src.get(*child).map(|c| c.transform) {
-            let _ = clone_into(dst, src, *child, id, i, t);
-        }
+        let _ = copy_node(dst, src, *child, id, i, None, map);
     }
     Some(id)
+}
+
+/// In the copies listed in `map`, component links and origins that point at a copied node
+/// point at its copy instead (others are left as they are).
+pub(crate) fn retarget(dst: &mut Document, map: &IdMap) {
+    for copy in map.values() {
+        let Some(n) = dst.get_mut(*copy) else { continue };
+        if let Some(ComponentLink::Instance { main }) = &mut n.link {
+            if let Some(m) = map.get(main) {
+                *main = *m;
+            }
+        }
+        if let Some(o) = n.origin.as_mut() {
+            if let Some(m) = map.get(o) {
+                *o = *m;
+            }
+        }
+    }
 }
 
 /// The images used by the nodes of `doc`'s tree, each once.
@@ -423,11 +448,14 @@ impl Editor {
         ids.sort_by_cached_key(|id| path(&self.doc, *id));
         let mut clip = Document::new(0);
         let root = clip.first_page();
+        let mut map = IdMap::new();
         for id in ids {
             let world = world_transform(&self.doc, id)?;
             let index = clip.children(root).len();
-            clone_into(&mut clip, &self.doc, id, root, index, world)?;
+            clone_into(&mut clip, &self.doc, id, root, index, world, &mut map)?;
         }
+        retarget(&mut clip, &map);
+        *clip.data_mut() = crate::refs::used_data(&self.doc, &clip);
         let used = image_refs(&clip);
         copy_images(&mut clip, &self.doc, used).then_some(clip)
     }
@@ -461,7 +489,7 @@ impl Editor {
         }
         let parent = self.drop_target(b.center() + world_delta);
         let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else { return Vec::new() };
-        let (mut ops, mut pasted) = (Vec::new(), Vec::new());
+        let (mut placed, mut pasted, mut map) = (Vec::new(), Vec::new(), IdMap::new());
         for top in tops {
             let Some(world) = world_transform(clip, top) else { continue };
             let renamed = clip.get(top).and_then(|n| {
@@ -470,13 +498,17 @@ impl Editor {
             });
             let index = self.doc.children(parent).len();
             let local = pw.inverse() * Affine::translate(world_delta) * world;
-            let Some(id) = clone_into(&mut self.doc, clip, top, parent, index, local) else { continue };
+            let Some(id) = clone_into(&mut self.doc, clip, top, parent, index, local, &mut map) else { continue };
             if let (Some(name), Some(n)) = (renamed, self.doc.get_mut(id)) {
                 n.name = name;
             }
-            ops.push(Op::Insert { nodes: subtree(&self.doc, id), index });
+            placed.push(index);
             pasted.push(id);
         }
+        retarget(&mut self.doc, &map);
+        // Styles, variables and component links resolved against this document.
+        let mut ops: Vec<Op> = crate::refs::resolve_paste(&mut self.doc, clip, &map).into_iter().collect();
+        ops.extend(pasted.iter().zip(placed).map(|(id, index)| Op::Insert { nodes: subtree(&self.doc, *id), index }));
         let before = std::mem::replace(&mut self.selection, pasted.clone());
         self.commit(ops, before, pasted.clone());
         pasted

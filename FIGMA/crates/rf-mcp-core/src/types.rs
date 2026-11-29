@@ -893,13 +893,35 @@ pub struct BatchParams {
     pub label: String,
     /// 1..=200 operations.
     pub ops: Vec<BatchOp>,
+    /// What the reply holds: "full" (default; every op's result), "ids" (one entry per op:
+    /// its id, or list of ids, or per-copy lists for repeat) or "none" (op count and the
+    /// bounds of everything changed). Use ids or none for big builds.
+    pub reply: Option<crate::ReplyMode>,
+    /// Fields merged into every create op that does not set them, e.g.
+    /// {"fill":"#FFFFFF","text":{"font_size":14}} (text only for text nodes; objects merge
+    /// one level deep). Not kind.
+    pub defaults: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct BatchOut {
     pub label: String,
-    /// Each op's result, in order.
+    /// Each op's result, in order (reply "full" only).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<serde_json::Value>,
+    /// Reply "ids": one entry per op, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<serde_json::Value>,
+    /// Reply "none": number of ops run.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ops: usize,
+    /// Reply "none": bounds of everything the ops created or changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Bounds>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 // ---- view tools (live app only) ----

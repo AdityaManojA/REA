@@ -29,9 +29,9 @@ pub struct Hints {
     pub open_world_hint: bool,
 }
 
-const READ: Hints = Hints { read_only_hint: true, destructive_hint: None, idempotent_hint: None, open_world_hint: false };
+pub(crate) const READ: Hints = Hints { read_only_hint: true, destructive_hint: None, idempotent_hint: None, open_world_hint: false };
 
-const fn edit(destructive: bool, idempotent: bool) -> Hints {
+pub(crate) const fn edit(destructive: bool, idempotent: bool) -> Hints {
     Hints { read_only_hint: false, destructive_hint: Some(destructive), idempotent_hint: Some(idempotent), open_world_hint: false }
 }
 
@@ -65,7 +65,7 @@ impl ToolOutput {
         ToolOutput { content: vec![Content::Text(format!("error: {}\nhint: {}", e.message, e.hint))], is_error: true }
     }
 
-    fn json<T: Serialize>(r: ToolResult<T>) -> Self {
+    pub(crate) fn json<T: Serialize>(r: ToolResult<T>) -> Self {
         match r.and_then(|v| serde_json::to_string(&v).map_err(|e| ToolError::new(format!("could not encode the result: {e}"), "retry"))) {
             Ok(s) => ToolOutput { content: vec![Content::Text(s)], is_error: false },
             Err(e) => Self::error(&e),
@@ -143,6 +143,13 @@ pub const DUPLICATE: &str = concat!(
     "Returns the copies' ids. One undo step.",
     coords!()
 );
+pub const REPEAT: &str = concat!(
+    "Make count (1..=200) further copies of sources (ids), each shifted by dx, dy from the previous, ",
+    "just above their originals. overrides: [{copy (1-based), node (index in sources, default 0), set}] ",
+    "where set holds update's fields (text {content}, fill, w, name, x, y ...). One undo step. Returns ",
+    "the copies' ids per copy. Use for rows, list items and chart bars; works in batch.",
+    coords!()
+);
 pub const BOOLEAN: &str = concat!(
     "Combine two or more layers (ids; groups count as their contents; no text or artboards) into one ",
     "vector node that replaces them, painted like the bottom-most: op union | subtract (bottom-most ",
@@ -178,9 +185,10 @@ pub const IMPORT_SVG: &str = concat!(
 );
 pub const BATCH: &str = concat!(
     "Run up to 200 edits as ONE undo step labelled label. ops: [{tool, params}] where tool is create, ",
-    "update, arrange, delete, duplicate or set_selection and params are that tool's parameters. A string ",
-    "\"$N\" in params is replaced by the id made by op N (1-based; create, or duplicate of one node). ",
-    "If any op fails, the whole batch is rolled back and the error names the op.",
+    "update, arrange, delete, duplicate, repeat or set_selection and params are that tool's parameters. ",
+    "\"$N\" in params = the id made by op N (1-based; create, or a single copy). reply: full (default), ",
+    "ids or none (count + bounds): pick ids/none for big builds. defaults: fields merged into creates that ",
+    "omit them. Any failure rolls back everything and names the op.",
     coords!()
 );
 pub const LIST_PAGES: &str =
@@ -225,7 +233,7 @@ use them when the user says \"this\" or \"here\".\n\
 
 /// Input schema of `T` as MCP wants it: JSON Schema 2020-12, root type object, no root
 /// title or description.
-fn schema<T: JsonSchema>() -> Value {
+pub(crate) fn schema<T: JsonSchema>() -> Value {
     let mut v = serde_json::to_value(SchemaSettings::draft2020_12().into_generator().into_root_schema_for::<T>()).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
         o.remove("title");
@@ -236,6 +244,19 @@ fn schema<T: JsonSchema>() -> Value {
     }
     v
 }
+
+/// A module's tools in a mode, and its dispatcher: runs a tool of its own or hands the
+/// arguments back.
+type Group = (fn(Mode) -> Vec<ToolSpec>, fn(&mut Ctx<'_>, &str, Value) -> Result<ToolOutput, Value>);
+
+/// Tool groups that live entirely in their own module (wave 4): listed after the core tools
+/// and tried before them. Adding a tool to one is a change inside that module.
+const GROUPS: [Group; 4] = [
+    (crate::layout::tools, crate::layout::call),
+    (crate::styles::tools, crate::styles::call),
+    (crate::components::tools, crate::components::call),
+    (crate::variables::tools, crate::variables::call),
+];
 
 /// Every tool available in `mode`, in a stable order.
 pub fn list_tools(mode: Mode) -> Vec<ToolSpec> {
@@ -251,6 +272,7 @@ pub fn list_tools(mode: Mode) -> Vec<ToolSpec> {
         t("arrange", ARRANGE, schema::<ArrangeParams>(), edit(false, false)),
         t("delete", DELETE, schema::<IdsParams>(), edit(true, true)),
         t("duplicate", DUPLICATE, schema::<DuplicateParams>(), edit(false, false)),
+        t("repeat", REPEAT, schema::<RepeatParams>(), edit(false, false)),
         t("boolean", BOOLEAN, schema::<BooleanParams>(), edit(true, false)),
         t("undo_redo", UNDO_REDO, schema::<UndoRedoParams>(), edit(true, false)),
         t("render", RENDER, schema::<RenderParams>(), READ),
@@ -263,6 +285,9 @@ pub fn list_tools(mode: Mode) -> Vec<ToolSpec> {
         t("set_page", SET_PAGE, schema::<SetPageParams>(), edit(false, true)),
         t("add_page", ADD_PAGE, schema::<AddPageParams>(), edit(false, false)),
     ];
+    for (tools, _) in GROUPS {
+        v.extend(tools(mode));
+    }
     if mode == Mode::Live {
         v.push(t("get_viewport", GET_VIEWPORT, schema::<NoParams>(), READ));
         v.push(t("set_viewport", SET_VIEWPORT, schema::<SetViewportParams>(), edit(false, true)));
@@ -273,9 +298,10 @@ pub fn list_tools(mode: Mode) -> Vec<ToolSpec> {
 /// True for tools that never change the document, the selection or the view.
 pub fn is_read_only(name: &str) -> bool {
     matches!(name, "doc_summary" | "get_tree" | "get_nodes" | "get_selection" | "render" | "get_viewport" | "list_pages")
+        || GROUPS.iter().any(|(tools, _)| tools(Mode::Live).iter().any(|t| t.name == name && t.annotations.read_only_hint))
 }
 
-fn parse<T: DeserializeOwned>(tool: &str, args: Value) -> ToolResult<T> {
+pub(crate) fn parse<T: DeserializeOwned>(tool: &str, args: Value) -> ToolResult<T> {
     // A missing arguments object is the same as an empty one.
     let args = if args.is_null() { Value::Object(Default::default()) } else { args };
     serde_json::from_value(args).map_err(|e| ToolError::new(format!("invalid arguments for {tool}: {e}"), format!("check the {tool} tool's input schema")))
@@ -283,7 +309,7 @@ fn parse<T: DeserializeOwned>(tool: &str, args: Value) -> ToolResult<T> {
 
 /// Runs tool `name` with untrusted `args` against `ctx`. Unknown tools, tools not offered in
 /// `mode` and malformed arguments are tool errors (with a hint), never panics.
-pub fn call_tool(ctx: &mut Ctx, mode: Mode, name: &str, args: Value) -> ToolOutput {
+pub fn call_tool(ctx: &mut Ctx, mode: Mode, name: &str, mut args: Value) -> ToolOutput {
     macro_rules! run {
         ($method:ident) => {{
             match parse::<NoParams>(name, args) {
@@ -302,6 +328,12 @@ pub fn call_tool(ctx: &mut Ctx, mode: Mode, name: &str, args: Value) -> ToolOutp
         let e = ToolError::new(format!("unknown tool {:?}", truncate(name, 40)), "call tools/list for the available tools");
         return ToolOutput::error(&e);
     }
+    for (_, call) in GROUPS {
+        match call(ctx, name, args) {
+            Ok(out) => return out,
+            Err(back) => args = back,
+        }
+    }
     match name {
         "doc_summary" => match parse::<NoParams>(name, args) {
             Ok(_) => ToolOutput::json(Ok(ctx.doc_summary())),
@@ -319,6 +351,7 @@ pub fn call_tool(ctx: &mut Ctx, mode: Mode, name: &str, args: Value) -> ToolOutp
         "arrange" => run!(arrange, ArrangeParams),
         "delete" => run!(delete, IdsParams),
         "duplicate" => run!(duplicate, DuplicateParams),
+        "repeat" => run!(repeat, RepeatParams),
         "boolean" => run!(boolean, BooleanParams),
         "undo_redo" => run!(undo_redo, UndoRedoParams),
         "save" => run!(save),

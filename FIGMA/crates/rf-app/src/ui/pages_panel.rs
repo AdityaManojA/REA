@@ -98,13 +98,17 @@ fn properties_region(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         None => nothing_selected(ui, m, out),
         Some(s) => {
             align_row(ui, m.editor, out);
+            components_panel::components_section(ui, m, out);
             properties(ui, &s, m.focus_text, out);
+            layout_panel::layout_section(ui, m, out);
             export_panel::image_section(ui, m.editor, out);
             export_panel::export_section(ui, m.editor, out);
             structure_panel::structure_section(ui, m, out);
             layout_grid_row(ui, m, out);
         }
     }
+    styles_panel::styles_section(ui, m, out);
+    variables_panel::variables_section(ui, m, out);
 }
 
 /// The page's background colour, three lines of hints and the shortcuts window's button.

@@ -11,6 +11,13 @@
 //! box switches to auto height), a top or bottom handle of a lone box sets its height too
 //! (fixed size). The caller re-measures auto-height boxes and calls
 //! [`Editor::fit_text_height`] after each `update_drag`, which folds into the drag's undo step.
+//! The settle pass (wave 4: auto layout, styles, variables) measures text itself with the
+//! measurer the caller installs (`Editor::set_text_measure`).
+//!
+//! Every committed edit passes through `settle` (see that module) before its undo step is
+//! recorded.
+
+use std::sync::Arc;
 
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use rf_model::{
@@ -22,7 +29,9 @@ use rf_scene::{draw_order_in, hit_test_in, is_artboard, is_page_or_root, node_bo
 mod arrange;
 mod effects;
 mod pages;
+mod refs;
 mod restore;
+mod settle;
 mod structure;
 mod text_edit;
 pub use text_edit::TextSel;
@@ -96,6 +105,11 @@ type TextState = (TextProps, Size);
 /// (visible, locked)
 type Flags = (bool, bool);
 
+/// Lays out `props` and returns its box: wrapped at `Some(width)` (that width and the
+/// laid-out height), or unwrapped with `None` (the natural width and height). The app and
+/// the MCP layer install `rf_render::measure_text`; tests install a fake.
+pub type TextMeasure = Arc<dyn Fn(&TextProps, Option<f64>) -> Size + Send + Sync>;
+
 enum Op {
     SetGeometry { node: NodeId, old: Geometry, new: Geometry },
     SetPaint { node: NodeId, old: PaintState, new: PaintState },
@@ -114,6 +128,12 @@ enum Op {
     SetEffects { node: NodeId, old: Vec<rf_model::Effect>, new: Vec<rf_model::Effect> },
     /// Clip content and constraints.
     SetStructure { node: NodeId, old: structure::Structure, new: structure::Structure },
+    /// Every field of a node except its id, parent and children (wave 4: styles, variables,
+    /// instance sync and the reference fields).
+    #[cfg_attr(not(test), allow(dead_code, reason = "made by the wave-4 settle stages and commands; remove when the first one lands"))]
+    SetNode { old: Box<Node>, new: Box<Node> },
+    /// The document's styles and variable collections as a whole.
+    SetDocData { old: Box<rf_model::DocData>, new: Box<rf_model::DocData> },
 }
 
 impl Op {
@@ -133,6 +153,8 @@ impl Op {
             Op::SetGrid { node, new, .. } => set_grid(doc, *node, *new),
             Op::SetEffects { node, new, .. } => effects::set(doc, *node, new),
             Op::SetStructure { node, new, .. } => structure::set_structure(doc, *node, *new),
+            Op::SetNode { new, .. } => set_node(doc, new),
+            Op::SetDocData { new, .. } => *doc.data_mut() = (**new).clone(),
         }
     }
 
@@ -152,6 +174,8 @@ impl Op {
             Op::SetGrid { node, old, .. } => set_grid(doc, *node, *old),
             Op::SetEffects { node, old, .. } => effects::set(doc, *node, old),
             Op::SetStructure { node, old, .. } => structure::set_structure(doc, *node, *old),
+            Op::SetNode { old, .. } => set_node(doc, old),
+            Op::SetDocData { old, .. } => *doc.data_mut() = (**old).clone(),
         }
     }
 
@@ -164,6 +188,8 @@ impl Op {
             (Op::SetLayer { node: n, new: dst, .. }, Op::SetLayer { node, new, .. }) if node == n => *dst = *new,
             (Op::SetProps { node: n, new: dst, .. }, Op::SetProps { node, new, .. }) if node == n => *dst = new.clone(),
             (Op::SetEffects { node: n, new: dst, .. }, Op::SetEffects { node, new, .. }) if node == n => *dst = new.clone(),
+            (Op::SetNode { new: dst, .. }, Op::SetNode { new, .. }) if new.id == dst.id => *dst = new.clone(),
+            (Op::SetDocData { new: dst, .. }, Op::SetDocData { new, .. }) => *dst = new.clone(),
             _ => return false,
         }
         true
@@ -177,8 +203,21 @@ impl Op {
             Op::SetLayer { old, new, .. } => old == new,
             Op::SetProps { old, new, .. } => old == new,
             Op::SetEffects { old, new, .. } => old == new,
+            Op::SetNode { old, new } => old == new,
+            Op::SetDocData { old, new } => old == new,
             _ => false,
         }
+    }
+}
+
+/// Sets every field of node `n.id` to `n`'s, keeping the node's parent and children.
+fn set_node(doc: &mut Document, n: &Node) {
+    if let Some(cur) = doc.get_mut(n.id) {
+        let (parent, children) = (cur.parent, std::mem::take(&mut cur.children));
+        *cur = n.clone();
+        (cur.parent, cur.children) = (parent, children);
+    } else {
+        debug_assert!(false, "history refers to a missing node");
     }
 }
 
@@ -383,6 +422,9 @@ pub struct Editor {
     saved: Option<usize>,
     /// `Some` while a labelled command group is open (`begin_group`).
     group: Option<Group>,
+    /// Text layout for the settle pass; `None` until the caller installs one (then text
+    /// boxes are not re-measured).
+    text_measure: Option<TextMeasure>,
 }
 
 /// An open command group: history as it was at `begin_group`.
@@ -444,13 +486,26 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2, opts: ResizeOpts) -> (Aff
 impl Editor {
     pub fn new(doc: Document) -> Self {
         let page = doc.first_page();
-        Editor { doc, page, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None }
+        Editor { doc, page, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None, text_measure: None }
     }
 
     /// Swaps in `doc` (a freshly opened or new file): clears selection, history and any drag;
-    /// the editor is clean afterwards.
+    /// the editor is clean afterwards. The text measurer stays.
     pub fn replace_document(&mut self, doc: Document) {
+        let measure = self.text_measure.take();
         *self = Editor::new(doc);
+        self.text_measure = measure;
+    }
+
+    /// Installs the text measurer the settle pass uses (see [`TextMeasure`]).
+    pub fn set_text_measure(&mut self, measure: TextMeasure) {
+        self.text_measure = Some(measure);
+    }
+
+    /// The box of `props` per the installed measurer (`None` width = unwrapped); `None`
+    /// when no measurer is installed.
+    pub fn measure_text(&self, props: &TextProps, wrap: Option<f64>) -> Option<Size> {
+        self.text_measure.as_ref().map(|m| m(props, wrap))
     }
 
     /// True when the document differs from the last saved/loaded state. Undoing back to
@@ -883,10 +938,17 @@ impl Editor {
     }
 
     /// `commit` of a step that changes the current page from `page_before` to `page_after`.
+    /// The step holds `ops` and what the settle pass derives from them.
     fn commit_pages(&mut self, ops: Vec<Op>, selection_before: Vec<NodeId>, selection_after: Vec<NodeId>, page_before: NodeId, page_after: NodeId) {
         if ops.is_empty() {
             return;
         }
+        let ops = self.settled(ops);
+        self.push_step(ops, selection_before, selection_after, page_before, page_after);
+    }
+
+    /// Records a settled step.
+    fn push_step(&mut self, ops: Vec<Op>, selection_before: Vec<NodeId>, selection_after: Vec<NodeId>, page_before: NodeId, page_after: NodeId) {
         // Committing after an undo drops the redo steps; a saved state beyond this point is gone.
         if self.saved.is_some_and(|n| n > self.undo.len()) {
             self.saved = None;
@@ -904,6 +966,7 @@ impl Editor {
         if ops.is_empty() {
             return;
         }
+        let ops = self.settled(ops);
         if let Some(Some(i)) = self.paint_edit {
             let len = self.undo.len();
             if let Some(step) = self.undo.get_mut(i).filter(|_| i + 1 == len) {
@@ -915,8 +978,8 @@ impl Editor {
                 return;
             }
         }
-        let sel = self.selection.clone();
-        self.commit(ops, sel.clone(), sel);
+        let (sel, page) = (self.selection.clone(), self.page);
+        self.push_step(ops, sel.clone(), sel, page, page);
         if self.paint_edit.is_some() {
             self.paint_edit = Some(Some(self.undo.len() - 1));
         }
@@ -1530,22 +1593,15 @@ impl Editor {
         (ops, copies)
     }
 
+    /// Copies `src`'s subtree (every field, fresh ids) as child `index` of `parent`, its root
+    /// transform premultiplied by `pre`; references between copied nodes follow the copies
+    /// (`arrange::clone_into`).
     fn copy_subtree(&mut self, src: NodeId, parent: NodeId, index: usize, pre: Affine) -> Option<NodeId> {
-        let n = self.doc.get(src)?.clone();
-        let mut new = NewNode::new(n.kind, n.name, n.size);
-        (new.transform, new.props, new.fills, new.strokes) = (pre * n.transform, n.props, n.fills, n.strokes);
-        let id = self.doc.insert(parent, index, new).ok()?;
-        if let Some(c) = self.doc.get_mut(id) {
-            (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
-            c.layout_grid = n.layout_grid;
-            (c.clips_content, c.constraints, c.is_mask) = (n.clips_content, n.constraints, n.is_mask);
-            c.export_settings = n.export_settings;
-            c.effects = n.effects;
-            c.guides = n.guides;
-        }
-        for (i, child) in n.children.iter().enumerate() {
-            self.copy_subtree(*child, id, i, Affine::IDENTITY);
-        }
+        let top = pre * self.doc.get(src)?.transform;
+        let mut map = arrange::IdMap::new();
+        let nodes = subtree(&self.doc, src);
+        let id = arrange::clone_tree(&mut self.doc, &nodes, parent, index, top, &mut map)?;
+        arrange::retarget(&mut self.doc, &map);
         Some(id)
     }
 
@@ -1707,3 +1763,6 @@ mod image_tests;
 
 #[cfg(test)]
 mod guide_tests;
+
+#[cfg(test)]
+mod wave4_tests;

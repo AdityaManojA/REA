@@ -192,6 +192,18 @@ pub enum Action {
     Page(PageCmd),
     /// Clip content, constraints, or a layer moved in the layers list.
     Structure(StructureEdit),
+    /// Auto layout (wave 4, part 1; `layout_panel`).
+    #[allow(dead_code, reason = "its edit type has no variants until wave 4 part 1; remove this then")]
+    LayoutEdit(LayoutEdit),
+    /// Shared styles (wave 4, part 2; `styles_panel`).
+    #[allow(dead_code, reason = "its edit type has no variants until wave 4 part 2; remove this then")]
+    StyleEdit(styles_panel::StyleEdit),
+    /// Components and instances (wave 4, part 3; `components_panel`).
+    #[allow(dead_code, reason = "its edit type has no variants until wave 4 part 3; remove this then")]
+    ComponentEdit(ComponentEdit),
+    /// Variables and modes (wave 4, part 4; `variables_panel`).
+    #[allow(dead_code, reason = "its edit type has no variants until wave 4 part 4; remove this then")]
+    VariableEdit(VariableEdit),
 }
 
 /// What the panels show: read once per frame from the app.
@@ -1249,6 +1261,14 @@ pub use pages_panel::PageCmd;
 mod stroke_panel;
 mod structure_panel;
 pub use structure_panel::StructureEdit;
+// Wave 4 sections; each owns its file.
+mod components_panel;
+mod layout_panel;
+mod styles_panel;
+mod variables_panel;
+pub use components_panel::ComponentEdit;
+pub use layout_panel::LayoutEdit;
+pub use variables_panel::VariableEdit;
 
 #[cfg(test)]
 mod tests;

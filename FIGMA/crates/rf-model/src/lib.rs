@@ -71,6 +71,20 @@ pub use structure::{Constraint, Constraints};
 mod text_style;
 pub use text_style::{MixedStyle, ResolvedStyle, RunStyle, StyleEdit, StyleRun, MAX_STYLE_RUNS};
 
+// Wave 4: auto layout, styles, components, variables (see each module).
+mod component;
+mod layout;
+mod pairs;
+mod style;
+mod variable;
+pub use component::{valid_overrides, ComponentLink, OverrideField};
+pub use layout::{AutoLayout, CrossAlign, LayoutDirection, LayoutItem, MainAlign, SizeMode, MAX_LAYOUT_LENGTH};
+pub use style::{Style, StyleId, StyleKind, StyleRefs, StyleValue, TextStyleValue, MAX_STYLES, MAX_STYLE_NAME_CHARS};
+pub use variable::{
+    BindField, CollectionId, Mode, ModeId, PaddingSide, VarKind, VarValue, Variable, VariableCollection, VariableId, MAX_COLLECTIONS,
+    MAX_MODES, MAX_VARIABLES, MAX_VARIABLE_NAME_CHARS,
+};
+
 mod stroke;
 pub use stroke::{
     effective_align, format_dashes, is_open_path, parse_dashes, stroke_contains, stroke_outline, stroke_parts,
@@ -356,6 +370,33 @@ pub struct Node {
     /// children of the same parent). Files written before this field existed load with false.
     #[serde(default, skip_serializing_if = "structure::is_false")]
     pub is_mask: bool,
+    // ---- wave 4: every field below is absent from files when empty / default ----
+    /// Frames only: auto layout of the children (`layout`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<AutoLayout>,
+    /// How the node sizes itself inside an auto-layout parent (and an auto-layout frame's
+    /// own hug / fixed sizing).
+    #[serde(default, skip_serializing_if = "LayoutItem::is_default")]
+    pub item: LayoutItem,
+    /// The document styles the node's fills, strokes, text and effects are linked to.
+    #[serde(default, skip_serializing_if = "StyleRefs::is_empty")]
+    pub style_refs: StyleRefs,
+    /// Frames only: a main component or an instance of one (`component`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ComponentLink>,
+    /// Inside an instance: the node of the main component this node mirrors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<NodeId>,
+    /// Inside an instance (or on its root): what the user changed, sorted, no duplicates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<OverrideField>,
+    /// Properties bound to variables (`variable`), written as `[field, variable]` pairs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "pairs")]
+    pub bindings: BTreeMap<BindField, VariableId>,
+    /// The mode this node (and its descendants, unless they set their own) uses for a
+    /// collection; written as `[collection, mode]` pairs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "pairs")]
+    pub var_modes: BTreeMap<CollectionId, ModeId>,
 }
 
 impl Node {
@@ -373,6 +414,40 @@ impl Node {
                 _ => None,
             })
             .unwrap_or(DEFAULT_PAGE_BACKGROUND)
+    }
+
+    /// True when the node uses any wave-4 reference: style refs, a component link or
+    /// origin, or variable bindings and modes.
+    pub fn has_refs(&self) -> bool {
+        !self.style_refs.is_empty() || self.link.is_some() || self.origin.is_some() || !self.bindings.is_empty() || !self.var_modes.is_empty()
+    }
+}
+
+/// Document-level data of wave 4: shared styles and variable collections. Replaced as a
+/// whole by the editor's `SetDocData` undo op.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DocData {
+    /// Keyed by `Style::id`.
+    pub styles: BTreeMap<StyleId, Style>,
+    pub variables: Vec<VariableCollection>,
+}
+
+impl DocData {
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty() && self.variables.is_empty()
+    }
+
+    pub fn style(&self, id: StyleId) -> Option<&Style> {
+        self.styles.get(&id)
+    }
+
+    pub fn collection(&self, id: CollectionId) -> Option<&VariableCollection> {
+        self.variables.iter().find(|c| c.id == id)
+    }
+
+    /// The variable and its collection.
+    pub fn variable(&self, id: VariableId) -> Option<(&VariableCollection, &Variable)> {
+        self.variables.iter().find_map(|c| c.variable(id).map(|v| (c, v)))
     }
 }
 
@@ -458,6 +533,11 @@ struct DocumentRepr {
     /// Only the images some node uses are written.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     images: BTreeMap<ImageId, ImageBlob>,
+    /// Shared styles, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    styles: Vec<Style>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    variables: Vec<VariableCollection>,
 }
 
 impl From<Document> for DocumentRepr {
@@ -473,6 +553,8 @@ impl From<Document> for DocumentRepr {
             session: d.session,
             guides: Vec::new(),
             images,
+            styles: d.data.styles.into_values().collect(),
+            variables: d.data.variables,
         }
     }
 }
@@ -485,6 +567,8 @@ impl From<DocumentRepr> for Document {
             next_seq: r.next_seq,
             session: r.session,
             images: r.images,
+            // A repeated style id keeps the last one; rf-io rejects such files.
+            data: DocData { styles: r.styles.into_iter().map(|s| (s.id, s)).collect(), variables: r.variables },
         };
         d.migrate_to_pages(r.guides);
         d
@@ -543,6 +627,8 @@ pub struct Document {
     /// Content-addressed image blobs. Blobs no node uses stay in memory (undo may bring their
     /// nodes back) but are not written to files.
     images: BTreeMap<ImageId, ImageBlob>,
+    /// Styles and variables (wave 4).
+    data: DocData,
 }
 
 impl Document {
@@ -560,6 +646,7 @@ impl Document {
             next_seq: 1,
             session,
             images: BTreeMap::new(),
+            data: DocData::default(),
         };
         d.migrate_to_pages(Vec::new());
         d
@@ -635,7 +722,33 @@ impl Document {
             constraints: Constraints::default(),
             effects: Vec::new(),
             is_mask: false,
+            layout: None,
+            item: LayoutItem::default(),
+            style_refs: StyleRefs::default(),
+            link: None,
+            origin: None,
+            overrides: Vec::new(),
+            bindings: BTreeMap::new(),
+            var_modes: BTreeMap::new(),
         }
+    }
+
+    /// A fresh id from the document's counter (the one new nodes use): for styles, variables,
+    /// collections and modes, so they never collide with each other or with nodes.
+    pub fn alloc_id(&mut self) -> NodeId {
+        let id = NodeId { session: self.session, seq: self.next_seq };
+        self.next_seq += 1;
+        id
+    }
+
+    /// Styles and variable collections.
+    pub fn data(&self) -> &DocData {
+        &self.data
+    }
+
+    /// Changes here are not undoable by themselves: the editor records them with an op.
+    pub fn data_mut(&mut self) -> &mut DocData {
+        &mut self.data
     }
 
     /// The document's image blobs.
@@ -1223,6 +1336,46 @@ mod tests {
             "props":"None","fills":[],"strokes":[],"visible":true,"locked":true}],"next_seq":1,"session":1}"#;
         let e: Document = serde_json::from_str(empty).unwrap();
         assert_eq!((e.pages().len(), e.len()), (1, 2));
+    }
+
+    #[test]
+    fn wave4_fields_are_absent_by_default_and_round_trip() {
+        let (mut d, a, b, _c) = doc3();
+        let plain = serde_json::to_string(&d).unwrap();
+        for key in ["layout", "item", "style_refs", "link", "origin", "overrides", "bindings", "var_modes", "styles", "variables"] {
+            assert!(!plain.contains(&format!("\"{key}\"")), "{key} written for a document without it");
+        }
+        let next = d.alloc_id();
+        let after = d.alloc_id();
+        assert_eq!(after.seq, next.seq + 1);
+        let fresh = d.insert(a, 0, nn("x")).unwrap();
+        assert_eq!(fresh.seq, after.seq + 1, "nodes and other ids share one counter");
+        let (sid, cid, mid, vid) = (StyleId(d.alloc_id()), CollectionId(d.alloc_id()), ModeId(d.alloc_id()), VariableId(d.alloc_id()));
+        let red = Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+        d.data_mut().styles.insert(sid, Style { id: sid, name: "Red".into(), value: StyleValue::Paint(vec![red]) });
+        d.data_mut().variables.push(VariableCollection {
+            id: cid,
+            name: "Sizes".into(),
+            modes: vec![Mode { id: mid, name: "Default".into() }],
+            variables: vec![Variable { id: vid, name: "gap".into(), kind: VarKind::Number, values: [(mid, VarValue::Number(8.0))].into() }],
+        });
+        let n = d.get_mut(a).unwrap();
+        n.layout = Some(AutoLayout { gap: 8.0, ..Default::default() });
+        n.link = Some(ComponentLink::Main);
+        n.bindings.insert(BindField::Gap, vid);
+        n.var_modes.insert(cid, mid);
+        n.style_refs.fill = Some(sid);
+        let m = d.get_mut(b).unwrap();
+        m.item = LayoutItem { size_h: SizeMode::Fill, ..Default::default() };
+        m.origin = Some(a);
+        m.overrides = vec![OverrideField::Fills, OverrideField::Size];
+        assert!(d.get(a).unwrap().has_refs() && d.get(b).unwrap().has_refs() && !d.get(fresh).unwrap().has_refs());
+        let json = serde_json::to_string(&d).unwrap();
+        let back: Document = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, d);
+        assert_eq!(back.data().variable(vid).map(|(c, v)| (c.id, v.name.as_str())), Some((cid, "gap")));
+        assert_eq!(back.data().style(sid).map(|s| s.value.kind()), Some(StyleKind::Paint));
+        assert!(back.data().collection(cid).is_some() && !back.data().is_empty());
     }
 
     #[test]
