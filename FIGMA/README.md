@@ -15,10 +15,10 @@ dashes, arrowheads on lines and open paths, per-side widths on square-cornered r
 each one undo step per drag or typed value, "Mixed" across a multi-selection, where an edit to
 one item or property keeps the others per node; for one text node: a text field, font size, letter spacing, alignment incl. justify, line
 height (Auto / % / px), paragraph spacing, case, underline, strikethrough, vertical alignment and
-box mode (auto width / auto height / fixed); a shortcut list when
-nothing is selected) and **Layers** (front-most first; click selects any node, even hidden,
+box mode (auto width / auto height / fixed); nothing selected: page background, hints, Shortcuts… = F1), **Pages** (click
+switches, double-click renames, +, right-click: duplicate, delete, move, background) and **Layers** of the page (front-most first; click selects any node, even hidden,
 locked or covered; Shift+click adds/removes; eye and lock icons toggle; double-click renames,
-Enter/click away = rename, Esc = cancel; hidden rows dimmed). Keys typed into a field stay
+Enter/click away = rename, Esc = cancel; hidden rows dimmed; the two halves scroll apart, drag the line between). Keys typed into a field stay
 in the field (Ctrl+C/X/V, Tab and Enter too); only Ctrl+S/O/N and Ctrl+Shift+S/E pass through.
 
 Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `rf-editor`
@@ -61,11 +61,12 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo |
 | Ctrl+S; Ctrl+Shift+S | Save (asks for a file the first time); Save As |
 | Ctrl+O; Ctrl+N | Open a `.rf` file; new document with one white 800×600 artboard |
-| Ctrl+Shift+E (Export…) | Every layer with export settings (Properties → Export: PNG, JPG on white or SVG; scale 0.1–8, file suffix) into a folder; with none, all visible shapes as a 2× PNG on a transparent background. Sides capped at 8192 px |
+| Ctrl+Shift+E (Export…) | Every layer with export settings (Properties → Export: PNG, JPG on white or SVG; scale 0.1–8, file suffix) into a folder (all pages); with none, the current page's visible shapes as a 2× PNG on a transparent background. Sides capped at 8192 px |
 | Ctrl+Shift+K; Import…; drop files | Place PNG/JPEG/WebP/GIF (first frame) as image-filled rectangles (1 px = 1 unit, fit to 80% of the view) or SVG as editable layers, on the artboard under the pointer; one undo step |
 | Ctrl+K or Ctrl+/ | Quick actions: type to filter every command (shortcuts shown, unavailable ones greyed); arrows, Enter runs, Esc closes |
 | Ctrl+F | Find in text and (toggle) layer names, match case, whole word; Enter / Shift+Enter next / previous match (selected, scrolled into view); Replace, Replace all (one undo step) |
 | Ctrl+Alt+S; Version history (quick actions) | Save a named version to `<name>.rf-versions/` beside the file (plus an `auto` one at most every 10 min while unsaved, newest 20 kept); list (UTC times) to preview, restore (one undo step) or delete |
+| PageUp / PageDown; F1 | Previous / next page (each page keeps its own pan and zoom); keyboard shortcuts window |
 | Arrow keys (Shift = ×10) | Nudge 1 world unit |
 | Move, resize, draw (hold Ctrl = no snapping) | Snap edges and centres to siblings, the parent frame, guides and its layout grid within 5 px (magenta lines; equal gaps in a row or column show their size), then to whole units |
 | Alt + hover with a selection | Red distances to the hovered layer or the parent frame |
@@ -85,7 +86,8 @@ windows), checked like a file (64 MB with the images it uses, 10,000 nodes); a c
 pastes as an image layer and SVG text is imported; Edit → Copy as PNG (2×) / Copy as SVG. Other text pastes as a text node when
 nothing is selected or the Text tool is on (under 25 lines). One layer aligns to its container.
 
-An artboard is a frame directly under the document root: its empty area acts as canvas.
+Documents have pages (up to 200; files saved before pages open as one "Page 1"): only the current page is drawn,
+selected, pasted into and fitted; Find searches every page. An artboard is a frame directly on a page: its empty area acts as canvas.
 Limitations: resizing a rotated shape skews it (lines are rebuilt and stay plain
 segments); shapes are not re-parented when moved in or out of an artboard. Text is edited in
 the panel, not on the canvas (no caret there), in one style per node with the default
@@ -94,12 +96,18 @@ modes get the one their box behaved like).
 Layer opacity and blend modes apply to a node with its children as a whole; gradients live
 in the node's box and scale with it (no on-canvas gradient handles yet). Rotation is set per node about its own centre. Cursor coordinates show only while dragging.
 Resizing a group scales its contents (text too); layers cannot be dragged in the layers list.
-Guides (per document, in the file) and layout grids (uniform cells, per frame) are never exported;
+Guides (per page, in the file) and layout grids (uniform cells, per frame) are never exported;
 grid colour has no control yet, and a rotated frame's grid is drawn over its bounding box.
 Images are kept as their original bytes (base64 in the file, which may be up to 128 MB): at most 32 MB and
 16,384 px a side each, 256 MB decoded per document; drawn at most 4096 px a side. SVG import keeps paths, groups,
 transforms, solid/linear/radial paints, strokes, opacity, blend modes and embedded images, and lists what it skips
 (text, clip paths, masks, filters, patterns; no files or URLs are read). SVG export writes angular gradients as one colour, strokes centred, no fonts.
+
+## AI assistants (MCP)
+
+View > Assistant access (off by default, asks once per run) lets an MCP client on this computer edit the open document live;
+each edit is one undo step labelled "Assistant: …". Connect clients with `rf-mcp --connect`; `rf-mcp --file x.rf` edits a file
+without the app. Setup and the safety model: `crates/rf-mcp/README.md`.
 
 ## Releasing
 

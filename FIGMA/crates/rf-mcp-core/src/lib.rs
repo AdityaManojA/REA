@@ -8,9 +8,12 @@
 //! Coordinates: world units (pixels at 100% zoom), origin at the canvas top-left, y grows
 //! downward. `x, y, w, h` are a node's world-space bounding box.
 
+mod dispatch;
+mod pages;
 mod paints;
 mod render;
 mod types;
+mod view;
 
 use std::path::{Path, PathBuf};
 
@@ -26,6 +29,8 @@ use rf_render::{fit_text_box, measure_text};
 use rf_scene::{is_top_level_frame, world_bounds, world_transform};
 use serde::Serialize;
 
+pub use dispatch::{call_tool, instructions, is_read_only, list_tools, Content, Hints, Mode, ToolOutput, ToolSpec};
+pub use render::{render_rgba, BackendChoice};
 pub use types::*;
 
 /// Largest accepted coordinate magnitude.
@@ -361,11 +366,12 @@ pub fn kind_name(k: NodeKind) -> &'static str {
         NodeKind::Line => "line",
         NodeKind::Ellipse => "ellipse",
         NodeKind::RegularPolygon => "polygon",
+        NodeKind::Page => "page",
     }
 }
 
 fn is_container(n: &Node, root: NodeId) -> bool {
-    n.id == root || matches!(n.kind, NodeKind::Frame | NodeKind::Group)
+    n.id == root || (n.parent.is_some() && matches!(n.kind, NodeKind::Frame | NodeKind::Group))
 }
 
 fn to_json<T: Serialize>(v: &T) -> serde_json::Value {
@@ -375,22 +381,110 @@ fn to_json<T: Serialize>(v: &T) -> serde_json::Value {
 /// The tools a batch may run.
 const BATCH_TOOLS: [&str; 6] = ["create", "update", "arrange", "delete", "duplicate", "set_selection"];
 
-// ---- session ----
+// ---- context ----
 
-/// One open document: the editor, its file and folder.
+/// What the program hosting the tools provides beyond the editor: rendering (the headless
+/// server and the app may use different GPU backends) and, in the app, the user's view.
+pub trait Host {
+    /// Straight-alpha RGBA8 pixels of the world region `bounds` of `doc`'s page `page` at
+    /// `scale`, reduced so neither side exceeds `max_side`; returns pixels, width, height and
+    /// the scale used.
+    fn render_rgba(&mut self, doc: &Document, page: NodeId, bounds: Rect, scale: f64, max_side: u32) -> ToolResult<(Vec<u8>, u32, u32, f64)> {
+        render::render_rgba(doc, page, bounds, scale, max_side, rf_render::BackendChoice::Auto)
+    }
+
+    /// The canvas view, when there is one (the running app).
+    fn view(&mut self) -> Option<ViewHost<'_>> {
+        None
+    }
+}
+
+/// The app's canvas view, lent to the view tools.
+pub struct ViewHost<'a> {
+    /// screen = world * zoom + pan (logical pixels; pan includes the canvas offset).
+    pub view: &'a mut rf_scene::Viewport,
+    /// The canvas area in the same screen space.
+    pub canvas: Rect,
+    /// The app's "zoom to fit": a view showing `bounds` in `canvas`.
+    pub fit: fn(Rect, Rect) -> Option<rf_scene::Viewport>,
+}
+
+/// Headless rendering with the automatic GPU backend; no view.
+pub struct Headless;
+
+impl Host for Headless {}
+
+/// Everything one tool call works on, borrowed from its owner (a [`Session`] or the app).
+pub struct Ctx<'a> {
+    ed: &'a mut Editor,
+    /// The document's file; `None` while untitled.
+    path: Option<PathBuf>,
+    /// Canonical folder of the document: the only place files may be read or written.
+    dir: Option<PathBuf>,
+    host: &'a mut dyn Host,
+    /// Prepended to every undo label this context makes ("Assistant: ").
+    prefix: String,
+    /// The user is in the middle of a gesture: mutating tools are refused.
+    user_busy: bool,
+    /// A tool group (or batch) is open: nested tools join it.
+    in_group: bool,
+}
+
+impl<'a> Ctx<'a> {
+    /// `doc_path`: the document's file, if it has one (its folder must exist).
+    pub fn new(ed: &'a mut Editor, doc_path: Option<&Path>, host: &'a mut dyn Host) -> Self {
+        let dir = doc_path.and_then(|p| {
+            let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::canonicalize(parent).ok()
+        });
+        let path = doc_path.map(Path::to_path_buf);
+        Ctx { ed, path, dir, host, prefix: String::new(), user_busy: false, in_group: false }
+    }
+
+    /// Prefix for undo labels, e.g. "Assistant: ".
+    pub fn with_label_prefix(mut self, prefix: &str) -> Self {
+        self.prefix = prefix.to_string();
+        self
+    }
+
+    /// Marks a user gesture (drag) in progress: mutating tools are refused.
+    pub fn with_user_busy(mut self, busy: bool) -> Self {
+        self.user_busy = busy;
+        self
+    }
+
+    pub fn doc(&self) -> &Document {
+        self.ed.doc()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.ed.is_dirty()
+    }
+
+    /// The document's folder, or an error for an untitled document.
+    fn dir(&self) -> ToolResult<PathBuf> {
+        self.dir.clone().ok_or_else(untitled)
+    }
+}
+
+fn untitled() -> ToolError {
+    ToolError::new(
+        "the document has not been saved yet, so it has no folder for files",
+        "ask the user to save the document in rf first (File > Save); file paths are relative to its folder",
+    )
+}
+
+/// One open document: the editor and its file (the headless server).
 pub struct Session {
     ed: Editor,
     path: PathBuf,
-    /// Canonical folder of the document: the only place files may be written.
-    dir: PathBuf,
-    /// A tool group (or batch) is open: nested tools join it.
-    in_group: bool,
+    host: Headless,
 }
 
 /// A new document: one white 800×600 artboard (as the app's File > New).
 pub fn new_document() -> Document {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let mut frame = NewNode::new(NodeKind::Frame, "Artboard", Size::new(800.0, 600.0));
     frame.fills = vec![Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })];
     doc.insert(root, 0, frame).expect("the root exists and index 0 is in range");
@@ -410,8 +504,13 @@ impl Session {
             return Err(format!("{} does not exist (pass --create to make a new document)", path.display()));
         };
         let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let dir = path.parent().ok_or("the document path has no folder")?.to_path_buf();
-        Ok(Session { ed: Editor::new(doc), path, dir, in_group: false })
+        path.parent().ok_or("the document path has no folder")?;
+        Ok(Session { ed: Editor::new(doc), path, host: Headless })
+    }
+
+    /// The tool context for this document.
+    pub fn ctx(&mut self) -> Ctx<'_> {
+        Ctx::new(&mut self.ed, Some(&self.path), &mut self.host)
     }
 
     pub fn path(&self) -> &Path {
@@ -442,7 +541,40 @@ impl Session {
         rf_io::save_document(self.doc(), &p).map_err(|e| e.to_string())?;
         Ok(Some(p))
     }
+}
 
+/// The tools as `Session` methods (the headless server and tests call them directly).
+macro_rules! session_tools {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $out:ty;)*) => {
+        impl Session {
+            $(pub fn $name(&mut self $(, $arg: $ty)*) -> $out {
+                self.ctx().$name($($arg),*)
+            })*
+        }
+    };
+}
+
+session_tools! {
+    doc_summary() -> DocSummary;
+    get_tree(p: &GetTreeParams) -> ToolResult<TreePage>;
+    get_nodes(p: &IdsParams) -> ToolResult<NodesOut>;
+    get_selection() -> SelectionOut;
+    set_selection(p: &SetSelectionParams) -> ToolResult<SelectionOut>;
+    create(p: &CreateParams) -> ToolResult<Created>;
+    update(p: &UpdateParams) -> ToolResult<Updated>;
+    arrange(p: &ArrangeParams) -> ToolResult<Arranged>;
+    delete(p: &IdsParams) -> ToolResult<Deleted>;
+    duplicate(p: &DuplicateParams) -> ToolResult<Duplicated>;
+    undo_redo(p: &UndoRedoParams) -> ToolResult<UndoRedoOut>;
+    render(p: &RenderParams) -> ToolResult<Rendered>;
+    save() -> ToolResult<Saved>;
+    export_png(p: &ExportPngParams) -> ToolResult<Exported>;
+    export(p: &ExportParams) -> ToolResult<Exported>;
+    import_svg(p: &ImportSvgParams) -> ToolResult<SvgImported>;
+    batch(p: &BatchParams) -> ToolResult<BatchOut>;
+}
+
+impl Ctx<'_> {
     // ---- helpers ----
 
     /// An existing node (the root is allowed only when `allow_root`).
@@ -451,7 +583,7 @@ impl Session {
         if self.doc().get(id).is_none() {
             return err(format!("unknown id {s:?}"), "call get_tree to list ids");
         }
-        if !allow_root && id == self.doc().root() {
+        if !allow_root && rf_scene::is_page_or_root(self.doc(), id) {
             return err("the root node cannot be changed", "target a node inside the document; get_tree lists them");
         }
         Ok(id)
@@ -460,7 +592,7 @@ impl Session {
     fn container(&self, s: &str) -> ToolResult<NodeId> {
         let id = self.node(s, true)?;
         let n = self.doc().get(id).expect("checked");
-        if !is_container(n, self.doc().root()) {
+        if !is_container(n, self.ed.current_page()) {
             return err(
                 format!("{s} is a {}, not a frame or group", kind_name(n.kind)),
                 "parent must be a frame, a group or the root (doc_summary gives root_id)",
@@ -500,7 +632,11 @@ impl Session {
         if self.in_group {
             return f(self);
         }
-        if !self.ed.begin_group(label) {
+        if self.user_busy || self.ed.is_dragging() {
+            return err("the user is dragging on the canvas right now", "wait a moment and retry the call");
+        }
+        let label = format!("{}{label}", self.prefix);
+        if !self.ed.begin_group(&label) {
             return err("the editor is busy", "retry the call");
         }
         self.in_group = true;
@@ -527,7 +663,7 @@ impl Session {
     pub fn doc_summary(&self) -> DocSummary {
         let doc = self.doc();
         let artboards = doc
-            .children(doc.root())
+            .children(self.ed.current_page())
             .iter()
             .filter(|id| is_top_level_frame(doc, **id))
             .filter_map(|id| {
@@ -537,11 +673,11 @@ impl Session {
             })
             .collect();
         DocSummary {
-            file: self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            file: self.path.as_deref().and_then(Path::file_name).map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned()),
             dirty: self.is_dirty(),
-            root_id: format_id(doc.root()),
+            root_id: format_id(self.ed.current_page()),
             artboards,
-            node_count: doc.len().saturating_sub(1),
+            node_count: doc.len().saturating_sub(1 + doc.pages().len()),
             selection_count: self.ed.selection().len(),
             can_undo: self.ed.can_undo(),
             can_redo: self.ed.can_redo(),
@@ -554,7 +690,7 @@ impl Session {
         let doc = self.doc();
         let root = match &p.root {
             Some(s) => self.node(s, true)?,
-            None => doc.root(),
+            None => self.ed.current_page(),
         };
         let depth = p.depth.unwrap_or(2);
         if !(1..=MAX_TREE_DEPTH).contains(&depth) {
@@ -1064,7 +1200,7 @@ impl Session {
 
     pub fn delete(&mut self, p: &IdsParams) -> ToolResult<Deleted> {
         check_count("ids", p.ids.len(), MAX_SELECT_IDS)?;
-        let root = self.doc().root();
+        let root = self.ed.current_page();
         let mut ids = Vec::new();
         let mut ignored = Vec::new();
         for s in &p.ids {
@@ -1169,30 +1305,33 @@ impl Session {
                 let id = self.node(s, false)?;
                 rf_scene::visual_bounds(self.doc(), id)
             }
-            None => rf_io::export_bounds(self.doc()),
+            None => rf_io::export_bounds_in(self.doc(), self.ed.current_page()),
         };
         r.filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
             .ok_or_else(|| ToolError::new("nothing to render", "create something first, or pass a visible node"))
     }
 
-    pub fn render(&self, p: &RenderParams) -> ToolResult<Rendered> {
+    pub fn render(&mut self, p: &RenderParams) -> ToolResult<Rendered> {
         let scale = check_range("scale", p.scale.unwrap_or(1.0), 0.1, 4.0)?;
         let bounds = self.region(p.node.as_deref())?;
-        render::render(self.doc(), bounds, scale, render::RENDER_MAX_SIDE)
+        let max = render::RENDER_MAX_SIDE;
+        let (rgba, width, height, used) = self.host.render_rgba(self.ed.doc(), self.ed.current_page(), bounds, scale, max)?;
+        render::rendered(rgba, width, height, scale, used, bounds, max)
     }
 
     pub fn save(&mut self) -> ToolResult<Saved> {
-        rf_io::save_document(self.doc(), &self.path)
+        let path = self.path.clone().ok_or_else(untitled)?;
+        rf_io::save_document(self.doc(), &path)
             .map_err(|e| ToolError::new(format!("could not save: {e}"), "check the disk and file permissions, then call save again"))?;
         self.ed.mark_saved();
-        Ok(Saved { path: self.path.display().to_string() })
+        Ok(Saved { path: path.display().to_string() })
     }
 
-    pub fn export_png(&self, p: &ExportPngParams) -> ToolResult<Exported> {
-        let target = render::resolve_export_path(&self.dir, &p.path)?;
+    pub fn export_png(&mut self, p: &ExportPngParams) -> ToolResult<Exported> {
+        let target = render::resolve_export_path(&self.dir()?, &p.path)?;
         let scale = check_range("scale", p.scale.unwrap_or(2.0), 0.1, 4.0)?;
         let bounds = self.region(p.node.as_deref())?;
-        let (rgba, w, h, scale) = render::render_rgba(self.doc(), bounds, scale, render::EXPORT_MAX_SIDE)?;
+        let (rgba, w, h, scale) = self.host.render_rgba(self.ed.doc(), self.ed.current_page(), bounds, scale, render::EXPORT_MAX_SIDE)?;
         rf_io::write_png(&target, w, h, &rgba)
             .map_err(|e| ToolError::new(format!("could not write the PNG: {e}"), "check the folder exists and is writable"))?;
         Ok(Exported { path: target.display().to_string(), width: w, height: h, scale: round3(scale) })
@@ -1211,7 +1350,7 @@ impl Session {
                 if spec.image.is_some() {
                     return err("give image_path or image, not both", "image_path adds a file; image reuses a stored image");
                 }
-                let path = render::resolve_input_path(&self.dir, &rel, &rf_io::IMAGE_EXTENSIONS)?;
+                let path = render::resolve_input_path(&self.dir()?, &rel, &rf_io::IMAGE_EXTENSIONS)?;
                 let blob = rf_io::read_image_file(&path)
                     .map_err(|e| ToolError::new(format!("image {rel:?}: {e}"), "use a PNG, JPEG, WebP or GIF of at most 32 MB and 16384 px per side"))?;
                 let id = self.ed.add_image(blob).map_err(|e| ToolError::new(format!("image {rel:?}: {e}"), "remove unused images or use smaller ones"))?;
@@ -1227,7 +1366,7 @@ impl Session {
 
     /// Imports an SVG file from the document's folder as one group (one undo step).
     pub fn import_svg(&mut self, p: &ImportSvgParams) -> ToolResult<SvgImported> {
-        let path = render::resolve_input_path(&self.dir, &p.path, &["svg"])?;
+        let path = render::resolve_input_path(&self.dir()?, &p.path, &["svg"])?;
         let parent = p.parent.as_deref().map(|s| self.container(s)).transpose()?;
         let bytes = render::read_limited(&path, rf_io::MAX_SVG_BYTES)?;
         let text = String::from_utf8(bytes).map_err(|_| ToolError::new("the SVG is not UTF-8 text", "save it as UTF-8"))?;
@@ -1254,38 +1393,42 @@ impl Session {
     }
 
     /// Exports nodes (or the whole document) as PNG, JPG or SVG into the document's folder.
-    pub fn export(&self, p: &ExportParams) -> ToolResult<Exported> {
+    pub fn export(&mut self, p: &ExportParams) -> ToolResult<Exported> {
         let ext = match p.format {
             ExportFormatIn::Png => "png",
             ExportFormatIn::Jpg => "jpg",
             ExportFormatIn::Svg => "svg",
         };
-        let target = render::resolve_output_path(&self.dir, &p.path, ext)?;
+        let target = render::resolve_output_path(&self.dir()?, &p.path, ext)?;
         let scale = check_range("scale", p.scale.unwrap_or(1.0), 0.01, 8.0)?;
         let ids = p.ids.as_deref().unwrap_or_default();
-        check_count("ids", ids.len(), MAX_SELECT_IDS)?;
+        if p.ids.is_some() {
+            check_count("ids", ids.len(), MAX_SELECT_IDS)?;
+        }
         let ids = ids.iter().map(|s| self.node(s, false)).collect::<ToolResult<Vec<_>>>()?;
         let write = |bytes: &[u8]| {
             std::fs::write(&target, bytes).map_err(|e| ToolError::new(format!("could not write the file: {e}"), "check the folder exists and is writable"))
         };
         if p.format == ExportFormatIn::Svg {
-            let svg = rf_io::export_svg(self.doc(), &ids, scale).map_err(|e| ToolError::new(format!("{e}"), "pass visible nodes"))?;
+            let tops = if ids.is_empty() { self.doc().children(self.ed.current_page()).to_vec() } else { ids.clone() };
+            let svg = rf_io::export_svg(self.doc(), &tops, scale).map_err(|e| ToolError::new(format!("{e}"), "pass visible nodes"))?;
             write(svg.as_bytes())?;
             return Ok(Exported { path: target.display().to_string(), width: 0, height: 0, scale: round3(scale) });
         }
         let isolated;
         let doc = if ids.is_empty() {
-            self.doc()
+            self.ed.doc()
         } else {
-            let mut ed = rf_editor::Editor::new(self.doc().clone());
+            let mut ed = rf_editor::Editor::new(self.ed.doc().clone());
             ed.select_ids(&ids, false);
             isolated = ed.copy_selection().ok_or_else(|| ToolError::new("nothing to export", "pass visible nodes"))?;
             &isolated
         };
-        let bounds = rf_io::export_bounds(doc)
+        let page = if ids.is_empty() { self.ed.current_page() } else { doc.first_page() };
+        let bounds = rf_io::export_bounds_in(doc, page)
             .filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
             .ok_or_else(|| ToolError::new("nothing to export", "create something first, or pass visible nodes"))?;
-        let (rgba, w, h, used) = render::render_rgba(doc, bounds, scale, render::EXPORT_MAX_SIDE)?;
+        let (rgba, w, h, used) = self.host.render_rgba(doc, page, bounds, scale, render::EXPORT_MAX_SIDE)?;
         let bytes = match p.format {
             ExportFormatIn::Jpg => rf_io::encode_jpeg(w, h, &rgba, 90),
             _ => rf_io::encode_png(w, h, &rgba),

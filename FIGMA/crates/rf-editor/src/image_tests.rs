@@ -11,7 +11,7 @@ fn doc_with_image() -> (Document, NodeId, rf_model::ImageId) {
     let img = d.add_image(ImageBlob { format: ImageFormat::Png, width: 2, height: 2, bytes }).unwrap();
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "photo", Size::new(20.0, 20.0));
     n.fills = vec![Paint::Image(ImagePaint::new(img.clone(), ImageScaleMode::Fit))];
-    let id = d.insert(d.root(), 0, n).unwrap();
+    let id = d.insert(d.first_page(), 0, n).unwrap();
     (d, id, img)
 }
 
@@ -33,7 +33,7 @@ fn copied_layers_carry_their_images_into_another_document() {
     let mut broken = Document::new(0);
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "x", Size::new(5.0, 5.0));
     n.fills = vec![Paint::Image(ImagePaint::new(rf_model::ImageId::of(b"gone"), ImageScaleMode::Fill))];
-    broken.insert(broken.root(), 0, n).unwrap();
+    broken.insert(broken.first_page(), 0, n).unwrap();
     assert!(Editor::new(Document::new(3)).paste(&broken, Vec2::ZERO).is_empty());
 }
 
@@ -45,7 +45,7 @@ fn export_settings_are_one_undo_step_and_validated_and_copied() {
     assert!(ed.set_export_settings(id, s.clone()));
     assert!(!ed.set_export_settings(id, s.clone()), "unchanged");
     assert!(!ed.set_export_settings(id, vec![ExportSetting::new(ExportFormat::Jpg, 20.0)]), "invalid");
-    assert!(!ed.set_export_settings(ed.doc().root(), s.clone()), "root");
+    assert!(!ed.set_export_settings(ed.doc().first_page(), s.clone()), "root");
     assert_eq!(ed.doc().get(id).unwrap().export_settings, s);
     assert!(ed.undo());
     assert!(ed.doc().get(id).unwrap().export_settings.is_empty());

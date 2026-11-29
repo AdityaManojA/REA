@@ -29,8 +29,6 @@ const WIDGET: Color32 = Color32::from_rgb(58, 58, 61);
 const HOVER: Color32 = Color32::from_rgb(70, 70, 74);
 const TEXT: Color32 = Color32::from_rgb(226, 226, 230);
 const TEXT_WEAK: Color32 = Color32::from_rgb(150, 150, 156);
-/// Canvas background behind artboards: darker than the panels.
-pub const CANVAS: vello::peniko::Color = vello::peniko::Color::from_rgba8(30, 30, 32, 255);
 
 const TOOLBAR_W: f32 = 44.0;
 const TOOL_BUTTON: f32 = 32.0;
@@ -179,6 +177,10 @@ pub enum Action {
     SetGrid { id: NodeId, grid: Option<rf_model::LayoutGrid> },
     /// Quick actions, find and replace, version snapshots.
     Panel(crate::palette::PanelAction),
+    /// Turn Assistant access (the live MCP server) on or off.
+    AssistantAccess,
+    /// A page command (pages list, palette, Page Up / Page Down).
+    Page(PageCmd),
 }
 
 /// What the panels show: read once per frame from the app.
@@ -196,6 +198,8 @@ pub struct Model<'a> {
     pub entered: Option<kurbo::Rect>,
     /// Rulers, view settings and the numbers drawn over the canvas.
     pub marks: crate::rulers::Marks,
+    /// Assistant access is on: its address and calls served.
+    pub assistant: Option<crate::mcp_server::Indicator>,
 }
 
 pub struct FrameOut {
@@ -213,10 +217,11 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         .resizable(true)
         .default_size(RIGHT_PANEL_W)
         .size_range(200.0..=480.0)
-        .show(ui, |ui| side_panel(ui, m, &mut out));
+        .show(ui, |ui| pages_panel::side_panel(ui, m, &mut out));
     crate::palette::show(ui.ctx(), m.editor, &mut out);
     crate::find::show(ui.ctx(), m.editor, &mut out);
     crate::snapshots::show(ui.ctx(), &mut out);
+    crate::shortcuts::show(ui.ctx(), &mut out);
     if !ui.input(|i| i.pointer.any_down()) {
         out.push(Action::EndGesture);
     }
@@ -241,7 +246,7 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             ("New", "Ctrl+N", FileAction::New),
             ("Open…", "Ctrl+O", FileAction::Open),
             ("Save", "Ctrl+S (Save As: Ctrl+Shift+S)", FileAction::Save),
-            ("Export…", "Ctrl+Shift+E: every layer with export settings, else the whole document as a 2× PNG", FileAction::ExportPng),
+            ("Export…", "Ctrl+Shift+E: every layer with export settings (all pages), else the current page as a 2× PNG", FileAction::ExportPng),
         ];
         for (label, keys, action) in file {
             if ui.button(label).on_hover_text(keys).clicked() {
@@ -260,7 +265,8 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             }
         }
         ui.separator();
-        if ui.add_enabled(m.editor.can_undo(), egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
+        let undo_tip = m.editor.undo_label().map_or_else(|| "Ctrl+Z".to_string(), |l| format!("Undo {l} (Ctrl+Z)"));
+        if ui.add_enabled(m.editor.can_undo(), egui::Button::new("Undo")).on_hover_text(undo_tip).clicked() {
             out.push(Action::Undo);
         }
         let redo = egui::Button::new("Redo");
@@ -269,13 +275,22 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         }
         edit_menu(ui, m, out);
         view_menu(ui, m, out);
+        pages_panel::help_menu(ui, out);
+        if let Some(a) = &m.assistant {
+            let dot = egui::Button::new(egui::RichText::new("● Assistant").color(Color32::from_rgb(76, 175, 80))).frame(false);
+            let r = ui.add(dot).on_hover_text(a.tooltip());
+            test_rect(ui, "assistant dot", r.rect);
+            if r.clicked() {
+                out.push(Action::AssistantAccess);
+            }
+        }
         if let Some(status) = &m.status {
             ui.separator();
             ui.label(egui::RichText::new(status).color(TEXT_WEAK).monospace());
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Right to left: last item first.
-            if ui.button("Fit").on_hover_text("Fit the document in view (Ctrl+1)").clicked() {
+            if ui.button("Fit").on_hover_text("Fit the page in view (Ctrl+1)").clicked() {
                 out.push(Action::Fit);
             }
             if ui.button("Reset").on_hover_text("Zoom to 100% (Ctrl+0)").clicked() {
@@ -393,6 +408,14 @@ fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             }
         }
         ui.separator();
+        let tip = "Let an AI assistant on this computer (an MCP client) read and edit this document live";
+        let r = ui.add(egui::Button::new("Assistant access").selected(m.assistant.is_some())).on_hover_text(tip);
+        test_rect(ui, "view Assistant access", r.rect);
+        if r.clicked() {
+            out.push(Action::AssistantAccess);
+            ui.close();
+        }
+        ui.separator();
         for (label, keys, action) in zoom {
             let r = ui.add(egui::Button::new(label).shortcut_text(keys));
             test_rect(ui, &format!("view {label}"), r.rect);
@@ -427,50 +450,6 @@ fn toolbar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         }
     });
 }
-
-fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new("Properties").strong());
-    ui.add_space(2.0);
-    match summarize(m.editor) {
-        None => {
-            ui.label(egui::RichText::new("Nothing selected").color(TEXT_WEAK));
-            ui.label(egui::RichText::new(HINT).color(TEXT_WEAK).small());
-        }
-        Some(s) => {
-            align_row(ui, m.editor, out);
-            properties(ui, &s, m.focus_text, out);
-            export_panel::image_section(ui, m.editor, out);
-            export_panel::export_section(ui, m.editor, out);
-            layout_grid_row(ui, m, out);
-        }
-    }
-    ui.add_space(6.0);
-    ui.separator();
-    ui.label(egui::RichText::new("Layers").strong());
-    layers(ui, m, out);
-}
-
-/// Shown in the properties panel when nothing is selected.
-const HINT: &str = "V select · F frame · R rectangle · O ellipse · L line · T text\n\
-Shapes: Shift draws squares and circles, Alt from the centre\n\
-Click selects (a group as a whole), Shift+click adds,\n\
-Ctrl+click the deepest layer, drag on empty canvas = marquee\n\
-Double-click or Enter steps into a group; Esc / Shift+Enter out\n\
-Tab / Shift+Tab next / previous layer · double-click text to edit\n\
-Alt+drag copies · Shift resize keeps ratio · Alt from centre\n\
-Ctrl+C / X / V copy, cut, paste · Ctrl+Shift+V in place\n\
-Del delete · arrows nudge · Ctrl+D duplicate · Ctrl+A all\n\
-Ctrl+G group · Ctrl+Shift+G ungroup · ] [ front / back\n\
-Ctrl+] / Ctrl+[ forward / backward · Shift+H / V flip\n\
-Alt+A D W S align left right top bottom · Alt+H / V centres\n\
-Ctrl+Z / Ctrl+Y undo / redo · 1–9, 0 opacity 10–100%\n\
-Space+drag or middle drag pan · Ctrl+wheel zoom\n\
-Ctrl+0 100% · Ctrl+1 fit · Ctrl+= / Ctrl+- zoom\n\
-Drags snap to layers, guides, whole units (hold Ctrl: off)\n\
-Alt+hover measures · Shift+R rulers · drag from a ruler = guide\n\
-Ctrl+; guides · Ctrl+' layout grids · View menu for snapping\n\
-Ctrl+K or Ctrl+/ quick actions · Ctrl+F find · Ctrl+Alt+S save version";
 
 /// The align and distribute buttons: (command, tooltip).
 const ALIGN_BUTTONS: [(EditCmd, &str); 8] = [
@@ -924,15 +903,6 @@ pub(crate) fn record_rect(ui: &Ui, key: &str, rect: Rect) {
     test_rect(ui, key, rect);
 }
 
-fn layers(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
-    let selection = m.editor.selection();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        for row in rows(m.editor.doc()) {
-            layer_row(ui, &row, selection.contains(&row.id), out);
-        }
-    });
-}
-
 /// Layer rename in progress: node, edited name, and whether the field still has to take
 /// the keyboard. Kept in egui's memory between frames.
 type Renaming = (NodeId, String, bool);
@@ -957,28 +927,10 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) {
     let icon = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), egui::vec2(11.0, 11.0));
     paint_kind_icon(p, icon, row.kind, weak);
     x = icon.right() + 6.0;
-    let rename_key = egui::Id::unique("rf-rename");
-    match ui.data(|d| d.get_temp::<Renaming>(rename_key)).filter(|r| r.0 == row.id) {
-        Some((_, mut name, fresh)) => {
-            let r = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(eye.left() - 4.0, rect.bottom()));
-            let field = ui.put(r, egui::TextEdit::singleline(&mut name).id_salt(("rf-rename", row.id)));
-            if fresh {
-                field.request_focus();
-                let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
-                state.cursor.set_char_range(Some(egui::text_selection::CCursorRange::select_all_str(&name)));
-                state.store(ui.ctx(), field.id);
-            }
-            if !fresh && !field.has_focus() {
-                // Enter or a click elsewhere renames; Esc cancels.
-                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    out.push(Action::Rename { id: row.id, name });
-                }
-                ui.data_mut(|d| d.remove::<Renaming>(rename_key));
-            } else {
-                ui.data_mut(|d| d.insert_temp::<Renaming>(rename_key, (row.id, name, false)));
-            }
-        }
-        None => _ = ui.painter().text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, &row.name, FontId::proportional(12.5), strong),
+    let text = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(eye.left() - 4.0, rect.bottom()));
+    let mut resp = resp;
+    if !pages_panel::rename_field(ui, row.id, text, out) && pages_panel::paint_elided(ui, text, &row.name, strong) {
+        resp = resp.on_hover_text(&row.name);
     }
     // Always visible: dim when shown / unlocked, bright when hidden / locked.
     let (eye_resp, lock_resp) = (eye_resp.on_hover_text(if row.visible { "Hide" } else { "Show" }), lock_resp.on_hover_text(if row.locked { "Unlock" } else { "Lock" }));
@@ -993,7 +945,7 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) {
         out.push(Action::Select { id: row.id, add: ui.input(|i| i.modifiers.shift) });
     }
     if resp.double_clicked() {
-        ui.data_mut(|d| d.insert_temp::<Renaming>(rename_key, (row.id, row.name.clone(), true)));
+        pages_panel::start_rename(ui, row.id, &row.name);
     }
 }
 
@@ -1203,6 +1155,8 @@ impl Gui {
 
 mod export_panel;
 mod paint_panel;
+mod pages_panel;
+pub use pages_panel::PageCmd;
 mod stroke_panel;
 
 #[cfg(test)]

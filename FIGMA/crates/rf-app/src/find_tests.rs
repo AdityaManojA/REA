@@ -8,7 +8,7 @@ fn opts(case_sensitive: bool, whole_word: bool, names: bool) -> FindOpts {
 
 fn doc() -> (Document, NodeId, NodeId, NodeId) {
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     let mut t1 = NewNode::new(NodeKind::Text, "Title cat", Size::new(100.0, 20.0));
     t1.props = NodeProps::Text(TextProps::new("Cat and cat and catalog", 12.0));
     let t1 = d.insert(root, 0, t1).unwrap();

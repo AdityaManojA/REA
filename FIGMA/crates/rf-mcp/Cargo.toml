@@ -3,7 +3,11 @@ name = "rf-mcp"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Stdio MCP server that lets an MCP client read and edit rf documents"
+description = "MCP servers for rf: headless over stdio, live inside the app over local HTTP, and a stdio bridge to the app"
+
+[lib]
+name = "rf_mcp"
+path = "src/lib.rs"
 
 [[bin]]
 name = "rf-mcp"
@@ -11,11 +15,20 @@ path = "src/main.rs"
 
 [dependencies]
 rf-mcp-core = { path = "../rf-mcp-core" }
-rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
-tokio = { version = "1", features = ["rt", "macros", "io-std", "signal"] }
-serde.workspace = true
+# MCP protocol (server side) and its Streamable HTTP server transport, which is a tower
+# service; hyper serves it on a loopback socket.
+rmcp = { version = "3.12", default-features = false, features = ["base64", "server", "transport-io", "transport-streamable-http-server"] }
+tokio = { version = "1", features = ["rt", "macros", "io-std", "signal", "net", "time", "sync"] }
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+tower-service = "0.3"
+# The per-run access token comes from the OS random number generator.
+getrandom = "0.4"
 serde_json = "1"
-schemars = "1"
 
 [dev-dependencies]
-serde_json = "1"
+rf-editor = { path = "../rf-editor" }
+kurbo.workspace = true

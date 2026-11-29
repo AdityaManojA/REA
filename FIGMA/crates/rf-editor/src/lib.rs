@@ -17,9 +17,10 @@ use rf_model::{
     BlendMode, Guide, LayoutGrid, Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextAutoResize, TextProps, MAX_POINT_COUNT,
     MAX_STAR_RATIO, MIN_POINT_COUNT, MIN_STAR_RATIO,
 };
-use rf_scene::{draw_order, hit_test, is_top_level_frame, node_bounds, world_bounds, world_transform};
+use rf_scene::{draw_order_in, hit_test_in, is_artboard, is_page_or_root, node_bounds, world_bounds, world_transform};
 
 mod arrange;
+mod pages;
 mod restore;
 pub use arrange::{AlignMode, Axis, GroupError, ZOrder};
 
@@ -96,8 +97,8 @@ enum Op {
     /// `nodes` is a whole subtree (root first) as returned by `Document::remove`.
     Insert { nodes: Vec<Node>, index: usize },
     Remove { nodes: Vec<Node>, index: usize },
-    /// The document's ruler guides.
-    SetGuides { old: Vec<Guide>, new: Vec<Guide> },
+    /// A page's ruler guides.
+    SetGuides { page: NodeId, old: Vec<Guide>, new: Vec<Guide> },
     SetGrid { node: NodeId, old: Option<LayoutGrid>, new: Option<LayoutGrid> },
 }
 
@@ -114,7 +115,7 @@ impl Op {
             Op::SetExport { node, new, .. } => set_export(doc, *node, new),
             Op::Insert { nodes, index } => restore(doc, nodes, *index),
             Op::Remove { nodes, .. } => remove(doc, nodes[0].id),
-            Op::SetGuides { new, .. } => doc.set_guides(new.clone()),
+            Op::SetGuides { page, new, .. } => _ = doc.set_page_guides(*page, new.clone()),
             Op::SetGrid { node, new, .. } => set_grid(doc, *node, *new),
         }
     }
@@ -131,7 +132,7 @@ impl Op {
             Op::SetExport { node, old, .. } => set_export(doc, *node, old),
             Op::Insert { nodes, .. } => remove(doc, nodes[0].id),
             Op::Remove { nodes, index } => restore(doc, nodes, *index),
-            Op::SetGuides { old, .. } => doc.set_guides(old.clone()),
+            Op::SetGuides { page, old, .. } => _ = doc.set_page_guides(*page, old.clone()),
             Op::SetGrid { node, old, .. } => set_grid(doc, *node, *old),
         }
     }
@@ -291,6 +292,9 @@ struct Step {
     ops: Vec<Op>,
     selection_before: Vec<NodeId>,
     selection_after: Vec<NodeId>,
+    /// The current page before and after the step: undo and redo show it again.
+    page_before: NodeId,
+    page_after: NodeId,
     /// Set only on a step made by `end_group`.
     label: Option<String>,
 }
@@ -339,6 +343,8 @@ struct TextEdit {
 
 pub struct Editor {
     doc: Document,
+    /// The page shown and edited (editor state, like the selection; not undoable itself).
+    page: NodeId,
     selection: Vec<NodeId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -412,7 +418,8 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2, opts: ResizeOpts) -> (Aff
 
 impl Editor {
     pub fn new(doc: Document) -> Self {
-        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None }
+        let page = doc.first_page();
+        Editor { doc, page, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None }
     }
 
     /// Swaps in `doc` (a freshly opened or new file): clears selection, history and any drag;
@@ -459,7 +466,7 @@ impl Editor {
         if self.busy() {
             return;
         }
-        match hit_test(&self.doc, world, tolerance) {
+        match hit_test_in(&self.doc, self.page, world, tolerance) {
             Some(id) if additive => {
                 if let Some(i) = self.selection.iter().position(|s| *s == id) {
                     self.selection.remove(i);
@@ -492,12 +499,12 @@ impl Editor {
             return;
         }
         let r = world.abs();
-        let hits: Vec<NodeId> = draw_order(&self.doc)
+        let hits: Vec<NodeId> = draw_order_in(&self.doc, self.page)
             .into_iter()
             .filter(|id| self.doc.get(*id).is_some_and(|n| !n.locked) && keep(&self.doc, *id))
             .filter(|id| {
                 node_bounds(&self.doc, *id).is_some_and(|b| {
-                    if is_top_level_frame(&self.doc, *id) {
+                    if is_artboard(&self.doc, *id) {
                         r.x0 <= b.x0 && b.x1 <= r.x1 && r.y0 <= b.y0 && b.y1 <= r.y1
                     } else {
                         b.x0 <= r.x1 && r.x0 <= b.x1 && b.y0 <= r.y1 && r.y0 <= b.y1
@@ -516,8 +523,8 @@ impl Editor {
         }
     }
 
-    /// Selects the children of every top-level frame plus root-level nodes that are not
-    /// frames (never the artboards themselves). Skips invisible and locked nodes.
+    /// Selects the children of every artboard of the current page plus the page's other
+    /// top-level nodes (never the artboards themselves). Skips invisible and locked nodes.
     pub fn select_all(&mut self) {
         if self.busy() {
             return;
@@ -525,8 +532,8 @@ impl Editor {
         let doc = &self.doc;
         let usable = |id: &NodeId| doc.get(*id).is_some_and(|n| n.visible && !n.locked);
         let mut sel = Vec::new();
-        for id in doc.children(doc.root()).iter().filter(|id| usable(id)) {
-            if is_top_level_frame(doc, *id) {
+        for id in doc.children(self.page).iter().filter(|id| usable(id)) {
+            if is_artboard(doc, *id) {
                 sel.extend(doc.children(*id).iter().copied().filter(usable));
             } else {
                 sel.push(*id);
@@ -536,14 +543,14 @@ impl Editor {
     }
 
     /// Selects exactly `ids` (with `additive`, toggles each in the selection), whatever
-    /// their visibility, lock or stacking: for the layers list. Unknown ids and the root are
-    /// ignored. Not an undo step.
+    /// their visibility, lock or stacking: for the layers list. Unknown ids, the root, pages
+    /// and nodes on other pages are ignored (see `set_current_page`). Not an undo step.
     pub fn select_ids(&mut self, ids: &[NodeId], additive: bool) {
         if self.busy() {
             return;
         }
-        let root = self.doc.root();
-        let valid = ids.iter().copied().filter(|id| *id != root && self.doc.get(*id).is_some());
+        let page = self.page;
+        let valid = ids.iter().copied().filter(|id| *id != page && rf_scene::page_of(&self.doc, *id) == Some(page));
         if !additive {
             self.selection.clear();
         }
@@ -562,13 +569,12 @@ impl Editor {
         }
     }
 
-    /// Selected nodes that have no selected ancestor; never the root.
+    /// Selected nodes that have no selected ancestor; never the root or a page.
     fn top_level_selection(&self) -> Vec<NodeId> {
-        let root = self.doc.root();
         self.selection
             .iter()
             .copied()
-            .filter(|id| *id != root && self.doc.get(*id).is_some())
+            .filter(|id| !is_page_or_root(&self.doc, *id) && self.doc.get(*id).is_some())
             .filter(|id| {
                 let mut cur = self.doc.get(*id).and_then(|n| n.parent);
                 while let Some(p) = cur {
@@ -738,9 +744,15 @@ impl Editor {
 
     // ---- ruler guides ----
 
-    /// Adds a ruler guide as one undo step. False when busy or `guide` is not finite.
+    /// The current page's ruler guides.
+    pub fn guides(&self) -> &[Guide] {
+        self.doc.page_guides(self.page)
+    }
+
+    /// Adds a ruler guide to the current page as one undo step. False when busy or `guide`
+    /// is not finite.
     pub fn add_guide(&mut self, guide: Guide) -> bool {
-        let mut new = self.doc.guides().to_vec();
+        let mut new = self.guides().to_vec();
         new.push(guide);
         self.set_guides(new)
     }
@@ -748,7 +760,7 @@ impl Editor {
     /// Moves guide `index` to `position` as one undo step. False when busy, out of range,
     /// not finite or unchanged.
     pub fn move_guide(&mut self, index: usize, position: f64) -> bool {
-        let mut new = self.doc.guides().to_vec();
+        let mut new = self.guides().to_vec();
         match new.get_mut(index) {
             Some(g) if g.position != position => g.position = position,
             _ => return false,
@@ -758,7 +770,7 @@ impl Editor {
 
     /// Removes guide `index` as one undo step. False when busy or out of range.
     pub fn remove_guide(&mut self, index: usize) -> bool {
-        let mut new = self.doc.guides().to_vec();
+        let mut new = self.guides().to_vec();
         if index >= new.len() {
             return false;
         }
@@ -784,10 +796,11 @@ impl Editor {
         if self.busy() || new.iter().any(|g| !g.position.is_finite()) {
             return false;
         }
-        let old = self.doc.guides().to_vec();
-        self.doc.set_guides(new.clone());
+        let page = self.page;
+        let old = self.guides().to_vec();
+        self.doc.set_page_guides(page, new.clone());
         let sel = self.selection.clone();
-        self.commit(vec![Op::SetGuides { old, new }], sel.clone(), sel);
+        self.commit(vec![Op::SetGuides { page, old, new }], sel.clone(), sel);
         true
     }
 
@@ -811,6 +824,12 @@ impl Editor {
     // ---- commands ----
 
     fn commit(&mut self, ops: Vec<Op>, selection_before: Vec<NodeId>, selection_after: Vec<NodeId>) {
+        let page = self.page;
+        self.commit_pages(ops, selection_before, selection_after, page, page);
+    }
+
+    /// `commit` of a step that changes the current page from `page_before` to `page_after`.
+    fn commit_pages(&mut self, ops: Vec<Op>, selection_before: Vec<NodeId>, selection_after: Vec<NodeId>, page_before: NodeId, page_after: NodeId) {
         if ops.is_empty() {
             return;
         }
@@ -818,7 +837,7 @@ impl Editor {
         if self.saved.is_some_and(|n| n > self.undo.len()) {
             self.saved = None;
         }
-        self.undo.push(Step { ops, selection_before, selection_after, label: None });
+        self.undo.push(Step { ops, selection_before, selection_after, page_before, page_after, label: None });
         self.redo.clear();
         // Another command's step: later session edits must not fold into it.
         if let Some(own) = &mut self.paint_edit {
@@ -951,10 +970,9 @@ impl Editor {
         if self.busy() {
             return;
         }
-        let root = self.doc.root();
         let mut ops = Vec::new();
         for id in self.selection.clone() {
-            let Some(n) = self.doc.get(id).filter(|_| id != root) else { continue };
+            let Some(n) = self.doc.get(id).filter(|_| !is_page_or_root(&self.doc, id)) else { continue };
             let (old, new) = ((n.opacity, n.blend_mode), f(n));
             if new != old {
                 set_layer(&mut self.doc, id, new);
@@ -1071,7 +1089,8 @@ impl Editor {
     }
 
     /// Shows or hides `id`; hiding removes it and its descendants from the selection.
-    /// One undo step; false (no step) when unchanged, unknown, the root, or while busy.
+    /// One undo step; false (no step) when unchanged, unknown, the root or a page, or while
+    /// busy.
     pub fn set_visible(&mut self, id: NodeId, visible: bool) -> bool {
         self.set_flags(id, |(_, locked)| (visible, locked))
     }
@@ -1082,7 +1101,7 @@ impl Editor {
     }
 
     fn set_flags(&mut self, id: NodeId, f: impl Fn(Flags) -> Flags) -> bool {
-        if self.busy() || id == self.doc.root() {
+        if self.busy() || is_page_or_root(&self.doc, id) {
             return false;
         }
         let Some(n) = self.doc.get(id) else { return false };
@@ -1112,8 +1131,8 @@ impl Editor {
         true
     }
 
-    /// Renames `id` (surrounding whitespace trimmed). False (no step) when the name is empty
-    /// or unchanged, `id` is unknown or the root, or while busy.
+    /// Renames `id`, a layer or a page (surrounding whitespace trimmed). False (no step) when
+    /// the name is empty or unchanged, `id` is unknown or the root, or while busy.
     pub fn rename(&mut self, id: NodeId, name: String) -> bool {
         let name = name.trim().to_string();
         if self.busy() || id == self.doc.root() || name.is_empty() {
@@ -1136,11 +1155,11 @@ impl Editor {
     }
 
     /// Replaces `id`'s export settings (one undo step). False (no step) when unchanged,
-    /// invalid (see `ExportSetting::is_valid`, at most `MAX_EXPORT_SETTINGS`), `id` is unknown
-    /// or the root, or while busy.
+    /// invalid (see `ExportSetting::is_valid`, at most `MAX_EXPORT_SETTINGS`), `id` is unknown,
+    /// the root or a page, or while busy.
     pub fn set_export_settings(&mut self, id: NodeId, settings: Vec<rf_model::ExportSetting>) -> bool {
         let ok = settings.len() <= rf_model::MAX_EXPORT_SETTINGS && settings.iter().all(rf_model::ExportSetting::is_valid);
-        if self.busy() || id == self.doc.root() || !ok {
+        if self.busy() || is_page_or_root(&self.doc, id) || !ok {
             return false;
         }
         let Some(n) = self.doc.get_mut(id) else { return false };
@@ -1157,10 +1176,9 @@ impl Editor {
         if self.busy() {
             return;
         }
-        let root = self.doc.root();
         let mut ops = Vec::new();
         for id in self.selection.clone() {
-            if id == root {
+            if is_page_or_root(&self.doc, id) {
                 continue;
             }
             let Some(n) = self.doc.get(id) else { continue };
@@ -1237,8 +1255,8 @@ impl Editor {
         max
     }
 
-    /// Inserts `new` (transform given in world space) on top of the top-most top-level
-    /// frame whose bounds contain `anchor`, else on top of the root; one undo step.
+    /// Inserts `new` (transform given in world space) on top of the top-most artboard of the
+    /// current page whose bounds contain `anchor`, else on top of the page; one undo step.
     fn insert_new(&mut self, anchor: Point, new: NewNode) -> Option<NodeId> {
         let parent = self.drop_target(anchor);
         self.insert_into(parent, new)
@@ -1257,12 +1275,13 @@ impl Editor {
         Some(id)
     }
 
-    /// The top-most visible artboard whose bounds contain `anchor`, else the root.
+    /// The top-most visible artboard of the current page whose bounds contain `anchor`, else
+    /// the page.
     fn drop_target(&self, anchor: Point) -> NodeId {
-        let root = self.doc.root();
+        let root = self.page;
         let frame = self.doc.children(root).iter().rev().copied().find(|id| {
             self.doc.get(*id).is_some_and(|n| n.visible)
-                && is_top_level_frame(&self.doc, *id)
+                && is_artboard(&self.doc, *id)
                 && world_bounds(&self.doc, *id).is_some_and(|b| b.contains(anchor))
                 && world_transform(&self.doc, *id).is_some_and(invertible)
         });
@@ -1272,7 +1291,7 @@ impl Editor {
     /// Adds a frame covering `world_rect` (corners in any order) as one undo step and selects
     /// it, named "Frame N". Inside a visible frame (the front-most one, at any depth, whose
     /// bounds contain the rect's centre) it is a nested frame there with no fill and a 1-unit
-    /// grey stroke; elsewhere it is a new artboard (top level) with a white fill. None when
+    /// grey stroke; elsewhere it is a new artboard on the current page with a white fill. None when
     /// either side is under 1 unit, for non-finite values, or while busy.
     pub fn add_frame(&mut self, world_rect: Rect) -> Option<NodeId> {
         if self.busy() {
@@ -1284,7 +1303,7 @@ impl Editor {
         }
         let anchor = r.center();
         let doc = &self.doc;
-        let host = draw_order(doc).into_iter().rev().find(|id| {
+        let host = draw_order_in(doc, self.page).into_iter().rev().find(|id| {
             doc.get(*id).is_some_and(|n| n.kind == NodeKind::Frame)
                 && world_bounds(doc, *id).is_some_and(|b| b.contains(anchor))
                 && world_transform(doc, *id).is_some_and(invertible)
@@ -1298,12 +1317,12 @@ impl Editor {
             }
             None => new.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })),
         }
-        self.insert_into(host.unwrap_or(self.doc.root()), new)
+        self.insert_into(host.unwrap_or(self.page), new)
     }
 
     /// Adds a text node with its top-left at `world_origin` (unrotated) and box `size`
     /// (width = wrap width, height measured by the caller) on top of the top-most artboard
-    /// under the origin, else the root; black fill; one undo step; selects it. None for empty
+    /// under the origin, else the current page; black fill; one undo step; selects it. None for empty
     /// or invalid props, an invalid size or origin, or while busy.
     pub fn add_text(&mut self, world_origin: Point, props: TextProps, size: Size) -> Option<NodeId> {
         if self.busy() || props.content.is_empty() || !valid_text(&props, size) {
@@ -1465,6 +1484,7 @@ impl Editor {
             (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
             c.layout_grid = n.layout_grid;
             c.export_settings = n.export_settings;
+            c.guides = n.guides;
         }
         for (i, child) in n.children.iter().enumerate() {
             self.copy_subtree(*child, id, i, Affine::IDENTITY);
@@ -1483,8 +1503,9 @@ impl Editor {
 
     // ---- history ----
 
+    /// The nodes of `ids` that exist and are on the current page.
     fn live(&self, ids: &[NodeId]) -> Vec<NodeId> {
-        ids.iter().copied().filter(|id| self.doc.get(*id).is_some()).collect()
+        ids.iter().copied().filter(|id| *id != self.page && rf_scene::page_of(&self.doc, *id) == Some(self.page)).collect()
     }
 
     pub fn undo(&mut self) -> bool {
@@ -1496,6 +1517,7 @@ impl Editor {
         for op in step.ops.iter().rev() {
             op.revert(&mut self.doc);
         }
+        self.show_page(step.page_before);
         self.selection = self.live(&step.selection_before);
         self.redo.push(step);
         true
@@ -1510,6 +1532,7 @@ impl Editor {
         for op in &step.ops {
             op.apply(&mut self.doc);
         }
+        self.show_page(step.page_after);
         self.selection = self.live(&step.selection_after);
         self.undo.push(step);
         true
@@ -1559,8 +1582,9 @@ impl Editor {
         let steps: Vec<Step> = self.undo.drain(start..).collect();
         let selection_before = steps[0].selection_before.clone();
         let selection_after = steps[steps.len() - 1].selection_after.clone();
+        let (page_before, page_after) = (steps[0].page_before, steps[steps.len() - 1].page_after);
         let ops = steps.into_iter().flat_map(|s| s.ops).collect();
-        self.undo.push(Step { ops, selection_before, selection_after, label: Some(g.label) });
+        self.undo.push(Step { ops, selection_before, selection_after, page_before, page_after, label: Some(g.label) });
         true
     }
 
@@ -1577,6 +1601,7 @@ impl Editor {
         }
         self.redo = g.redo;
         self.saved = g.saved;
+        self.show_page(self.page);
         self.selection = self.live(&g.selection);
         self.paint_edit = self.paint_edit.map(|_| None);
         true
@@ -1594,11 +1619,12 @@ impl Editor {
 
     /// Moves `id` (with its subtree) to child `index` of `parent`, keeping its world
     /// position; `index` counts the parent's children after `id` is detached (0 = back).
-    /// One undo step. False (no step) when unchanged, `id` is the root or unknown, `parent`
-    /// is unknown, inside `id`, or has a non-invertible transform, `index` is out of range,
-    /// or while busy.
+    /// One undo step. False (no step) when unchanged, `id` is the root, a page or unknown,
+    /// `parent` is unknown or the root, inside `id`, or has a non-invertible transform, `index`
+    /// is out of range, or while busy. `parent` may be on another page (see `move_page` for
+    /// pages themselves).
     pub fn move_node(&mut self, id: NodeId, parent: NodeId, index: usize) -> bool {
-        if self.busy() || id == self.doc.root() || self.doc.get(parent).is_none() {
+        if self.busy() || is_page_or_root(&self.doc, id) || parent == self.doc.root() || self.doc.get(parent).is_none() {
             return false;
         }
         let Some(old_parent) = self.doc.get(id).and_then(|n| n.parent) else { return false };
@@ -1627,9 +1653,11 @@ impl Editor {
             restore(&mut self.doc, &removed, old_index);
             return false;
         }
-        let sel = self.selection.clone();
+        // A node moved to another page leaves the selection.
+        let (before, after) = (self.selection.clone(), self.live(&self.selection));
+        self.selection = after.clone();
         let ops = vec![Op::Remove { nodes: removed, index: old_index }, Op::Insert { nodes: moved, index }];
-        self.commit(ops, sel.clone(), sel);
+        self.commit(ops, before, after);
         true
     }
 }

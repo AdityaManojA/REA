@@ -13,7 +13,7 @@ fn red() -> Paint {
 /// rectangle (one fill, one stroke) that must not be drawn or counted.
 fn fixture() -> Document {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let mut sq = NewNode::new(NodeKind::RoundedRectangle, "red", Size::new(30.0, 30.0));
     sq.transform = Affine::translate((10.0, 10.0));
     sq.fills = vec![red()];
@@ -137,7 +137,7 @@ fn offscreen_overlay_guides_and_snap_lines() {
 #[test]
 fn offscreen_output_is_straight_alpha() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "half", Size::new(30.0, 30.0));
     n.fills = vec![Paint::Solid(RfColor { r: 1.0, g: 0.0, b: 0.0, a: 0.5 })];
     doc.insert(root, 0, n).unwrap();
@@ -236,7 +236,7 @@ fn offscreen_text_pixels_for(p: TextProps) {
     n.transform = Affine::translate((10.0, 10.0));
     n.props = rf_model::NodeProps::Text(p.clone());
     n.fills = vec![Paint::Solid(RfColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })];
-    doc.insert(doc.root(), 0, n).unwrap();
+    doc.insert(doc.first_page(), 0, n).unwrap();
     let mut scene = Scene::new();
     build_scene_with(&doc, &VIEW, &mut l, &mut scene);
     let (w, h) = (256usize, 160usize);
@@ -277,7 +277,7 @@ fn text_without_fonts_draws_nothing_and_does_not_panic() {
     n.props = rf_model::NodeProps::Text(p);
     n.fills = vec![red()];
     n.strokes = vec![Stroke { paint: red(), width: 1.0, ..Default::default() }];
-    let id = doc.insert(doc.root(), 0, n).unwrap();
+    let id = doc.insert(doc.first_page(), 0, n).unwrap();
     let before = rf_scene::world_bounds(&doc, id);
     let mut scene = Scene::new();
     build_scene_with(&doc, &VIEW, &mut l, &mut scene);
@@ -301,7 +301,7 @@ fn many_text_nodes_build_time() {
         n.transform = Affine::translate(((i % 20) as f64 * 160.0, (i / 20) as f64 * 50.0));
         n.props = rf_model::NodeProps::Text(p);
         n.fills = vec![red()];
-        doc.insert(doc.root(), i, n).unwrap();
+        doc.insert(doc.first_page(), i, n).unwrap();
     }
     let mut scene = Scene::new();
     build_scene_with(&doc, &VIEW, &mut l, &mut scene); // warm-up: font loading
@@ -361,4 +361,39 @@ fn offscreen_overlay_layout_grid() {
     assert_eq!(px(5, 30), [0, 255, 0, 255], "grid line at y 30");
     assert_eq!(px(5, 5), [0, 0, 0, 255], "inside a cell");
     assert_eq!(px(10, 50), [0, 0, 0, 255], "outside the frame");
+}
+
+/// Two pages with different content: only the page asked for is drawn, over its own
+/// background colour.
+#[test]
+fn only_the_given_page_is_drawn_over_its_background() {
+    let mut doc = fixture();
+    let mut page = NewNode::new(NodeKind::Page, "Page 2", Size::ZERO);
+    page.fills = vec![Paint::Solid(RfColor { r: 0.0, g: 1.0, b: 0.0, a: 1.0 })];
+    let p2 = doc.insert(doc.root(), 1, page).unwrap();
+    let mut blue = NewNode::new(NodeKind::Ellipse, "blue", Size::new(20.0, 20.0));
+    blue.transform = Affine::translate((40.0, 40.0));
+    blue.fills = vec![Paint::Solid(RfColor { r: 0.0, g: 0.0, b: 1.0, a: 1.0 })];
+    doc.insert(p2, 0, blue).unwrap();
+    let p1 = doc.first_page();
+    assert_eq!(page_background(&doc, p2).to_rgba8().to_u8_array(), [0, 255, 0, 255]);
+    assert_eq!(page_background(&doc, p1).to_rgba8().to_u8_array(), [30, 30, 32, 255], "default: the canvas colour");
+    let draw = |page: NodeId| {
+        let mut scene = Scene::new();
+        build_page_scene(&doc, page, &VIEW, &mut scene);
+        render_offscreen(BackendChoice::Auto, &scene, 64, 64, page_background(&doc, page))
+    };
+    let (one, two) = match (draw(p1), draw(p2)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(RenderError::NoAdapter(_)), _) | (_, Err(RenderError::NoAdapter(_))) => {
+            println!("SKIPPED: no GPU adapter");
+            return;
+        }
+        (Err(e), _) | (_, Err(e)) => panic!("offscreen render failed: {e}"),
+    };
+    let px = |p: &[u8], x: usize, y: usize| p[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].to_vec();
+    assert_eq!(px(&one, 25, 25), [255, 0, 0, 255], "page 1: the red square");
+    assert_eq!(px(&one, 50, 50), [30, 30, 32, 255], "page 1: no blue ellipse, its background");
+    assert_eq!(px(&two, 25, 25), [0, 255, 0, 255], "page 2: no red square, its green background");
+    assert_eq!(px(&two, 50, 50), [0, 0, 255, 255], "page 2: the blue ellipse");
 }

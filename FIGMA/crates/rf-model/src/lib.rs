@@ -28,7 +28,15 @@ pub enum NodeKind {
     Line,
     Ellipse,
     RegularPolygon,
+    /// A page: a direct child of the document root holding its own artboards and layers.
+    /// Never selected, hit or exported as a node; its first solid fill is its background.
+    Page,
 }
+
+/// Background of a page without a solid fill (the canvas colour).
+pub const DEFAULT_PAGE_BACKGROUND: Color = Color { r: 30.0 / 255.0, g: 30.0 / 255.0, b: 32.0 / 255.0, a: 1.0 };
+/// A document holds at most this many pages.
+pub const MAX_PAGES: usize = 200;
 
 /// Straight (non-premultiplied) alpha, each channel 0..=1.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -310,12 +318,27 @@ pub struct Node {
     /// Files written before this field existed load with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_grid: Option<LayoutGrid>,
+    /// Pages only: the page's ruler guides. Files written before pages existed load with none
+    /// here (their document-wide guides go to the first page).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<Guide>,
 }
 
 impl Node {
     /// Images used by the node's fills and strokes.
     pub fn image_refs(&self) -> impl Iterator<Item = &ImageId> {
         self.fills.iter().chain(self.strokes.iter().map(|s| &s.paint)).filter_map(|p| p.image().map(|i| &i.image))
+    }
+
+    /// A page's background: its first visible solid fill, else `DEFAULT_PAGE_BACKGROUND`.
+    pub fn page_background(&self) -> Color {
+        self.fills
+            .iter()
+            .find_map(|p| match p {
+                Paint::Solid(c) => Some(*c),
+                _ => None,
+            })
+            .unwrap_or(DEFAULT_PAGE_BACKGROUND)
     }
 }
 
@@ -351,7 +374,8 @@ impl NewNode {
             | NodeKind::Image
             | NodeKind::Group
             | NodeKind::Instance
-            | NodeKind::Symbol => NodeProps::None,
+            | NodeKind::Symbol
+            | NodeKind::Page => NodeProps::None,
         };
         NewNode {
             kind,
@@ -393,7 +417,8 @@ struct DocumentRepr {
     nodes: Vec<Node>,
     next_seq: u32,
     session: u32,
-    /// Files written before guides existed load with none.
+    /// Document-wide guides of files written before pages existed (they go to the first
+    /// page on load); never written: guides are stored on their page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     guides: Vec<Guide>,
     /// Only the images some node uses are written.
@@ -412,7 +437,7 @@ impl From<Document> for DocumentRepr {
             nodes,
             next_seq: d.next_seq,
             session: d.session,
-            guides: d.guides,
+            guides: Vec::new(),
             images,
         }
     }
@@ -420,14 +445,15 @@ impl From<Document> for DocumentRepr {
 
 impl From<DocumentRepr> for Document {
     fn from(r: DocumentRepr) -> Self {
-        Document {
+        let mut d = Document {
             root: r.root,
             nodes: r.nodes.into_iter().map(|n| (n.id, n)).collect(),
             next_seq: r.next_seq,
             session: r.session,
-            guides: r.guides.into_iter().filter(|g| g.position.is_finite()).collect(),
             images: r.images,
-        }
+        };
+        d.migrate_to_pages(r.guides);
+        d
     }
 }
 
@@ -480,28 +506,76 @@ pub struct Document {
     nodes: HashMap<NodeId, Node>,
     next_seq: u32,
     session: u32,
-    guides: Vec<Guide>,
     /// Content-addressed image blobs. Blobs no node uses stay in memory (undo may bring their
     /// nodes back) but are not written to files.
     images: BTreeMap<ImageId, ImageBlob>,
 }
 
 impl Document {
-    /// Creates a document holding only an invisible-geometry root Group.
+    /// Creates a document holding an invisible-geometry root Group with one empty page,
+    /// "Page 1".
     pub fn new(session: u32) -> Self {
         let root = NodeId { session, seq: 0 };
         let mut node = Self::build(root, NewNode::new(NodeKind::Group, "root", Size::ZERO), None);
         node.locked = true;
         let mut nodes = HashMap::new();
         nodes.insert(root, node);
-        Document {
+        let mut d = Document {
             root,
             nodes,
             next_seq: 1,
             session,
-            guides: Vec::new(),
             images: BTreeMap::new(),
+        };
+        d.migrate_to_pages(Vec::new());
+        d
+    }
+
+    /// Documents written before pages existed: when no child of the root is a page, all of
+    /// the root's children move (ids unchanged) into one new page "Page 1", which also gets
+    /// `legacy_guides`. A root that already has a page child is left as it is (rf-io rejects
+    /// a root that mixes pages and other nodes).
+    fn migrate_to_pages(&mut self, legacy_guides: Vec<Guide>) {
+        let Some(root) = self.nodes.get(&self.root) else { return };
+        let kids = root.children.clone();
+        if !kids.iter().any(|c| self.is_page(*c)) {
+            let mut seq = self.next_seq;
+            while self.nodes.contains_key(&NodeId { session: self.session, seq }) {
+                seq = seq.wrapping_add(1);
+            }
+            let id = NodeId { session: self.session, seq };
+            self.next_seq = self.next_seq.max(seq.saturating_add(1));
+            let mut page = Self::build(id, NewNode::new(NodeKind::Page, "Page 1", Size::ZERO), Some(self.root));
+            for c in &kids {
+                if let Some(n) = self.nodes.get_mut(c) {
+                    n.parent = Some(id);
+                }
+            }
+            page.children = kids;
+            self.nodes.insert(id, page);
+            if let Some(r) = self.nodes.get_mut(&self.root) {
+                r.children = vec![id];
+            }
         }
+        let first = self.first_page();
+        if let Some(p) = self.nodes.get_mut(&first).filter(|n| n.kind == NodeKind::Page) {
+            p.guides.extend(legacy_guides.into_iter().filter(|g| g.position.is_finite()));
+        }
+    }
+
+    /// True when `id` is a page.
+    pub fn is_page(&self, id: NodeId) -> bool {
+        self.nodes.get(&id).is_some_and(|n| n.kind == NodeKind::Page)
+    }
+
+    /// The pages (the root's page children), in order.
+    pub fn pages(&self) -> Vec<NodeId> {
+        self.children(self.root).iter().copied().filter(|id| self.is_page(*id)).collect()
+    }
+
+    /// The first page; the root itself in a document without pages (never a valid one).
+    pub fn first_page(&self) -> NodeId {
+        self.children(self.root).iter().copied().find(|id| self.is_page(*id)).unwrap_or(self.root)
     }
 
     fn build(id: NodeId, n: NewNode, parent: Option<NodeId>) -> Node {
@@ -522,6 +596,7 @@ impl Document {
             blend_mode: BlendMode::Normal,
             export_settings: Vec::new(),
             layout_grid: None,
+            guides: Vec::new(),
         }
     }
 
@@ -559,14 +634,31 @@ impl Document {
         self.root
     }
 
-    /// The document's ruler guides, in the order they were added.
+    /// The first page's ruler guides, in the order they were added (see `page_guides`).
     pub fn guides(&self) -> &[Guide] {
-        &self.guides
+        self.page_guides(self.first_page())
     }
 
-    /// Replaces the ruler guides; guides at a non-finite position are dropped.
+    /// Replaces the first page's ruler guides (see `set_page_guides`).
     pub fn set_guides(&mut self, guides: Vec<Guide>) {
-        self.guides = guides.into_iter().filter(|g| g.position.is_finite()).collect();
+        self.set_page_guides(self.first_page(), guides);
+    }
+
+    /// Page `page`'s ruler guides; empty for anything that is not a page.
+    pub fn page_guides(&self, page: NodeId) -> &[Guide] {
+        self.nodes.get(&page).filter(|n| n.kind == NodeKind::Page).map_or(&[], |n| &n.guides)
+    }
+
+    /// Replaces page `page`'s ruler guides; guides at a non-finite position are dropped.
+    /// False (nothing changed) when `page` is not a page.
+    pub fn set_page_guides(&mut self, page: NodeId, guides: Vec<Guide>) -> bool {
+        match self.nodes.get_mut(&page).filter(|n| n.kind == NodeKind::Page) {
+            Some(n) => {
+                n.guides = guides.into_iter().filter(|g| g.position.is_finite()).collect();
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn get(&self, id: NodeId) -> Option<&Node> {
@@ -773,7 +865,7 @@ mod tests {
 
     fn doc3() -> (Document, NodeId, NodeId, NodeId) {
         let mut d = Document::new(1);
-        let r = d.root();
+        let r = d.first_page();
         let a = d.insert(r, 0, nn("a")).unwrap();
         let b = d.insert(a, 0, nn("b")).unwrap();
         let c = d.insert(b, 0, nn("c")).unwrap();
@@ -786,11 +878,11 @@ mod tests {
         let r = d.root();
         let ghost = NodeId { session: 9, seq: 9 };
         assert_eq!(d.insert(ghost, 0, nn("x")), Err(ModelError::UnknownNode));
-        assert_eq!(d.insert(r, 1, nn("x")), Err(ModelError::IndexOutOfBounds));
-        assert_eq!(d.len(), 1);
+        assert_eq!(d.insert(r, 2, nn("x")), Err(ModelError::IndexOutOfBounds));
+        assert_eq!(d.len(), 2, "the root and its page");
         let a = d.insert(r, 0, nn("a")).unwrap();
         let b = d.insert(r, 0, nn("b")).unwrap();
-        assert_eq!(d.children(r), &[b, a]);
+        assert_eq!(d.children(r)[..2], [b, a]);
         assert_eq!(d.get(a).unwrap().parent, Some(r));
     }
 
@@ -802,10 +894,10 @@ mod tests {
         assert_eq!(ids, vec![b, c]);
         assert!(d.get(b).is_none() && d.get(c).is_none());
         assert!(d.children(a).is_empty());
-        assert_eq!(d.len(), 2);
+        assert_eq!(d.len(), 3);
         assert_eq!(d.remove(b), Err(ModelError::UnknownNode));
         assert_eq!(d.remove(d.root()), Err(ModelError::CannotRemoveRoot));
-        for id in [d.root(), a] {
+        for id in [d.root(), d.first_page(), a] {
             for ch in d.children(id) {
                 assert!(d.get(*ch).is_some());
             }
@@ -815,10 +907,10 @@ mod tests {
     #[test]
     fn reparent_cases() {
         let (mut d, a, b, c) = doc3();
-        let r = d.root();
+        let r = d.first_page();
         assert_eq!(d.reparent(a, c, 0), Err(ModelError::WouldCreateCycle));
         assert_eq!(d.reparent(a, a, 0), Err(ModelError::WouldCreateCycle));
-        assert_eq!(d.reparent(r, a, 0), Err(ModelError::CannotRemoveRoot));
+        assert_eq!(d.reparent(d.root(), a, 0), Err(ModelError::CannotRemoveRoot));
         let ghost = NodeId { session: 9, seq: 9 };
         assert_eq!(d.reparent(ghost, r, 0), Err(ModelError::UnknownNode));
         assert_eq!(d.reparent(c, ghost, 0), Err(ModelError::UnknownNode));
@@ -841,7 +933,7 @@ mod tests {
     #[test]
     fn restore_round_trips_and_validates() {
         let (mut d, a, b, c) = doc3();
-        let r = d.root();
+        let r = d.first_page();
         let extra = d.insert(r, 1, nn("x")).unwrap();
         let before = d.clone();
         let removed = d.remove(b).unwrap();
@@ -1035,5 +1127,81 @@ mod tests {
         // A document written before guides existed.
         let old: Document = serde_json::from_str(&plain).unwrap();
         assert!(old.guides().is_empty());
+    }
+
+    /// A document as files stored it before pages: nodes straight under the root and
+    /// document-wide guides.
+    fn pre_pages_json() -> String {
+        let mut d = Document::new(3);
+        let page = d.first_page();
+        let a = d.insert(page, 0, nn("a")).unwrap();
+        d.insert(a, 0, nn("b")).unwrap();
+        d.insert(page, 1, nn("c")).unwrap();
+        let mut v = serde_json::to_value(&d).unwrap();
+        let nodes = v["nodes"].as_array_mut().unwrap();
+        let page_json = serde_json::to_value(page).unwrap();
+        let root_json = serde_json::to_value(d.root()).unwrap();
+        nodes.retain(|n| n["id"] != page_json);
+        for n in nodes.iter_mut() {
+            if n["parent"] == page_json {
+                n["parent"] = root_json.clone();
+            }
+            if n["id"] == root_json {
+                n["children"] = serde_json::to_value(d.children(page)).unwrap();
+            }
+        }
+        v["guides"] = serde_json::json!([{"axis": "X", "position": 5.0}]);
+        v.to_string()
+    }
+
+    #[test]
+    fn documents_without_pages_are_wrapped_in_one_page_keeping_ids() {
+        let json = pre_pages_json();
+        let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let old_ids: Vec<NodeId> = raw["nodes"].as_array().unwrap().iter().map(|n| serde_json::from_value(n["id"].clone()).unwrap()).collect();
+        let d: Document = serde_json::from_str(&json).unwrap();
+        assert_eq!(d.pages().len(), 1);
+        let page = d.first_page();
+        assert!(!old_ids.contains(&page), "a fresh id");
+        assert_eq!(d.get(page).unwrap().name, "Page 1");
+        assert_eq!(d.children(d.root()), &[page]);
+        for id in &old_ids {
+            assert!(d.get(*id).is_some(), "{id:?} kept");
+        }
+        let names: Vec<&str> = d.children(page).iter().map(|id| d.get(*id).unwrap().name.as_str()).collect();
+        assert_eq!(names, ["a", "c"]);
+        assert!(d.children(page).iter().all(|c| d.get(*c).unwrap().parent == Some(page)));
+        assert_eq!(d.page_guides(page), &[Guide { axis: GuideAxis::X, position: 5.0 }], "guides move to the first page");
+        // Saved again: the new shape, no document-wide guides; it round-trips unchanged.
+        let again = serde_json::to_string(&d).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&again).unwrap();
+        assert!(v.get("guides").is_none());
+        let back: Document = serde_json::from_str(&again).unwrap();
+        assert_eq!(back, d);
+        // An empty old document gets one empty page.
+        let empty = r#"{"root":{"session":1,"seq":0},"nodes":[{"id":{"session":1,"seq":0},"kind":"Group","name":"root",
+            "parent":null,"children":[],"transform":[1.0,0.0,0.0,1.0,0.0,0.0],"size":{"width":0.0,"height":0.0},
+            "props":"None","fills":[],"strokes":[],"visible":true,"locked":true}],"next_seq":1,"session":1}"#;
+        let e: Document = serde_json::from_str(empty).unwrap();
+        assert_eq!((e.pages().len(), e.len()), (1, 2));
+    }
+
+    #[test]
+    fn pages_round_trip_with_their_guides_and_backgrounds() {
+        let mut d = Document::new(1);
+        let p1 = d.first_page();
+        let mut page = NewNode::new(NodeKind::Page, "Second", Size::ZERO);
+        page.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+        let p2 = d.insert(d.root(), 1, page).unwrap();
+        d.insert(p2, 0, nn("x")).unwrap();
+        assert!(d.set_page_guides(p2, vec![Guide { axis: GuideAxis::Y, position: 1.0 }]));
+        assert!(!d.set_page_guides(d.root(), Vec::new()), "only pages hold guides");
+        assert_eq!(d.pages(), vec![p1, p2]);
+        assert!(d.guides().is_empty(), "the first page's");
+        assert_eq!(d.get(p1).unwrap().page_background(), DEFAULT_PAGE_BACKGROUND);
+        assert_eq!(d.get(p2).unwrap().page_background(), Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+        let back: Document = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back, d);
+        assert_eq!(back.page_guides(p2).len(), 1);
     }
 }

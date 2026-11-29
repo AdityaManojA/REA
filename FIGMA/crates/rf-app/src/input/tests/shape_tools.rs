@@ -40,7 +40,7 @@ fn frame_tool_makes_an_artboard_then_a_nested_frame_and_returns_to_select() {
     drag(&mut i, (100.0, 100.0), (500.0, 400.0), NONE);
     assert_eq!(i.tool, Tool::Select);
     let board = only_new(&i);
-    assert!(is_top_level_frame(i.editor.doc(), board));
+    assert!(rf_scene::is_artboard(i.editor.doc(), board));
     assert_eq!(wb(&i, board), Rect::new(100.0, 100.0, 500.0, 400.0));
     i.key(KeyIn::Char('f'), NONE);
     drag(&mut i, (150.0, 150.0), (250.0, 220.0), NONE);

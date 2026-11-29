@@ -798,3 +798,73 @@ pub struct BatchOut {
     /// Each op's result, in order.
     pub results: Vec<serde_json::Value>,
 }
+
+// ---- view tools (live app only) ----
+
+/// What the user is looking at: the visible world region and the zoom.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ViewportOut {
+    /// World region visible in the canvas (x/y = top-left corner).
+    pub visible: Bounds,
+    /// Screen pixels per world unit.
+    pub zoom: f64,
+    /// Canvas size in screen (logical) pixels.
+    pub canvas_w: f64,
+    pub canvas_h: f64,
+}
+
+/// `all` fits everything; an id list fits those nodes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FitIn {
+    All(FitAll),
+    Ids(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FitAll {
+    All,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetViewportParams {
+    /// "all", or up to 500 ids to bring into view. Exclusive with x, y, zoom.
+    #[serde(default)]
+    pub fit: Option<FitIn>,
+    /// World point to centre the view on.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    /// Screen pixels per world unit, 0.02..=256 (default: unchanged).
+    pub zoom: Option<f64>,
+}
+
+// ---- pages ----
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct PageOut {
+    pub id: String,
+    pub name: String,
+    /// The page tools work on (in the app: the page the user sees).
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct PagesOut {
+    pub pages: Vec<PageOut>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetPageParams {
+    /// A page id from list_pages.
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddPageParams {
+    /// 1..=200 characters; default "Page N".
+    pub name: Option<String>,
+}

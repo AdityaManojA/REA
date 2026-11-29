@@ -84,7 +84,7 @@ mod tests {
 
     fn editor() -> Editor {
         let mut doc = Document::new(1);
-        let root = doc.root();
+        let root = doc.first_page();
         let mut f = NewNode::new(NodeKind::Frame, "A", Size::new(800.0, 600.0));
         f.transform = Affine::IDENTITY;
         doc.insert(root, 0, f).unwrap();

@@ -17,7 +17,7 @@ fn raw(size: Vec2, events: Vec<Event>) -> RawInput {
 }
 
 fn model(ed: &Editor) -> Model<'_> {
-    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None, entered: None, marks: Default::default() }
+    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None, entered: None, marks: Default::default(), assistant: None }
 }
 
 fn frame_full(ctx: &egui::Context, m: &Model, size: Vec2, events: Vec<Event>) -> (FrameOut, egui::FullOutput) {
@@ -95,7 +95,7 @@ fn layer_rows_select_and_undo_is_disabled_without_history() {
             break;
         }
     }
-    let first_row = rows(ed.doc())[0].id;
+    let first_row = rows(ed.doc(), ed.current_page())[0].id;
     assert_eq!(selected, Some(first_row));
     // The Undo button is disabled: clicking all along the top bar never yields Undo.
     for x in (0..W as i32).step_by(6) {
@@ -236,7 +236,7 @@ fn eye_and_lock_icons_toggle_and_double_click_renames() {
     let ctx = ctx();
     let m = model(&ed);
     let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
-    let first = rows(ed.doc())[0].clone();
+    let first = rows(ed.doc(), ed.current_page())[0].clone();
     // Scan the right part of the first rows for the two icons.
     let (mut eye, mut lock) = (None, None);
     'scan: for y in (canvas.y0 as i32..400).step_by(4) {
@@ -246,7 +246,8 @@ fn eye_and_lock_icons_toggle_and_double_click_renames() {
                 match a {
                     Action::SetVisible { id, visible } if eye.is_none() => eye = Some((id, visible, at)),
                     Action::SetLocked { id, locked } if lock.is_none() => lock = Some((id, locked)),
-                    Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Select { .. } => {}
+                    // The pages list sits above the layers: its add button and rows.
+                    Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Select { .. } | Action::Page(_) => {}
                     other => panic!("unexpected {other:?}"),
                 }
             }
@@ -280,7 +281,7 @@ fn eye_and_lock_icons_toggle_and_double_click_renames() {
 #[test]
 fn lock_icon_in_the_list_locks_and_deselects() {
     let mut ed = Editor::new(demo_document());
-    let first = rows(ed.doc())[0].clone();
+    let first = rows(ed.doc(), ed.current_page())[0].clone();
     assert!(!first.locked);
     ed.select_ids(&[first.id], false);
     assert_eq!(ed.selection(), [first.id]);
@@ -432,8 +433,8 @@ fn align_clicks(ed: &Editor) -> Vec<Action> {
 fn align_buttons_are_enabled_only_when_applicable() {
     use rf_editor::{AlignMode, Axis};
     let mut ed = Editor::new(demo_document());
-    let rows = rows(ed.doc());
-    let root = ed.doc().root();
+    let rows = rows(ed.doc(), ed.current_page());
+    let root = ed.doc().first_page();
     // One layer at the document root: nothing to align to.
     let top = rows.iter().find(|r| ed.doc().get(r.id).unwrap().parent == Some(root)).unwrap().id;
     ed.select_ids(&[top], false);
@@ -466,7 +467,7 @@ fn edit_menu_items_send_their_commands() {
     assert_eq!(click_widget(&ctx, &m, "edit Copy"), vec![]);
     click_widget(&ctx, &m, "edit");
     assert_eq!(click_widget(&ctx, &m, "edit Paste"), vec![Action::Command(AppCommand::Paste)]);
-    ed.select_ids(&[rows(ed.doc())[1].id], false);
+    ed.select_ids(&[rows(ed.doc(), ed.current_page())[1].id], false);
     let m = model(&ed);
     for (item, want) in [
         ("Copy", Action::Command(AppCommand::Copy)),
@@ -516,6 +517,7 @@ fn entered_group_is_outlined_on_the_canvas() {
 mod text_controls;
 mod view_menu;
 mod stroke_options;
+mod pages;
 
 // ---- appearance: fill / stroke lists, layer opacity, blend ----
 
@@ -579,7 +581,7 @@ fn apply_paint(ed: &mut Editor, acts: &[Action]) -> usize {
 /// The demo document with one filled, unstroked rectangle selected.
 fn with_rect() -> (Editor, NodeId) {
     let mut ed = Editor::new(demo_document());
-    let id = rows(ed.doc())
+    let id = rows(ed.doc(), ed.current_page())
         .into_iter()
         .map(|r| r.id)
         .find(|id| {
@@ -693,7 +695,7 @@ fn stroke_list_add_and_width_and_swatch() {
 fn mixed_lists_show_mixed_and_plus_replaces_them() {
     let (mut ed, id) = with_rect();
     let parent = ed.doc().get(id).unwrap().parent;
-    let other = rows(ed.doc()).into_iter().map(|r| r.id).find(|o| *o != id && ed.doc().get(*o).unwrap().parent == parent).unwrap();
+    let other = rows(ed.doc(), ed.current_page()).into_iter().map(|r| r.id).find(|o| *o != id && ed.doc().get(*o).unwrap().parent == parent).unwrap();
     ed.select_ids(&[other], false);
     ed.set_fills(Vec::new());
     ed.select_ids(&[id, other], false);

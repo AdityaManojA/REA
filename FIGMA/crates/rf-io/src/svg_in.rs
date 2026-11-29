@@ -62,7 +62,7 @@ pub fn import_svg(text: &str, name: &str) -> Result<SvgImport, IoError> {
     Ok(SvgImport { doc, group, unsupported })
 }
 
-/// `import_svg` into `doc`: the group is appended to `doc`'s root and returned with the
+/// `import_svg` into `doc`: the group is appended to `doc`'s first page and returned with the
 /// skipped features. On error `doc` keeps no new node (images already added stay unused).
 pub fn import_svg_into(doc: &mut Document, text: &str, name: &str) -> Result<(NodeId, BTreeMap<&'static str, usize>), IoError> {
     if text.len() > MAX_SVG_BYTES {
@@ -111,7 +111,7 @@ fn parse_and_convert(doc: &mut Document, text: &str, name: &str) -> Result<(Node
     let tree = usvg::Tree::from_str(text, &opt).map_err(|e| bad(format!("not a valid SVG: {e}")))?;
     drop(opt);
     let mut c = Converter { doc, unsupported: BTreeMap::new(), count: 0 };
-    let root = c.doc.root();
+    let root = c.doc.first_page();
     let group = c.add(root, NewNode::new(NodeKind::Group, name, Size::ZERO))?;
     if let Err(e) = c.group(tree.root(), group) {
         let _ = c.doc.remove(group);

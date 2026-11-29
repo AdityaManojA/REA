@@ -82,11 +82,12 @@ pub fn replace_in(text: &str, needle: &str, with: &str, opts: FindOpts) -> (Stri
     (out, hits.len())
 }
 
-/// Matches in document order (back to front, parents before children, hidden layers
-/// included): each text node's content, and with `opts.names` each layer's name.
+/// Matches on every page in document order (page by page; back to front, parents before
+/// children, hidden layers included): each text node's content, and with `opts.names` each
+/// layer's name (page names are not searched).
 pub fn find_matches(doc: &Document, needle: &str, opts: FindOpts) -> Vec<Match> {
     let mut out = Vec::new();
-    let mut stack: Vec<NodeId> = doc.children(doc.root()).iter().rev().copied().collect();
+    let mut stack: Vec<NodeId> = doc.pages().iter().rev().flat_map(|p| doc.children(*p).iter().rev().copied()).collect();
     while let Some(id) = stack.pop() {
         let Some(n) = doc.get(id) else { continue };
         if let NodeProps::Text(t) = &n.props {

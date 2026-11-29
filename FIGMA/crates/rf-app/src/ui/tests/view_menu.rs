@@ -54,6 +54,9 @@ fn a_selected_frame_gets_a_layout_grid_checkbox() {
     frame(&ctx, &model(&ed), egui::vec2(W, H), vec![]);
     assert!(rect_of(&ctx, "grid on").is_none(), "nothing selected: no row");
     ed.select_ids(&[board], false);
+    // A frame's properties are taller than the default properties region: move the divider
+    // down so the grid row is in view.
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("rf-side-split"), 2000.0_f32));
     let m = model(&ed);
     assert_eq!(click_widget(&ctx, &m, "grid on"), vec![Action::SetGrid { id: board, grid: Some(rf_model::LayoutGrid::default()) }]);
     ed.set_layout_grid(board, Some(rf_model::LayoutGrid::default()));

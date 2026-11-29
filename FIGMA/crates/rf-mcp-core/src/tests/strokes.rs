@@ -9,7 +9,7 @@ fn stroke_options_are_set_and_reported() {
                "stroke":{"color":"#000000","width":4,"align":"outside","cap":"butt","join":"miter","dashes":[8,4]}}),
     )
     .unwrap();
-    let n = info(&s, &c.id);
+    let n = info(&mut s, &c.id);
     let o = &n.strokes[0].options;
     assert_eq!((o.align, o.cap, o.join), (Some(StrokeAlignIn::Outside), Some(StrokeCapIn::Butt), Some(StrokeJoinIn::Miter)));
     assert_eq!(o.dashes, Some(vec![8.0, 4.0]));
@@ -27,7 +27,7 @@ fn stroke_options_are_set_and_reported() {
                "stroke":{"color":"#00FF00","width":3,"start_arrow":"circle","end_arrow":"triangle"}}),
     )
     .unwrap();
-    let o = &info(&s, &l.id).strokes[0].options;
+    let o = &info(&mut s, &l.id).strokes[0].options;
     assert_eq!((o.start_arrow, o.end_arrow), (Some(ArrowIn::Circle), Some(ArrowIn::Triangle)));
     valid(&s);
 }

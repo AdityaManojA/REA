@@ -9,7 +9,7 @@ use rf_model::{ArrowHead, Color, Document, NewNode, NodeId, NodeKind, Paint, Str
 /// Two selected rectangles with one black stroke each (b's is 3 wide and dashed).
 fn setup(kind: NodeKind) -> (Editor, NodeId, NodeId) {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let black = Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
     let mut a = NewNode::new(kind, "a", Size::new(20.0, 20.0));
     a.strokes = vec![Stroke::new(black.clone(), 1.0)];

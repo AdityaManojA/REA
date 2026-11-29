@@ -9,14 +9,14 @@ use winit::window::Window;
 
 const TITLE: &str = "rf";
 
-/// A new document: one white 800x600 artboard.
+/// A new document: one page with one white 800x600 artboard.
 pub fn new_document() -> Document {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let mut frame = NewNode::new(NodeKind::Frame, "Artboard", Size::new(800.0, 600.0));
     frame.transform = Affine::IDENTITY;
     frame.fills = vec![Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })];
-    doc.insert(root, 0, frame).expect("the root exists and index 0 is in range");
+    doc.insert(root, 0, frame).expect("the page exists and index 0 is in range");
     doc
 }
 
@@ -26,9 +26,10 @@ pub fn display_name(path: Option<&Path>) -> String {
         .map_or_else(|| "Untitled".to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// `rf — name`, with `*` when dirty.
-pub fn window_title(path: Option<&Path>, dirty: bool) -> String {
-    format!("rf — {}{}", display_name(path), if dirty { "*" } else { "" })
+/// `rf — name` (`rf — name — page` when `page` is given), with `*` when dirty.
+pub fn window_title(name: &str, page: Option<&str>, dirty: bool) -> String {
+    let page = page.map_or_else(String::new, |p| format!(" — {p}"));
+    format!("rf — {name}{page}{}", if dirty { "*" } else { "" })
 }
 
 /// The document's file name with `ext` in place of its extension ("Untitled" without a file).
@@ -159,15 +160,15 @@ pub fn confirm_unsaved(parent: Option<&Window>, name: &str) -> Unsaved {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rf_scene::{is_top_level_frame, world_bounds};
+    use rf_scene::{is_artboard, world_bounds};
 
     #[test]
     fn new_document_is_one_white_800_by_600_artboard_and_saves() {
         let doc = new_document();
-        let kids = doc.children(doc.root());
+        let kids = doc.children(doc.first_page());
         assert_eq!(kids.len(), 1);
         let id = kids[0];
-        assert!(is_top_level_frame(&doc, id));
+        assert!(is_artboard(&doc, id));
         let b = world_bounds(&doc, id).unwrap();
         assert_eq!((b.x0, b.y0, b.width(), b.height()), (0.0, 0.0, 800.0, 600.0));
         let n = doc.get(id).unwrap();
@@ -179,9 +180,9 @@ mod tests {
     #[test]
     fn title_shows_name_and_dirty_star() {
         let p = Path::new("/tmp/work/logo.rf");
-        assert_eq!(window_title(None, false), "rf — Untitled");
-        assert_eq!(window_title(Some(p), true), "rf — logo.rf*");
-        assert_eq!(window_title(Some(p), false), "rf — logo.rf");
+        assert_eq!(window_title(&display_name(None), None, false), "rf — Untitled");
+        assert_eq!(window_title(&display_name(Some(p)), None, true), "rf — logo.rf*");
+        assert_eq!(window_title(&display_name(Some(p)), Some("Icons"), false), "rf — logo.rf — Icons");
     }
 
     #[test]

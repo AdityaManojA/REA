@@ -7,7 +7,7 @@
 use kurbo::{Line, Point, Rect, Vec2};
 use rf_model::{Document, Guide, GuideAxis, NodeId, NodeKind};
 
-use crate::{is_top_level_frame, node_bounds};
+use crate::{is_artboard, is_page_or_root, node_bounds};
 
 /// Snap distance in screen pixels.
 pub const SNAP_PX: f64 = 5.0;
@@ -117,7 +117,7 @@ fn under(doc: &Document, id: NodeId, set: &[NodeId]) -> bool {
 pub fn collect_targets(doc: &Document, parent: NodeId, dragged: &[NodeId], visible: Option<Rect>) -> SnapTargets {
     let mut t = SnapTargets::default();
     let Some(p) = doc.get(parent) else { return t };
-    if parent != doc.root() && p.kind == NodeKind::Frame {
+    if !is_page_or_root(doc, parent) && p.kind == NodeKind::Frame {
         if let Some(b) = node_bounds(doc, parent) {
             t.add_edges(b);
         }
@@ -135,10 +135,16 @@ pub fn collect_targets(doc: &Document, parent: NodeId, dragged: &[NodeId], visib
     t
 }
 
-/// The top-most visible artboard containing `world`, if any (where a new shape will go).
+/// [`artboard_at_in`] the first page.
 pub fn artboard_at(doc: &Document, world: Point) -> Option<NodeId> {
-    doc.children(doc.root()).iter().rev().copied().find(|id| {
-        doc.get(*id).is_some_and(|n| n.visible) && is_top_level_frame(doc, *id) && crate::world_bounds(doc, *id).is_some_and(|b| b.contains(world))
+    artboard_at_in(doc, doc.first_page(), world)
+}
+
+/// The top-most visible artboard of `page` containing `world`, if any (where a new shape
+/// will go).
+pub fn artboard_at_in(doc: &Document, page: NodeId, world: Point) -> Option<NodeId> {
+    doc.children(page).iter().rev().copied().find(|id| {
+        doc.get(*id).is_some_and(|n| n.visible) && is_artboard(doc, *id) && crate::world_bounds(doc, *id).is_some_and(|b| b.contains(world))
     })
 }
 

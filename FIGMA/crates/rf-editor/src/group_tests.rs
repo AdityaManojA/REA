@@ -8,7 +8,7 @@ fn rect(ed: &mut Editor, x: f64) -> NodeId {
 
 /// Same nodes (ids are never reused, so the id counter may differ).
 fn same_nodes(a: &Document, b: &Document) -> bool {
-    let mut stack = vec![a.root()];
+    let mut stack = vec![a.first_page()];
     while let Some(id) = stack.pop() {
         let Some(n) = a.get(id) else { return false };
         if b.get(id) != Some(n) {
@@ -16,13 +16,13 @@ fn same_nodes(a: &Document, b: &Document) -> bool {
         }
         stack.extend(n.children.iter().copied());
     }
-    a.root() == b.root() && a.len() == b.len()
+    a.first_page() == b.first_page() && a.len() == b.len()
 }
 
 fn frame(doc: &mut Document, x: f64, y: f64) -> NodeId {
     let mut n = NewNode::new(NodeKind::Frame, "F", Size::new(100.0, 100.0));
     n.transform = Affine::translate((x, y));
-    let root = doc.root();
+    let root = doc.first_page();
     let i = doc.children(root).len();
     doc.insert(root, i, n).unwrap()
 }
@@ -99,7 +99,7 @@ fn move_node_reorders_and_reparents_keeping_world_position() {
     let mut doc = Document::new(1);
     let f = frame(&mut doc, 100.0, 100.0);
     let mut ed = Editor::new(doc);
-    let root = ed.doc().root();
+    let root = ed.doc().first_page();
     let a = rect(&mut ed, 0.0);
     let b = rect(&mut ed, 20.0);
     assert_eq!(ed.doc().children(root), &[f, a, b]);
@@ -127,7 +127,7 @@ fn move_node_rejections_change_nothing() {
     let mut doc = Document::new(1);
     let f = frame(&mut doc, 0.0, 0.0);
     let mut ed = Editor::new(doc);
-    let root = ed.doc().root();
+    let root = ed.doc().first_page();
     let a = rect(&mut ed, 0.0);
     let before = ed.doc().clone();
     let ghost = NodeId { session: 9, seq: 9 };

@@ -3,7 +3,8 @@
 use std::time::{Instant, SystemTime};
 
 use crate::palette::PanelAction;
-use crate::{files, find, palette, snapshots, App};
+use crate::ui::PageCmd;
+use crate::{files, find, palette, shortcuts, snapshots, App};
 
 impl App {
     /// Runs a palette, find or version command; true when something visible changed.
@@ -12,8 +13,13 @@ impl App {
         match a {
             PanelAction::Palette => ctx.iter().for_each(palette::toggle),
             PanelAction::Find => ctx.iter().for_each(find::open),
+            PanelAction::Shortcuts => ctx.iter().for_each(shortcuts::toggle),
             PanelAction::SelectAll => self.input.editor.select_all(),
             PanelAction::FindGo(id) => {
+                // A match on another page: show that page first.
+                if let Some(page) = rf_scene::page_of(self.input.editor.doc(), id) {
+                    self.input.go_to_page(page);
+                }
                 self.input.editor.select_ids(&[id], false);
                 if let Some(b) = rf_scene::node_bounds(self.input.editor.doc(), id) {
                     self.input.view = find::reveal(self.input.view, self.canvas, b);
@@ -93,21 +99,55 @@ impl App {
         self.refresh_versions();
     }
 
-    /// The document's name in the top bar and title: its file name, or a preview's name.
-    pub(crate) fn doc_name(&self) -> String {
+    /// Runs a page command; true when something visible changed. Each page keeps its own
+    /// view (`Input::sync_page_view`).
+    pub(crate) fn page_cmd(&mut self, cmd: PageCmd) -> bool {
+        self.input.cancel();
+        let ed = &mut self.input.editor;
+        let current = ed.current_page();
+        let changed = match cmd {
+            PageCmd::Go(id) => return self.input.go_to_page(id),
+            PageCmd::Prev => return self.input.step_page(-1),
+            PageCmd::Next => return self.input.step_page(1),
+            PageCmd::Add => ed.add_page(None).is_some(),
+            PageCmd::Duplicate(id) => ed.duplicate_page(id.unwrap_or(current)).is_some(),
+            PageCmd::Delete(id) => ed.delete_page(id.unwrap_or(current)),
+            PageCmd::Move(id, by) => {
+                let id = id.unwrap_or(current);
+                let at = ed.doc().pages().iter().position(|p| *p == id);
+                at.and_then(|i| i.checked_add_signed(by.into())).is_some_and(|i| ed.move_page(id, i))
+            }
+        };
+        self.input.sync_page_view();
+        changed
+    }
+
+    /// The current page's name when the document has more than one page.
+    fn page_name(&self) -> Option<String> {
+        let ed = &self.input.editor;
+        (ed.doc().pages().len() > 1).then(|| ed.doc().get(ed.current_page()).map(|p| p.name.clone())).flatten()
+    }
+
+    /// The file name, or a preview's name.
+    fn file_name(&self) -> String {
         match (&self.path, &self.untitled) {
             (None, Some(n)) => n.clone(),
             _ => files::display_name(self.path.as_deref()),
         }
     }
 
-    /// `rf — name`, with `*` when dirty.
-    pub(crate) fn window_title(&self) -> String {
-        let dirty = self.input.editor.is_dirty();
-        match (&self.path, &self.untitled) {
-            (None, Some(n)) => format!("rf — {n}{}", if dirty { "*" } else { "" }),
-            _ => files::window_title(self.path.as_deref(), dirty),
+    /// The document's name in the top bar: its file name or a preview's name, with
+    /// " — page" when there is more than one page.
+    pub(crate) fn doc_name(&self) -> String {
+        match self.page_name() {
+            Some(p) => format!("{} — {p}", self.file_name()),
+            None => self.file_name(),
         }
+    }
+
+    /// `rf — name` (with " — page" when there is more than one page), `*` when dirty.
+    pub(crate) fn window_title(&self) -> String {
+        files::window_title(&self.file_name(), self.page_name().as_deref(), self.input.editor.is_dirty())
     }
 }
 
@@ -145,6 +185,64 @@ mod tests {
         assert!(app.apply(Action::Panel(PanelAction::VersionDelete(v[0].path.clone()))));
         assert!(snapshots::list(&path).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn page_commands_keys_titles_and_per_page_views() {
+        use crate::input::{KeyIn, Mods};
+        use crate::ui::PageCmd;
+        let mut app = App::new(BackendChoice::Auto);
+        let p1 = app.input.editor.current_page();
+        assert_eq!(app.doc_name(), "Untitled", "one page: no page name");
+        assert!(app.apply(Action::Page(PageCmd::Add)));
+        let p2 = app.input.editor.current_page();
+        assert_ne!(p1, p2);
+        assert_eq!(app.doc_name(), "Untitled — Page 2");
+        assert_eq!(app.window_title(), "rf — Untitled — Page 2*");
+        // Each page keeps its own zoom.
+        app.input.view.zoom = 3.0;
+        assert!(app.input.key(KeyIn::PageUp, Mods::default()), "Page Up: the previous page");
+        assert_eq!(app.input.editor.current_page(), p1);
+        assert_eq!(app.input.view.zoom, 1.0, "page 1's own view");
+        app.input.view.zoom = 0.5;
+        assert!(app.input.key(KeyIn::PageDown, Mods::default()));
+        assert_eq!((app.input.editor.current_page(), app.input.view.zoom), (p2, 3.0));
+        assert!(!app.input.key(KeyIn::PageDown, Mods::default()), "no page after the last");
+        assert!(app.apply(Action::Page(PageCmd::Go(p1))));
+        assert_eq!(app.input.view.zoom, 0.5);
+        // Undo of the add shows page 1; redo page 2 with its view.
+        assert!(app.apply(Action::Page(PageCmd::Move(None, 1))), "page 1 moves down");
+        assert_eq!(app.input.editor.doc().pages(), vec![p2, p1]);
+        app.apply(Action::Undo);
+        app.apply(Action::Undo);
+        assert_eq!(app.input.editor.doc().pages(), vec![p1]);
+        app.apply(Action::Redo);
+        assert_eq!((app.input.editor.current_page(), app.input.view.zoom), (p2, 3.0));
+        assert!(app.apply(Action::Page(PageCmd::Duplicate(None))));
+        assert_eq!(app.input.editor.doc().pages().len(), 3);
+        assert!(app.apply(Action::Page(PageCmd::Delete(None))));
+        assert_eq!(app.input.editor.doc().pages().len(), 2);
+        // A new document forgets the views.
+        app.install(crate::files::new_document(), None);
+        assert_eq!(app.input.editor.doc().pages().len(), 1);
+        assert_eq!(app.doc_name(), "Untitled");
+    }
+
+    #[test]
+    fn find_goes_to_a_match_on_another_page() {
+        let mut app = App::new(BackendChoice::Auto);
+        let p1 = app.input.editor.current_page();
+        app.apply(Action::Page(crate::ui::PageCmd::Add));
+        let p2 = app.input.editor.current_page();
+        let t = crate::text::create(&mut app.input.editor, kurbo::Point::new(10.0, 10.0), None).unwrap();
+        app.input.editor.commit_text_edit();
+        crate::text::apply(&mut app.input.editor, t, rf_model::TextProps::new("needle", 24.0));
+        app.apply(Action::Page(crate::ui::PageCmd::Go(p1)));
+        let hits = crate::find::find_matches(app.input.editor.doc(), "needle", Default::default());
+        assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [t], "every page is searched");
+        assert!(app.apply(Action::Panel(PanelAction::FindGo(t))));
+        assert_eq!(app.input.editor.current_page(), p2, "switched to the match's page");
+        assert_eq!(app.input.editor.selection(), [t]);
     }
 
     #[test]

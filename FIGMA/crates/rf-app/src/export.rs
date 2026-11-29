@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use kurbo::{Rect, Vec2};
 use rf_model::{Document, ExportFormat, ExportSetting, NodeId};
-use rf_render::{build_scene, render_offscreen, BackendChoice, RenderError};
+use rf_render::{build_page_scene, render_offscreen, BackendChoice, RenderError};
 use rf_scene::Viewport;
 use vello::peniko::Color;
 use vello::Scene;
@@ -71,19 +71,21 @@ fn export_size_at(bounds: Rect, scale: f64) -> (u32, u32, f64) {
     (px(w), px(h), scale)
 }
 
-pub fn render_export(doc: &Document, backend: BackendChoice) -> Result<Export, ExportError> {
-    render_at(doc, SCALE, backend)
+/// Page `page` of `doc` (File > Export without export settings: the current page) at 2×.
+pub fn render_export(doc: &Document, page: NodeId, backend: BackendChoice) -> Result<Export, ExportError> {
+    render_at(doc, page, SCALE, backend)
 }
 
-/// `doc`'s export bounds at `scale`, reduced so neither side exceeds `MAX_SIDE`.
-fn render_at(doc: &Document, scale: f64, backend: BackendChoice) -> Result<Export, ExportError> {
-    let bounds = rf_io::export_bounds(doc)
+/// The export bounds of `doc`'s page `page` at `scale`, reduced so neither side exceeds
+/// `MAX_SIDE`.
+fn render_at(doc: &Document, page: NodeId, scale: f64, backend: BackendChoice) -> Result<Export, ExportError> {
+    let bounds = rf_io::export_bounds_in(doc, page)
         .filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
         .ok_or(ExportError::Nothing)?;
     let (width, height, scale) = export_size_at(bounds, scale);
     let view = Viewport { pan: Vec2::new(-bounds.x0 * scale, -bounds.y0 * scale), zoom: scale };
     let mut scene = Scene::new();
-    build_scene(doc, &view, &mut scene);
+    build_page_scene(doc, page, &view, &mut scene);
     let clear = Color::from_rgba8(0, 0, 0, 0);
     let rgba = render_offscreen(backend, &scene, width, height, clear).map_err(ExportError::Render)?;
     Ok(Export { width, height, scale, rgba })
@@ -93,16 +95,21 @@ fn render_at(doc: &Document, scale: f64, backend: BackendChoice) -> Result<Expor
 /// the clipboard: what a node export draws. `None` when none of them exists.
 pub fn isolate(doc: &Document, ids: &[NodeId]) -> Option<Document> {
     let mut ed = rf_editor::Editor::new(doc.clone());
+    // The layers may be on any page: select them on theirs.
+    if let Some(page) = ids.first().and_then(|id| rf_scene::page_of(doc, *id)) {
+        ed.set_current_page(page);
+    }
     ed.select_ids(ids, false);
     ed.copy_selection()
 }
 
-/// The selection (or the whole document when `ids` is empty) as PNG pixels at `scale`.
+/// The selection (or the first page when `ids` is empty) as PNG pixels at `scale`.
 pub fn render_nodes(doc: &Document, ids: &[NodeId], scale: f64, backend: BackendChoice) -> Result<Export, ExportError> {
     if ids.is_empty() {
-        return render_at(doc, scale, backend);
+        return render_at(doc, doc.first_page(), scale, backend);
     }
-    render_at(&isolate(doc, ids).ok_or(ExportError::Nothing)?, scale, backend)
+    let clip = isolate(doc, ids).ok_or(ExportError::Nothing)?;
+    render_at(&clip, clip.first_page(), scale, backend)
 }
 
 /// File contents for one export setting of `id`.
@@ -138,9 +145,10 @@ pub fn export_file_name(name: &str, setting: &ExportSetting) -> String {
     format!("{}{suffix}.{}", safe_file_stem(name), setting.format.ext())
 }
 
-/// Visible nodes that have export settings, back to front.
+/// Visible nodes that have export settings, on every page (page by page, back to front).
 pub fn nodes_with_settings(doc: &Document) -> Vec<NodeId> {
-    rf_scene::draw_order(doc).into_iter().filter(|id| doc.get(*id).is_some_and(|n| !n.export_settings.is_empty())).collect()
+    let all = doc.pages().into_iter().flat_map(|p| rf_scene::draw_order_in(doc, p));
+    all.filter(|id| doc.get(*id).is_some_and(|n| !n.export_settings.is_empty())).collect()
 }
 
 /// Writes every export setting of every node in `ids` into `folder`; names used twice get
@@ -213,7 +221,7 @@ mod tests {
 
     #[test]
     fn empty_document_is_nothing_to_export() {
-        let err = render_export(&Document::new(1), BackendChoice::Auto).err().unwrap();
+        let err = render_export(&Document::new(1), Document::new(1).first_page(), BackendChoice::Auto).err().unwrap();
         assert_eq!(err.to_string(), "Nothing to export");
     }
 
@@ -222,14 +230,14 @@ mod tests {
     #[test]
     fn exports_the_bounds_region_with_straight_alpha() {
         let mut doc = Document::new(1);
-        let root = doc.root();
+        let root = doc.first_page();
         for (i, (x, y)) in [(100.0, 50.0), (106.0, 56.0)].into_iter().enumerate() {
             let mut n = NewNode::new(NodeKind::RoundedRectangle, "half", Size::new(4.0, 4.0));
             n.transform = Affine::translate((x, y));
             n.fills = vec![Paint::Solid(RfColor { r: 1.0, g: 0.0, b: 0.0, a: 0.5 })];
             doc.insert(root, i, n).unwrap();
         }
-        let img = match render_export(&doc, BackendChoice::Auto) {
+        let img = match render_export(&doc, doc.first_page(), BackendChoice::Auto) {
             Ok(i) => i,
             Err(ExportError::Render(RenderError::NoAdapter(_))) => {
                 println!("SKIPPED: no GPU adapter");

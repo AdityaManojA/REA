@@ -26,7 +26,7 @@ fn snapshot(s: &Session) -> serde_json::Value {
     v
 }
 
-fn artboard(s: &Session) -> String {
+fn artboard(s: &mut Session) -> String {
     s.doc_summary().artboards[0].id.clone()
 }
 
@@ -58,7 +58,7 @@ fn batch(s: &mut Session, v: serde_json::Value) -> ToolResult<BatchOut> {
     r
 }
 
-fn info(s: &Session, id: &str) -> NodeInfo {
+fn info(s: &mut Session, id: &str) -> NodeInfo {
     s.get_nodes(&IdsParams { ids: vec![id.into()] }).unwrap().nodes.remove(0)
 }
 
@@ -105,7 +105,7 @@ fn colours_parse_strictly() {
 
 #[test]
 fn new_document_summary() {
-    let s = session();
+    let mut s = session();
     let d = s.doc_summary();
     assert_eq!(d.file, "t.rf");
     assert!(!d.dirty && !d.can_undo && !d.can_redo);
@@ -125,7 +125,7 @@ fn open_without_create_fails_for_missing_file() {
 #[test]
 fn create_rect_with_paint_in_artboard_is_one_step() {
     let mut s = session();
-    let ab = artboard(&s);
+    let ab = artboard(&mut s);
     let c = create(
         &mut s,
         json!({"kind":"rect","x":10,"y":20,"w":100,"h":50,"name":"Card","fill":"#FF0000",
@@ -135,7 +135,7 @@ fn create_rect_with_paint_in_artboard_is_one_step() {
     assert_eq!(c.parent, ab);
     assert_eq!(c.name, "Card");
     assert_eq!(c.bounds, Bounds { x: 10.0, y: 20.0, w: 100.0, h: 50.0 });
-    let n = info(&s, &c.id);
+    let n = info(&mut s, &c.id);
     assert_eq!(n.kind, "rect");
     assert_eq!(n.fills, ["#FF0000"]);
     assert_eq!(n.strokes, [StrokeOut { color: "#000000".into(), width: 2.0, options: Default::default() }]);
@@ -154,13 +154,13 @@ fn create_other_kinds_and_parents() {
     let root = s.doc_summary().root_id;
     let e = create(&mut s, json!({"kind":"ellipse","x":900,"y":0,"w":40,"h":40,"fill":null})).unwrap();
     assert_eq!(e.parent, root, "outside every artboard: the root");
-    assert!(info(&s, &e.id).fills.is_empty());
+    assert!(info(&mut s, &e.id).fills.is_empty());
     let l = create(&mut s, json!({"kind":"line","x1":10,"y1":10,"x2":110,"y2":10,"stroke":{"color":"#00FF00","width":3}})).unwrap();
-    let li = info(&s, &l.id);
+    let li = info(&mut s, &l.id);
     assert_eq!(li.line, Some([10.0, 10.0, 110.0, 10.0]));
     assert_eq!(li.strokes[0].width, 3.0);
     let t = create(&mut s, json!({"kind":"text","x":20,"y":30,"text":{"content":"Hello","font_size":32,"weight":700,"align":"center"}})).unwrap();
-    let ti = info(&s, &t.id);
+    let ti = info(&mut s, &t.id);
     let tp = ti.text.unwrap();
     assert_eq!((tp.content.as_str(), tp.font_size, tp.weight, tp.align), ("Hello", 32.0, 700, Align::Center));
     assert!(ti.w > 0.0 && ti.h > 0.0, "text box is measured");
@@ -232,7 +232,7 @@ fn update_geometry_paint_and_flags_as_one_step() {
     .unwrap();
     assert!(u.changed);
     assert_eq!(u.bounds, Bounds { x: 200.0, y: 150.0, w: 120.0, h: 80.0 });
-    let n = info(&s, &id);
+    let n = info(&mut s, &id);
     assert_eq!((n.name.as_str(), n.fills[0].as_hex().unwrap()), ("Box", "#00FF00"));
     assert_eq!(n.corner_radius, Some([4.0; 4]));
     assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Update Rectangle 1"));
@@ -240,13 +240,13 @@ fn update_geometry_paint_and_flags_as_one_step() {
     let again = update(&mut s, json!({"id":id,"x":200,"y":150,"w":120,"h":80,"fill":"#00FF00"})).unwrap();
     assert!(!again.changed);
     undo(&mut s, 1);
-    assert_eq!(info(&s, &id).x, 10.0, "the whole update was one step");
+    assert_eq!(info(&mut s, &id).x, 10.0, "the whole update was one step");
     // rotation, clamp note, flags
     let u = update(&mut s, json!({"id":id,"rotation":45,"corner_radius":1000})).unwrap();
     assert!(u.note.unwrap().contains("clamped"));
-    assert!((info(&s, &id).rotation - 45.0).abs() < 1e-6);
+    assert!((info(&mut s, &id).rotation - 45.0).abs() < 1e-6);
     update(&mut s, json!({"id":id,"visible":false,"locked":true})).unwrap();
-    let n = info(&s, &id);
+    let n = info(&mut s, &id);
     assert!(!n.visible && n.locked);
 }
 
@@ -280,7 +280,7 @@ fn update_rejections() {
     let r = update(&mut s, json!({"id":id,"x":50}));
     rejected(&s, &before, r, "locked");
     update(&mut s, json!({"id":id,"x":50,"locked":false})).unwrap();
-    assert_eq!(info(&s, &id).x, 50.0);
+    assert_eq!(info(&mut s, &id).x, 50.0);
 }
 
 #[test]
@@ -294,40 +294,40 @@ fn update_text_remeasures() {
     assert!(u.bounds.h > t.bounds.h, "wrapped at 50 it takes more lines");
     let u = update(&mut s, json!({"id":t.id,"text":{"font_size":40}})).unwrap();
     assert_eq!(u.bounds.w, 50.0, "a chosen wrap width is kept");
-    assert_eq!(info(&s, &t.id).text.unwrap().content, "Hello there, wider");
+    assert_eq!(info(&mut s, &t.id).text.unwrap().content, "Hello there, wider");
 }
 
 #[test]
 fn arrange_move_z_and_reparent() {
     let mut s = session();
-    let ab = artboard(&s);
+    let ab = artboard(&mut s);
     let root = s.doc_summary().root_id;
     let a = rect(&mut s, 0.0, 0.0);
     let b = rect(&mut s, 10.0, 0.0);
     let c = rect(&mut s, 20.0, 0.0);
-    let order = |s: &Session| info(s, &ab).children;
-    assert_eq!(order(&s), [a.clone(), b.clone(), c.clone()]);
+    let order = |s: &mut Session| info(s, &ab).children;
+    assert_eq!(order(&mut s), [a.clone(), b.clone(), c.clone()]);
     let r = arrange(&mut s, json!({"ids":[a,b],"dx":5,"dy":-3})).unwrap();
     assert_eq!(r.changed.len(), 2);
-    assert_eq!((info(&s, &a).x, info(&s, &a).y, info(&s, &b).x), (5.0, -3.0, 15.0));
+    assert_eq!((info(&mut s, &a).x, info(&mut s, &a).y, info(&mut s, &b).x), (5.0, -3.0, 15.0));
     arrange(&mut s, json!({"ids":[a,b],"z":"front"})).unwrap();
-    assert_eq!(order(&s), [c.clone(), a.clone(), b.clone()]);
+    assert_eq!(order(&mut s), [c.clone(), a.clone(), b.clone()]);
     arrange(&mut s, json!({"ids":[a,b],"z":"back"})).unwrap();
-    assert_eq!(order(&s), [a.clone(), b.clone(), c.clone()]);
+    assert_eq!(order(&mut s), [a.clone(), b.clone(), c.clone()]);
     arrange(&mut s, json!({"ids":[a],"z":"forward"})).unwrap();
-    assert_eq!(order(&s), [b.clone(), a.clone(), c.clone()]);
+    assert_eq!(order(&mut s), [b.clone(), a.clone(), c.clone()]);
     arrange(&mut s, json!({"ids":[c],"z":"backward"})).unwrap();
-    assert_eq!(order(&s), [b.clone(), c.clone(), a.clone()]);
+    assert_eq!(order(&mut s), [b.clone(), c.clone(), a.clone()]);
     let r = arrange(&mut s, json!({"ids":[a],"z":"front"})).unwrap();
     assert!(r.changed.is_empty(), "already in front");
     // reparent to the root at the back, world position kept
-    let x = info(&s, &c).x;
+    let x = info(&mut s, &c).x;
     arrange(&mut s, json!({"ids":[c],"parent":root,"index":0})).unwrap();
-    let ci = info(&s, &c);
+    let ci = info(&mut s, &c);
     assert_eq!((ci.parent.as_deref(), ci.x), (Some(root.as_str()), x));
-    assert_eq!(info(&s, &root).children[0], c);
+    assert_eq!(info(&mut s, &root).children[0], c);
     undo(&mut s, 1);
-    assert_eq!(info(&s, &c).parent.as_deref(), Some(ab.as_str()));
+    assert_eq!(info(&mut s, &c).parent.as_deref(), Some(ab.as_str()));
     // rejections
     let before = snapshot(&s);
     let cases: Vec<(serde_json::Value, &str)> = vec![
@@ -363,7 +363,7 @@ fn delete_reports_ignored_ids() {
     assert_eq!(ignored, ["5:5", root.as_str(), b.as_str()]);
     assert!(r.ignored[2].reason.contains("locked"));
     // Deleting an artboard removes its subtree in one step.
-    let ab = artboard(&s);
+    let ab = artboard(&mut s);
     let r = s.delete(&IdsParams { ids: vec![ab] }).unwrap();
     valid(&s);
     assert_eq!(r.removed_nodes, 2);
@@ -382,10 +382,10 @@ fn duplicate_offsets_and_is_one_step() {
     let r = s.duplicate(&DuplicateParams { ids: vec![a.clone(), b], dx: Some(0.0), dy: Some(40.0) }).unwrap();
     valid(&s);
     assert_eq!(r.ids.len(), 2);
-    let c = info(&s, &r.ids[0]);
+    let c = info(&mut s, &r.ids[0]);
     assert_eq!((c.x, c.y, c.w), (0.0, 40.0, 50.0));
     let r2 = s.duplicate(&DuplicateParams { ids: vec![a], dx: None, dy: None }).unwrap();
-    assert_eq!((info(&s, &r2.ids[0]).x, info(&s, &r2.ids[0]).y), (10.0, 10.0));
+    assert_eq!((info(&mut s, &r2.ids[0]).x, info(&mut s, &r2.ids[0]).y), (10.0, 10.0));
     undo(&mut s, 2);
     assert_eq!(s.doc_summary().node_count, 3);
     assert!(s.duplicate(&DuplicateParams { ids: vec!["1:0".into()], dx: None, dy: None }).is_err(), "root");
@@ -411,7 +411,7 @@ fn undo_redo_steps_and_labels() {
 #[test]
 fn get_tree_pages_cover_every_node_exactly_once() {
     let mut s = session();
-    let ab = artboard(&s);
+    let ab = artboard(&mut s);
     let root = s.doc_summary().root_id;
     // nested groups are not creatable; nest by moving rects? rects are not containers, so
     // build depth with frames from the model instead.
@@ -435,7 +435,7 @@ fn get_tree_pages_cover_every_node_exactly_once() {
     unique.sort();
     unique.dedup();
     assert_eq!(unique.len(), seen.len(), "no node twice");
-    assert_eq!(seen.len(), s.doc().len() - 1, "every node once");
+    assert_eq!(seen.len(), s.doc().len() - 2, "every node once (all but the document root and the page)");
     assert_eq!(seen[0], ab);
     // depth 1 lists only the root's children, with child counts
     let p = s.get_tree(&GetTreeParams { depth: Some(1), ..Default::default() }).unwrap();
@@ -506,9 +506,9 @@ fn batch_is_one_step_and_resolves_references() {
     assert_eq!(r.results.len(), 6);
     let button = r.results[0]["id"].as_str().unwrap().to_string();
     let copy = r.results[4]["ids"][0].as_str().unwrap().to_string();
-    let n = info(&s, &button);
+    let n = info(&mut s, &button);
     assert_eq!((n.name.as_str(), n.x), ("Button", 110.0));
-    let c = info(&s, &copy);
+    let c = info(&mut s, &copy);
     assert_eq!((c.fills[0].as_hex().unwrap(), c.y), ("#43A047", 160.0));
     assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Make button"));
     assert_eq!(s.doc_summary().node_count, 5);
@@ -568,14 +568,14 @@ fn batch_rejections() {
     // 200 ops is fine and still one step.
     let ops: Vec<_> = (0..200).map(|i| json!({"tool":"update","params":{"id":a,"x":i}})).collect();
     batch(&mut s, json!({"label":"Many","ops":ops})).unwrap();
-    assert_eq!(info(&s, &a).x, 199.0);
+    assert_eq!(info(&mut s, &a).x, 199.0);
     undo(&mut s, 1);
-    assert_eq!(info(&s, &a).x, 0.0);
+    assert_eq!(info(&mut s, &a).x, 0.0);
 }
 
 #[test]
 fn export_paths_must_stay_in_the_document_folder() {
-    let s = session();
+    let mut s = session();
     let dir = s.path().parent().unwrap().to_path_buf();
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     let ok = render::resolve_export_path(&dir, "sub/./x.PNG").unwrap();
@@ -611,12 +611,12 @@ fn export_paths_must_stay_in_the_document_folder() {
 
 #[test]
 fn render_and_export_validate_inputs() {
-    let s = session();
+    let mut s = session();
     for bad in [0.05, 4.5, f64::NAN] {
         assert!(s.render(&RenderParams { node: None, scale: Some(bad) }).unwrap_err().hint.contains("0.1..=4"));
     }
     assert!(s.render(&RenderParams { node: Some("1:44".into()), scale: None }).is_err());
-    let empty = Session { ed: Editor::new(Document::new(1)), path: s.path.clone(), dir: s.dir.clone(), in_group: false };
+    let mut empty = Session { ed: Editor::new(Document::new(1)), path: s.path.clone(), host: Headless };
     assert!(empty.render(&RenderParams::default()).unwrap_err().message.contains("nothing"));
 }
 
@@ -673,7 +673,7 @@ fn scenario_card_with_buttons() {
     .unwrap();
     let ids: Vec<String> = r.results.iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
     arrange(&mut s, json!({"ids":ids,"dx":50,"dy":40})).unwrap();
-    assert_eq!(info(&s, &ids[4]).x, 416.0);
+    assert_eq!(info(&mut s, &ids[4]).x, 416.0);
     match s.render(&RenderParams { node: None, scale: Some(1.0) }) {
         Err(e) if e.message.contains("no GPU adapter") => {
             eprintln!("SKIPPED render checks in scenario_card_with_buttons: no GPU adapter");
@@ -693,7 +693,7 @@ fn scenario_card_with_buttons() {
             // card interior below the buttons stays white; old button position is now card
             assert_eq!(at(180, 350), [255, 255, 255, 255]);
             // the title drew some dark pixels in its box
-            let t = info(&s, &ids[1]);
+            let t = info(&mut s, &ids[1]);
             let dark = (t.y as u32..(t.y + t.h) as u32)
                 .flat_map(|y| (t.x as u32..(t.x + t.w) as u32).map(move |x| (x, y)))
                 .filter(|(x, y)| at(*x, *y)[0] < 100)
@@ -712,7 +712,7 @@ fn scenario_card_with_buttons() {
     s.save().unwrap();
     let back = rf_io::load_document(s.path()).unwrap();
     assert_eq!(&back, s.doc());
-    let n = Session::open(s.path(), false).unwrap();
+    let mut n = Session::open(s.path(), false).unwrap();
     assert_eq!(n.get_tree(&GetTreeParams::default()).unwrap().total, 6);
 }
 
@@ -733,7 +733,7 @@ fn gradient_and_multi_paint_inputs_round_trip_through_get_nodes() {
     .unwrap()
     .id;
     assert_eq!(s.doc_summary().undo_label.as_deref(), Some("create rect"));
-    let n = info(&s, &id);
+    let n = info(&mut s, &id);
     assert_eq!(n.fills.len(), 3);
     assert_eq!(n.fills[0], "#FF0000");
     let v = serde_json::to_value(&n).unwrap();
@@ -751,15 +751,15 @@ fn gradient_and_multi_paint_inputs_round_trip_through_get_nodes() {
     assert!(!back.changed, "re-applying the reported paints changes nothing");
     // A linear gradient off the centre line reports exact start/end points.
     update(&mut s, json!({"id":id,"fill":{"type":"linear","start":[0,0],"end":[0.5,0.25],"stops":[{"offset":0,"color":"#FFFFFF"},{"offset":1,"color":"#000000"}]}})).unwrap();
-    let v = serde_json::to_value(info(&s, &id)).unwrap();
+    let v = serde_json::to_value(info(&mut s, &id)).unwrap();
     assert_eq!((v["fills"][0]["start"].clone(), v["fills"][0]["end"].clone()), (json!([0.0, 0.0]), json!([0.5, 0.25])));
     assert!(v["fills"][0].get("angle").is_none());
     // The hex forms work exactly as before; null and [] clear.
     update(&mut s, json!({"id":id,"fill":"#123456","stroke":{"color":"#654321","width":2}})).unwrap();
-    let n = info(&s, &id);
+    let n = info(&mut s, &id);
     assert_eq!((n.fills.clone(), n.strokes.len()), (vec![PaintIn::Hex("#123456".into())], 1));
     update(&mut s, json!({"id":id,"fills":[],"stroke":null,"opacity":1,"blend_mode":"normal"})).unwrap();
-    let n = info(&s, &id);
+    let n = info(&mut s, &id);
     assert!(n.fills.is_empty() && n.strokes.is_empty());
     assert_eq!((n.opacity, n.blend_mode), (1.0, BlendModeIn::Normal));
 }
@@ -776,7 +776,7 @@ fn opacity_and_blend_alone_are_one_update_step() {
     let u = undo(&mut s, 1);
     assert_eq!(u.done, 1);
     assert_eq!(s.doc_summary().node_count, before.node_count);
-    assert_eq!(info(&s, &id).opacity, 1.0);
+    assert_eq!(info(&mut s, &id).opacity, 1.0);
 }
 
 #[test]
@@ -854,3 +854,6 @@ mod shapes_text;
 mod strokes;
 /// Image fills from files, SVG import and export.
 mod images;
+
+/// The dispatcher, the host, view and page tools.
+mod dispatch;

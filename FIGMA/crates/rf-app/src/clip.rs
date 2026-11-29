@@ -153,7 +153,7 @@ pub fn paste(input: &mut Input, cb: &mut Clipboard, in_place: bool, place: Place
     match rf_io::clipboard_from_str(&text) {
         Ok(Some(clip)) => {
             let centre = clip
-                .children(clip.root())
+                .children(clip.first_page())
                 .iter()
                 .filter_map(|id| rf_scene::node_bounds(&clip, *id))
                 .reduce(|a, b| a.union(b))
@@ -300,7 +300,7 @@ mod tests {
     /// An artboard (0,0 800x600) with a red square "Rectangle 1" at (100,100) 50x50.
     fn window() -> (Input, rf_model::NodeId) {
         let mut doc = Document::new(1);
-        let root = doc.root();
+        let root = doc.first_page();
         let mut f = NewNode::new(NodeKind::Frame, "Artboard", Size::new(800.0, 600.0));
         f.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
         let f = doc.insert(root, 0, f).unwrap();

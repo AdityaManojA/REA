@@ -40,7 +40,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Frame tool (artboards and nested frames) | S | Done |
 | Polygon and star tools; per-corner radius | S | Done |
 | Arcs, pies and donuts on ellipses | S | Planned |
-| Pages | S | Planned |
+| Pages | S | Done (add, duplicate, delete, rename, reorder, background; per-page guides and view; files from before pages load as one page) |
 
 ## Wave 2 — precision and interchange
 
@@ -55,7 +55,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | SVG import as editable vectors; SVG export | M | Done (text, clip paths, masks, filters, patterns skipped on import) |
 | Export settings per node: scales, JPG, PDF | M | Done except PDF |
 | Find and replace, quick-actions palette, local version snapshots | S | Done (plain text, no regex) |
-| Live MCP server inside the app (edits appear on the canvas) | M | Planned |
+| Live MCP server inside the app (edits appear on the canvas) | M | Done (`rf-mcp --connect` bridge for stdio clients) |
 
 ## Wave 3 — structure and vectors
 

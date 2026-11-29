@@ -22,10 +22,12 @@ mod io_app;
 mod find;
 mod input;
 mod layers;
+mod mcp_server;
 mod palette;
 mod props;
 mod snapshots;
 mod rulers;
+mod shortcuts;
 mod text;
 mod ui;
 
@@ -40,14 +42,14 @@ use input::{app_command, file_action, AppCommand, Button, FileAction, Input, Key
 use kurbo::{Point, Rect, Vec2};
 use props::Props;
 use rf_editor::Editor;
-use rf_render::{build_overlay, build_scene, demo_document, BackendChoice, Renderer};
+use rf_render::{build_overlay, build_page_scene, demo_document, page_background, BackendChoice, Renderer};
 use rf_scene::Viewport;
 use ui::{Action, Gui};
 use vello::Scene;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Icon, Window, WindowId};
 
@@ -88,6 +90,10 @@ struct App {
     clipboard: clip::Clipboard,
     /// Files dropped on the window, imported together after the event batch.
     dropped: Vec<PathBuf>,
+    /// Assistant access (the live MCP server); off until the user turns it on.
+    assistant: mcp_server::Assistant,
+    /// Wakes the event loop from the server thread.
+    proxy: Option<EventLoopProxy<mcp_server::UserEvent>>,
 }
 
 impl App {
@@ -113,6 +119,8 @@ impl App {
             dialog_shown: false,
             clipboard: clip::Clipboard::new(),
             dropped: Vec::new(),
+            assistant: mcp_server::Assistant::default(),
+            proxy: None,
         }
     }
 
@@ -201,6 +209,7 @@ impl App {
         self.props = Props::default();
         self.input.editor.replace_document(doc);
         self.input.view = canvas::initial_view(self.canvas);
+        self.input.reset_page_views();
         self.input.tool = input::Tool::Select;
         self.path = path;
         self.untitled = None;
@@ -220,12 +229,13 @@ impl App {
 
     fn export_png(&mut self) {
         let w = self.dialog_parent();
-        if rf_io::export_bounds(self.input.editor.doc()).is_none() {
+        let page = self.input.editor.current_page();
+        if rf_io::export_bounds_in(self.input.editor.doc(), page).is_none() {
             return files::show_info(w.as_deref(), "Nothing to export");
         }
         let name = files::default_file_name(self.path.as_deref(), "png");
         let Some(path) = files::pick_png(w.as_deref(), &name) else { return };
-        let img = match export::render_export(self.input.editor.doc(), self.backend) {
+        let img = match export::render_export(self.input.editor.doc(), page, self.backend) {
             Ok(img) => img,
             Err(e) => return self.error_dialog(e.to_string()),
         };
@@ -266,14 +276,20 @@ impl App {
         }
         match action {
             Action::File(a) => self.run_file_action(a),
-            Action::Undo => _ = ed.undo(),
-            Action::Redo => _ = ed.redo(),
+            Action::Undo => {
+                ed.undo();
+                self.input.sync_page_view();
+            }
+            Action::Redo => {
+                ed.redo();
+                self.input.sync_page_view();
+            }
             Action::Tool(t) => self.input.set_tool(t),
             Action::ZoomOut => canvas::zoom_by(&mut self.input.view, self.canvas, 1.0 / canvas::ZOOM_STEP),
             Action::ZoomIn => canvas::zoom_by(&mut self.input.view, self.canvas, canvas::ZOOM_STEP),
             Action::Zoom100 => canvas::zoom_to(&mut self.input.view, self.canvas, 1.0),
             Action::Fit => {
-                if let Some(v) = canvas::document_bounds(ed.doc()).and_then(|b| canvas::fit(b, self.canvas)) {
+                if let Some(v) = canvas::document_bounds(ed.doc(), ed.current_page()).and_then(|b| canvas::fit(b, self.canvas)) {
                     self.input.view = v;
                 }
             }
@@ -307,6 +323,8 @@ impl App {
             Action::Panel(a) => return self.panel(a),
             Action::SetGrid { id, grid } => _ = ed.set_layout_grid(id, grid),
             Action::Io(cmd) => return self.run_io(cmd),
+            Action::AssistantAccess => return self.toggle_assistant(),
+            Action::Page(cmd) => return self.page_cmd(cmd),
             Action::EndGesture => {
                 let active = self.props.is_active();
                 self.props.end(ed);
@@ -345,6 +363,7 @@ impl App {
             return;
         };
         self.props.sync(&self.input.editor);
+        self.input.sync_page_view();
         let focus_text = std::mem::take(&mut self.input.focus_text);
         let (overlay, labels) = self.input.overlay_and_labels();
         let marks = rulers::Marks {
@@ -364,6 +383,7 @@ impl App {
             status: self.input.status(),
             entered: self.input.scope_bounds().map(|b| self.input.view.to_affine().transform_rect_bbox(b)),
             marks,
+            assistant: self.assistant.indicator(),
         };
         let (frame, repaint) = gui.run(window, &model);
         if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
@@ -374,9 +394,10 @@ impl App {
         let view = self.input.view;
         let physical = Viewport { pan: view.pan * self.scale, zoom: view.zoom * self.scale };
         self.scene.reset();
-        build_scene(self.input.editor.doc(), &physical, &mut self.scene);
+        let (doc, page) = (self.input.editor.doc(), self.input.editor.current_page());
+        build_page_scene(doc, page, &physical, &mut self.scene);
         build_overlay(&overlay, &physical, &mut self.scene);
-        let drawn = renderer.render_with(&self.scene, ui::CANVAS, |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
+        let drawn = renderer.render_with(&self.scene, page_background(doc, page), |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
         if let Err(e) = drawn {
             return self.fail(event_loop, e.to_string());
         }
@@ -442,12 +463,22 @@ fn key_in(key: &Key) -> Option<KeyIn> {
         Key::Named(NamedKey::ArrowDown) => KeyIn::Down,
         Key::Named(NamedKey::Tab) => KeyIn::Tab,
         Key::Named(NamedKey::Enter) => KeyIn::Enter,
+        Key::Named(NamedKey::PageUp) => KeyIn::PageUp,
+        Key::Named(NamedKey::PageDown) => KeyIn::PageDown,
+        Key::Named(NamedKey::F1) => KeyIn::F1,
         Key::Character(s) => KeyIn::Char(s.chars().next()?.to_ascii_lowercase()),
         _ => return None,
     })
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<mcp_server::UserEvent> for App {
+    /// The live server queued tool calls: run them here, on the UI thread.
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: mcp_server::UserEvent) {
+        if self.pump_assistant() {
+            self.redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -665,7 +696,7 @@ fn main() -> ExitCode {
     let backend = cli.backend;
     // Startup progress is logged so a hard crash can be located (see `logging.rs`).
     rlog!("rf: starting {} ({backend:?})", env!("CARGO_PKG_VERSION"));
-    let event_loop = match EventLoop::new() {
+    let event_loop = match EventLoop::<mcp_server::UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
             logging::fatal(&format!("Could not start the window system: {e}"));
@@ -673,6 +704,7 @@ fn main() -> ExitCode {
         }
     };
     let mut app = App::new(backend);
+    app.proxy = Some(event_loop.create_proxy());
     if let Some(path) = cli.open {
         match rf_io::load_document(&path) {
             Ok(doc) => {
@@ -713,7 +745,7 @@ mod tests {
         let ed = &mut app.input.editor;
         let t = text::create(ed, Point::new(-900.0, -900.0), None).unwrap();
         ed.commit_text_edit();
-        let other = layers::rows(ed.doc()).into_iter().find(|r| r.id != t).unwrap().id;
+        let other = layers::rows(ed.doc(), ed.current_page()).into_iter().find(|r| r.id != t).unwrap().id;
         let steps = |app: &mut App| {
             let mut n = 0;
             while app.input.editor.undo() {
@@ -753,14 +785,14 @@ mod tests {
         assert!(app.apply(Action::Command(AppCommand::Zoom100)));
         assert!((app.input.view.zoom - 1.0).abs() < 1e-12, "Ctrl+0");
         assert!(app.apply(Action::Command(AppCommand::ZoomFit)));
-        let want = canvas::fit(canvas::document_bounds(app.input.editor.doc()).unwrap(), app.canvas).unwrap();
+        let want = canvas::fit(canvas::document_bounds(app.input.editor.doc(), app.input.editor.current_page()).unwrap(), app.canvas).unwrap();
         assert_eq!(app.input.view, want, "Ctrl+1");
         app.apply(Action::Command(AppCommand::ZoomIn));
         assert!((app.input.view.zoom - want.zoom * canvas::ZOOM_STEP).abs() < 1e-9);
         app.apply(Action::Command(AppCommand::ZoomOut));
         assert!((app.input.view.zoom - want.zoom).abs() < 1e-9);
         // Copy + paste (the in-process clipboard in tests): one new layer, one undo step.
-        let id = layers::rows(app.input.editor.doc())[0].id;
+        let id = layers::rows(app.input.editor.doc(), app.input.editor.current_page())[0].id;
         app.apply(Action::Select { id, add: false });
         let n = app.input.editor.doc().len();
         app.apply(Action::Command(AppCommand::Copy));

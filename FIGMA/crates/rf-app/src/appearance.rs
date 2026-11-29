@@ -198,7 +198,7 @@ fn stroke_options(strokes: &[&Stroke]) -> StrokeOptions {
 /// `None` when nothing is selected.
 pub fn summarize(ed: &Editor) -> Option<Appearance> {
     let doc = ed.doc();
-    let nodes: Vec<_> = ed.selection().iter().filter(|id| **id != doc.root()).filter_map(|id| doc.get(*id)).collect();
+    let nodes: Vec<_> = ed.selection().iter().filter(|id| !rf_scene::is_page_or_root(doc, **id)).filter_map(|id| doc.get(*id)).collect();
     if nodes.is_empty() {
         return None;
     }
@@ -373,7 +373,7 @@ mod tests {
     /// a: one grey fill; b: one red fill and a blue 2 px stroke. Both selected.
     fn setup() -> (Editor, NodeId, NodeId) {
         let mut doc = Document::new(1);
-        let root = doc.root();
+        let root = doc.first_page();
         let mut a = NewNode::new(NodeKind::RoundedRectangle, "a", Size::new(20.0, 20.0));
         a.fills = vec![Paint::Solid(rgb(0.5, 0.5, 0.5))];
         let a = doc.insert(root, 0, a).unwrap();

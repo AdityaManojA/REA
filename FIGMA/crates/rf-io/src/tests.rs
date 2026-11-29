@@ -5,7 +5,7 @@ use serde_json::Value;
 
 fn sample() -> Document {
     let mut d = Document::new(7);
-    let root = d.root();
+    let root = d.first_page();
     let mut f = NewNode::new(NodeKind::Frame, "frame", Size::new(200.0, 100.0));
     f.transform = Affine::translate((10.0, 20.0)) * Affine::rotate(0.5);
     f.fills.push(Paint::Solid(Color { r: 1.0, g: 0.5, b: 0.0, a: 0.8 }));
@@ -163,7 +163,7 @@ fn non_finite_numbers() {
     assert!(matches!(document_from_str(&text.replacen("\"width\": 200.0", "\"width\": 1e999", 1)), Err(IoError::Parse(_))));
     // A model built in memory with bad numbers is refused on save and on validation.
     let mut d = sample();
-    let id = d.children(d.root())[0];
+    let id = d.children(d.first_page())[0];
     d.get_mut(id).unwrap().transform = Affine::new([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]);
     assert_invalid(document_to_string(&d).map(|_| d.clone()));
     d.get_mut(id).unwrap().transform = Affine::IDENTITY;
@@ -174,7 +174,7 @@ fn non_finite_numbers() {
 #[test]
 fn negative_size() {
     let mut v = sample_value();
-    nodes_mut(&mut v)[1]["size"]["width"] = (-1.0).into();
+    nodes_mut(&mut v)[2]["size"]["width"] = (-1.0).into();
     assert_invalid(load_value(&v));
 }
 
@@ -227,7 +227,7 @@ fn bounds_empty() {
 #[test]
 fn bounds_rotated_and_invisible() {
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     let mut a = NewNode::new(NodeKind::Frame, "a", Size::new(10.0, 10.0));
     a.transform = Affine::rotate(std::f64::consts::FRAC_PI_4);
     let a = d.insert(root, 0, a).unwrap();
@@ -250,7 +250,7 @@ fn text_doc(props: TextProps) -> Document {
     let mut n = NewNode::new(NodeKind::Text, "t", Size::new(100.0, 20.0));
     n.props = NodeProps::Text(props);
     n.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
-    d.insert(d.root(), 0, n).unwrap();
+    d.insert(d.first_page(), 0, n).unwrap();
     d
 }
 
@@ -276,20 +276,20 @@ fn text_round_trips() {
 fn text_font_fields_rejected_on_load() {
     for w in [0, 99, 901, 1000] {
         let mut v = text_value(TextProps::new("x", 12.0));
-        nodes_mut(&mut v)[1]["props"]["Text"]["weight"] = w.into();
+        nodes_mut(&mut v)[2]["props"]["Text"]["weight"] = w.into();
         assert_invalid(load_value(&v));
     }
     for (field, bad) in [("weight", Value::from(-1)), ("weight", Value::from(70000)), ("italic", Value::from("yes")), ("family", Value::from(3))] {
         let mut v = text_value(TextProps::new("x", 12.0));
-        nodes_mut(&mut v)[1]["props"]["Text"][field] = bad;
+        nodes_mut(&mut v)[2]["props"]["Text"][field] = bad;
         assert!(matches!(load_value(&v), Err(IoError::Parse(_))), "{field}");
     }
     let mut v = text_value(TextProps::new("x", 12.0));
-    nodes_mut(&mut v)[1]["props"]["Text"]["family"] = "f".repeat(rf_model::MAX_FAMILY_CHARS + 1).into();
+    nodes_mut(&mut v)[2]["props"]["Text"]["family"] = "f".repeat(rf_model::MAX_FAMILY_CHARS + 1).into();
     assert_invalid(load_value(&v));
     // An unknown family name is valid data: rendering falls back to the default family.
     let mut v = text_value(TextProps::new("x", 12.0));
-    nodes_mut(&mut v)[1]["props"]["Text"]["family"] = "No Such Family".into();
+    nodes_mut(&mut v)[2]["props"]["Text"]["family"] = "No Such Family".into();
     assert!(load_value(&v).is_ok());
     let d = text_doc(TextProps { weight: 50, ..TextProps::new("x", 12.0) });
     assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))));
@@ -299,12 +299,12 @@ fn text_font_fields_rejected_on_load() {
 #[test]
 fn v1_text_without_font_fields_loads_with_defaults() {
     let mut v = text_value(TextProps { align: TextAlign::Center, ..TextProps::new("old", 18.0) });
-    let t = nodes_mut(&mut v)[1]["props"]["Text"].as_object_mut().unwrap();
+    let t = nodes_mut(&mut v)[2]["props"]["Text"].as_object_mut().unwrap();
     for f in ["family", "weight", "italic"] {
         assert!(t.remove(f).is_some(), "{f} is saved");
     }
     let d = load_value(&v).unwrap();
-    let n = d.get(d.children(d.root())[0]).unwrap();
+    let n = d.get(d.children(d.first_page())[0]).unwrap();
     let expect = TextProps { align: TextAlign::Center, ..TextProps::new("old", 18.0) };
     assert_eq!(n.props, NodeProps::Text(expect));
 }
@@ -313,17 +313,17 @@ fn v1_text_without_font_fields_loads_with_defaults() {
 fn text_rejected_on_load() {
     for fs in [0.0, 0.99, 2000.01, -5.0] {
         let mut v = text_value(TextProps::new("x", 12.0));
-        nodes_mut(&mut v)[1]["props"]["Text"]["font_size"] = fs.into();
+        nodes_mut(&mut v)[2]["props"]["Text"]["font_size"] = fs.into();
         assert_invalid(load_value(&v));
     }
     let mut v = text_value(TextProps::new("x", 12.0));
-    nodes_mut(&mut v)[1]["props"]["Text"]["content"] = "a".repeat(rf_model::MAX_TEXT_CHARS + 1).into();
+    nodes_mut(&mut v)[2]["props"]["Text"]["content"] = "a".repeat(rf_model::MAX_TEXT_CHARS + 1).into();
     assert_invalid(load_value(&v));
     let mut v = text_value(TextProps::new("x", 12.0));
-    nodes_mut(&mut v)[1]["props"]["Text"]["align"] = "Diagonal".into();
+    nodes_mut(&mut v)[2]["props"]["Text"]["align"] = "Diagonal".into();
     assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
     let mut v = text_value(TextProps::new("x", 12.0));
-    nodes_mut(&mut v)[1]["props"]["Text"].as_object_mut().unwrap().remove("font_size");
+    nodes_mut(&mut v)[2]["props"]["Text"].as_object_mut().unwrap().remove("font_size");
     assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
     // Refused on save too.
     let d = text_doc(TextProps::new("x", f64::NAN));
@@ -345,7 +345,7 @@ fn old_text_loads_with_defaults_and_an_inferred_auto_resize_mode() {
     let natural = rf_render::measure_text(&p, f64::INFINITY);
     for (width, mode) in [(natural.width, TextAutoResize::WidthAndHeight), ((natural.width / 2.0).floor(), TextAutoResize::Height)] {
         let mut d = text_doc(p.clone());
-        let id = d.children(d.root())[0];
+        let id = d.children(d.first_page())[0];
         d.get_mut(id).unwrap().size = Size::new(width, natural.height);
         let want = NodeProps::Text(TextProps { auto_resize: mode, ..p.clone() });
         let strip = |t: &mut Value| {
@@ -355,7 +355,7 @@ fn old_text_loads_with_defaults_and_an_inferred_auto_resize_mode() {
             }
         };
         let mut v: Value = serde_json::from_str(&document_to_string(&d).unwrap()).unwrap();
-        strip(&mut nodes_mut(&mut v)[1]["props"]["Text"]);
+        strip(&mut nodes_mut(&mut v)[2]["props"]["Text"]);
         let back = load_value(&v).unwrap();
         let n = back.get(id).unwrap();
         assert_eq!((&n.props, n.size), (&want, Size::new(width, natural.height)), "file, width {width}");
@@ -400,12 +400,12 @@ fn new_text_fields_round_trip_and_are_range_checked_on_load() {
     ];
     for (field, value) in bad {
         let mut v = text_value(TextProps::new("x", 12.0));
-        nodes_mut(&mut v)[1]["props"]["Text"][field] = value;
+        nodes_mut(&mut v)[2]["props"]["Text"][field] = value;
         assert_invalid(load_value(&v));
     }
     for (field, value) in [("case", "Shouting"), ("vertical_align", "Centre"), ("auto_resize", "Auto"), ("line_height", "Huge")] {
         let mut v = text_value(TextProps::new("x", 12.0));
-        nodes_mut(&mut v)[1]["props"]["Text"][field] = value.into();
+        nodes_mut(&mut v)[2]["props"]["Text"][field] = value.into();
         assert!(matches!(load_value(&v), Err(IoError::Parse(_))), "{field}");
     }
     let d = text_doc(TextProps { letter_spacing: f32::NAN, ..TextProps::new("x", 12.0) });
@@ -418,7 +418,7 @@ fn star_and_polygon_counts_are_range_checked_on_load() {
         let mut d = Document::new(3);
         let mut n = NewNode::new(kind, "s", Size::new(10.0, 10.0));
         n.props = props;
-        d.insert(d.root(), 0, n).unwrap();
+        d.insert(d.first_page(), 0, n).unwrap();
         d
     };
     let star = |points, inner_ratio| doc_with(NodeProps::Star { points, inner_ratio }, NodeKind::Star);
@@ -427,13 +427,13 @@ fn star_and_polygon_counts_are_range_checked_on_load() {
         assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
     }
     for d in [star(2, 0.5), star(61, 0.5), star(0, 0.5), star(5, 0.04), star(5, 0.96), star(5, 0.0), star(5, 1.0), poly(2), poly(61), poly(0)] {
-        assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))), "saved {:?}", d.get(d.children(d.root())[0]).unwrap().props);
+        assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))), "saved {:?}", d.get(d.children(d.first_page())[0]).unwrap().props);
         // The same values hand-written into a valid file are refused on load.
-        let mut ok = if matches!(d.get(d.children(d.root())[0]).unwrap().props, NodeProps::Star { .. }) { star(5, 0.5) } else { poly(5) };
-        let id = ok.children(ok.root())[0];
+        let mut ok = if matches!(d.get(d.children(d.first_page())[0]).unwrap().props, NodeProps::Star { .. }) { star(5, 0.5) } else { poly(5) };
+        let id = ok.children(ok.first_page())[0];
         let mut v: Value = serde_json::from_str(&document_to_string(&ok).unwrap()).unwrap();
-        ok.get_mut(id).unwrap().props = d.get(d.children(d.root())[0]).unwrap().props.clone();
-        nodes_mut(&mut v)[1]["props"] = serde_json::to_value(&ok.get(id).unwrap().props).unwrap();
+        ok.get_mut(id).unwrap().props = d.get(d.children(d.first_page())[0]).unwrap().props.clone();
+        nodes_mut(&mut v)[2]["props"] = serde_json::to_value(&ok.get(id).unwrap().props).unwrap();
         assert_invalid(load_value(&v));
     }
 }
@@ -461,8 +461,8 @@ fn v1_file_without_text_still_loads() {
       }
     }"#;
     let d = document_from_str(text).unwrap();
-    assert_eq!(d.len(), 2);
-    let r = d.get(d.children(d.root())[0]).unwrap();
+    assert_eq!(d.len(), 3, "the root, the page it gets on load, the rectangle");
+    let r = d.get(d.children(d.first_page())[0]).unwrap();
     assert_eq!(r.props, NodeProps::RoundedRect { radii: [1.0, 2.0, 3.0, 4.0] });
     assert_eq!(r.transform, Affine::translate((5.0, 6.0)));
 }
@@ -482,7 +482,7 @@ fn gradient_doc() -> Document {
         Paint::RadialGradient(Gradient::new(PaintKind::Radial, stops.clone())).with_style(1.0, false),
     ];
     n.strokes = vec![Stroke { paint: Paint::AngularGradient(Gradient::new(PaintKind::Angular, stops)), width: 3.0, ..Default::default() }];
-    let id = d.insert(d.root(), 0, n).unwrap();
+    let id = d.insert(d.first_page(), 0, n).unwrap();
     let node = d.get_mut(id).unwrap();
     node.opacity = 0.4;
     node.blend_mode = BlendMode::Multiply;
@@ -525,18 +525,18 @@ fn appearance_rejected_on_load() {
     ];
     for (what, f) in edits {
         let mut v = base.clone();
-        f(&mut nodes_mut(&mut v)[1]);
+        f(&mut nodes_mut(&mut v)[2]);
         let r = load_value(&v);
         assert!(matches!(r, Err(IoError::Invalid(_))), "{what}: {r:?}");
     }
     // Exactly at the caps is fine.
     let mut v = base.clone();
-    let n = &mut nodes_mut(&mut v)[1];
+    let n = &mut nodes_mut(&mut v)[2];
     n["fills"] = Value::Array(vec![n["fills"][0].clone(); rf_model::MAX_PAINTS]);
     assert!(load_value(&v).is_ok());
     // Unknown blend mode is a parse error.
     let mut v = base;
-    nodes_mut(&mut v)[1]["blend_mode"] = "Plus".into();
+    nodes_mut(&mut v)[2]["blend_mode"] = "Plus".into();
     assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
 }
 
@@ -547,12 +547,125 @@ fn v1_payloads_without_appearance_fields_load() {
     let text = document_to_string(&d).unwrap();
     assert!(!text.contains("opacity") && !text.contains("blend_mode"), "defaults are not written");
     let back = document_from_str(&text).unwrap();
-    assert!(back.get(back.children(back.root())[0]).is_some_and(|n| n.opacity == 1.0));
+    assert!(back.get(back.children(back.first_page())[0]).is_some_and(|n| n.opacity == 1.0));
     let clip = r#"{"format":"rf-clipboard","version":1,"nodes":[
         {"id":{"session":3,"seq":4},"kind":"Ellipse","name":"e","parent":null,"children":[],
          "transform":[1.0,0.0,0.0,1.0,0.0,0.0],"size":{"width":5.0,"height":5.0},"props":"Ellipse",
          "fills":[{"Solid":{"r":0.0,"g":1.0,"b":0.0,"a":1.0}}],"strokes":[],"visible":true,"locked":false}]}"#;
     let c = clipboard_from_str(clip).unwrap().unwrap();
-    let e = c.get(c.children(c.root())[0]).unwrap();
+    let e = c.get(c.children(c.first_page())[0]).unwrap();
     assert_eq!((e.opacity, e.blend_mode, e.fills.len()), (1.0, rf_model::BlendMode::Normal, 1));
+}
+
+// ---- pages ----
+
+/// `sample()` saved the way files were written before pages: layers straight under the
+/// root and document-wide guides.
+fn pre_pages_value() -> Value {
+    let mut v = sample_value();
+    let nodes = nodes_mut(&mut v);
+    let page = nodes.iter().position(|n| n["kind"] == "Page").unwrap();
+    let page = nodes.remove(page);
+    let root_id = nodes[0]["id"].clone();
+    nodes[0]["children"] = page["children"].clone();
+    for n in nodes.iter_mut().filter(|n| n["parent"] == page["id"]) {
+        n["parent"] = root_id.clone();
+    }
+    v["document"]["guides"] = serde_json::json!([{"axis": "Y", "position": 12.0}]);
+    v
+}
+
+#[test]
+fn files_from_before_pages_load_into_one_page_and_save_in_the_new_shape() {
+    let v = pre_pages_value();
+    let old_ids: Vec<NodeId> = nodes_mut(&mut v.clone()).iter().map(|n| serde_json::from_value(n["id"].clone()).unwrap()).collect();
+    let d = load_value(&v).unwrap();
+    assert_eq!(d.pages().len(), 1);
+    let page = d.first_page();
+    assert_eq!(d.get(page).unwrap().name, "Page 1");
+    assert!(old_ids.iter().all(|id| d.get(*id).is_some()), "every id kept");
+    assert_eq!(d.len(), old_ids.len() + 1);
+    assert_eq!(d.page_guides(page), &[rf_model::Guide { axis: rf_model::GuideAxis::Y, position: 12.0 }]);
+    // Always saved in the new shape: a page under the root, no document-wide guides.
+    let text = document_to_string(&d).unwrap();
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    assert!(saved["document"].get("guides").is_none());
+    assert!(saved["document"]["nodes"].as_array().unwrap().iter().any(|n| n["kind"] == "Page"));
+    assert_eq!(document_from_str(&text).unwrap(), d, "the new shape round-trips");
+}
+
+#[test]
+fn several_pages_round_trip() {
+    let mut d = sample();
+    let mut p = NewNode::new(NodeKind::Page, "Icons", Size::ZERO);
+    p.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+    let p2 = d.insert(d.root(), 1, p).unwrap();
+    d.insert(p2, 0, NewNode::new(NodeKind::Ellipse, "e", Size::new(4.0, 4.0))).unwrap();
+    d.set_page_guides(p2, vec![rf_model::Guide { axis: rf_model::GuideAxis::X, position: 3.0 }]);
+    let back = document_from_str(&document_to_string(&d).unwrap()).unwrap();
+    assert_eq!(back, d);
+    assert_eq!(back.pages(), vec![d.first_page(), p2]);
+}
+
+#[test]
+fn page_structure_is_validated() {
+    // A page inside a page.
+    let mut d = sample();
+    let p2 = d.insert(d.first_page(), 0, NewNode::new(NodeKind::Page, "nested", Size::ZERO)).unwrap();
+    assert!(matches!(document_to_string(&d), Err(IoError::Invalid(m)) if m.contains("nested")));
+    // A page inside a layer.
+    d.remove(p2).unwrap();
+    let frame = d.children(d.first_page())[0];
+    d.insert(frame, 0, NewNode::new(NodeKind::Page, "deep", Size::ZERO)).unwrap();
+    assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))));
+    // No page at all.
+    let mut d = sample();
+    d.remove(d.first_page()).unwrap();
+    assert!(matches!(document_to_string(&d), Err(IoError::Invalid(m)) if m.contains("no page")));
+    // A layer next to the pages under the root (a file in the new shape is not migrated).
+    let mut v = sample_value();
+    let nodes = nodes_mut(&mut v);
+    let (root_id, page_id) = (nodes[0]["id"].clone(), nodes[1]["id"].clone());
+    let layer = nodes.iter().position(|n| n["parent"] == page_id).unwrap();
+    let layer_id = nodes[layer]["id"].clone();
+    nodes[layer]["parent"] = root_id;
+    nodes[1]["children"].as_array_mut().unwrap().retain(|c| *c != layer_id);
+    nodes[0]["children"].as_array_mut().unwrap().push(layer_id);
+    assert!(matches!(load_value(&v), Err(IoError::Invalid(m)) if m.contains("only pages")));
+    // A page with geometry, guides on a layer.
+    let mut v = sample_value();
+    nodes_mut(&mut v)[1]["transform"] = serde_json::json!([1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
+    assert_invalid(load_value(&v));
+    let mut v = sample_value();
+    nodes_mut(&mut v)[2]["guides"] = serde_json::json!([{"axis": "X", "position": 1.0}]);
+    assert!(matches!(load_value(&v), Err(IoError::Invalid(m)) if m.contains("only pages have guides")));
+    // At most MAX_PAGES pages.
+    let mut d = Document::new(1);
+    for i in 1..rf_model::MAX_PAGES {
+        d.insert(d.root(), i, NewNode::new(NodeKind::Page, format!("P{i}"), Size::ZERO)).unwrap();
+    }
+    assert!(document_to_string(&d).is_ok(), "exactly the cap");
+    d.insert(d.root(), rf_model::MAX_PAGES, NewNode::new(NodeKind::Page, "one more", Size::ZERO)).unwrap();
+    assert!(matches!(document_to_string(&d), Err(IoError::Invalid(m)) if m.contains("at most")));
+}
+
+#[test]
+fn clipboard_payloads_hold_layers_only() {
+    let mut d = Document::new(0);
+    let r = d.insert(d.first_page(), 0, NewNode::new(NodeKind::Ellipse, "e", Size::new(4.0, 4.0))).unwrap();
+    let text = clipboard_to_string(&d).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["nodes"].as_array().unwrap().len(), 1, "the layer only, as before pages");
+    assert_eq!(v["nodes"][0]["parent"], Value::Null);
+    let back = clipboard_from_str(&text).unwrap().unwrap();
+    assert_eq!(back.pages().len(), 1);
+    assert_eq!(back.children(back.first_page()), &[r]);
+    let mut bad = v.clone();
+    bad["nodes"][0]["kind"] = "Page".into();
+    assert!(matches!(clipboard_from_str(&bad.to_string()), Err(IoError::Invalid(m)) if m.contains("page")));
+    // A payload whose ids would collide with the page made for it still works.
+    let mut odd = v;
+    odd["nodes"][0]["id"] = serde_json::json!({"session": u32::MAX, "seq": 0});
+    let c = clipboard_from_str(&odd.to_string()).unwrap().unwrap();
+    assert_eq!(c.children(c.first_page()).len(), 1);
 }

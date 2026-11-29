@@ -15,7 +15,7 @@ fn image_fill_by_path_is_stored_and_reported_without_bytes() {
     std::fs::write(dir(&s).join("photo.png"), png_bytes(4, 2)).unwrap();
     let r = create(&mut s, json!({"kind":"rect","x":10,"y":10,"w":40,"h":20,"fill":{"type":"image","image_path":"photo.png","mode":"fit","opacity":0.5}})).unwrap();
     assert_eq!(s.doc().images().len(), 1);
-    let n = info(&s, &r.id);
+    let n = info(&mut s, &r.id);
     let PaintIn::Paint(spec) = &n.fills[0] else { panic!("{:?}", n.fills) };
     assert_eq!((spec.kind, spec.mode, spec.image_size, spec.opacity), (PaintType::Image, Some(ImageModeIn::Fit), Some([4, 2]), Some(0.5)));
     let id = spec.image.clone().unwrap();
@@ -24,7 +24,7 @@ fn image_fill_by_path_is_stored_and_reported_without_bytes() {
     assert!(!text.contains("base64") && text.len() < 2000, "no bytes in get_nodes: {text}");
     // The reported paint can be given back (reusing the stored image).
     let r2 = create(&mut s, json!({"kind":"ellipse","x":60,"y":10,"w":20,"h":20,"fills":[n.fills[0].clone()]})).unwrap();
-    assert_eq!(info(&s, &r2.id).fills, n.fills);
+    assert_eq!(info(&mut s, &r2.id).fills, n.fills);
     assert_eq!(s.doc().images().len(), 1);
     // Strokes cannot be images; unknown ids are refused.
     let before = snapshot(&s);
@@ -48,7 +48,7 @@ fn image_paths_outside_the_folder_or_oversized_or_garbage_are_rejected() {
     std::fs::write(d.join("big.png"), big).unwrap();
     let outside = d.parent().unwrap().join(format!("rf-outside-{}.png", std::process::id()));
     std::fs::write(&outside, png_bytes(1, 1)).unwrap();
-    let board = artboard(&s);
+    let board = artboard(&mut s);
     let before = snapshot(&s);
     for (path, needle) in [
         ("../".to_string() + outside.file_name().unwrap().to_str().unwrap(), "\"..\""),
@@ -80,14 +80,14 @@ const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height
 fn import_svg_is_one_step_and_reports_skipped_features() {
     let mut s = session();
     std::fs::write(dir(&s).join("logo.svg"), SVG).unwrap();
-    let board = artboard(&s);
+    let board = artboard(&mut s);
     let r = s.import_svg(&ImportSvgParams { path: "logo.svg".into(), parent: Some(board.clone()) }).unwrap();
     valid(&s);
     assert_eq!(r.ids.len(), 3, "{r:?}");
     assert!(r.unsupported.as_deref().is_some_and(|u| u.contains("text (1)")), "{r:?}");
-    let g = info(&s, &r.ids[0]);
+    let g = info(&mut s, &r.ids[0]);
     assert_eq!((g.kind.as_str(), g.name.as_str(), g.parent.as_deref()), ("group", "logo.svg", Some(board.as_str())));
-    assert_eq!(info(&s, &r.ids[1]).fills, vec![PaintIn::from("#FF0000")]);
+    assert_eq!(info(&mut s, &r.ids[1]).fills, vec![PaintIn::from("#FF0000")]);
     assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Import SVG"));
     undo(&mut s, 1);
     assert!(s.doc().get(parse_id(&r.ids[0]).unwrap()).is_none(), "one undo step");

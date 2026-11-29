@@ -35,7 +35,7 @@ fn guide_commands_are_one_undo_step_each() {
 #[test]
 fn guide_commands_wait_for_a_drag() {
     let mut doc = Document::new(1);
-    let n = doc.insert(doc.root(), 0, NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(10.0, 10.0))).unwrap();
+    let n = doc.insert(doc.first_page(), 0, NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(10.0, 10.0))).unwrap();
     let mut e = Editor::new(doc);
     e.select_ids(&[n], false);
     e.begin_move();
@@ -60,8 +60,8 @@ fn guides_survive_save_and_load_and_old_files_load() {
 #[test]
 fn layout_grid_on_frames_with_undo_copies_and_files() {
     let mut doc = Document::new(1);
-    let f = doc.insert(doc.root(), 0, NewNode::new(NodeKind::Frame, "F", Size::new(100.0, 100.0))).unwrap();
-    let r = doc.insert(doc.root(), 1, NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(10.0, 10.0))).unwrap();
+    let f = doc.insert(doc.first_page(), 0, NewNode::new(NodeKind::Frame, "F", Size::new(100.0, 100.0))).unwrap();
+    let r = doc.insert(doc.first_page(), 1, NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(10.0, 10.0))).unwrap();
     let mut e = Editor::new(doc);
     let grid = LayoutGrid { cell: 8.0, ..LayoutGrid::default() };
     assert!(!e.set_layout_grid(r, Some(grid)), "frames only");

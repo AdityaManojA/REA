@@ -6,7 +6,7 @@ use rf_editor::{handle_at, AlignMode, Axis, Editor, Handle, ResizeOpts, ShapeKin
 use rf_model::{Guide, GuideAxis, NodeId};
 use rf_render::{Draft, GuideMark, Overlay};
 use rf_scene::snap::{self, Edges, Snap, SnapTargets};
-use rf_scene::{hit_test, is_container, is_top_level_frame, node_bounds, select_target, world_bounds, Viewport};
+use rf_scene::{hit_test_in, is_artboard, is_container, is_page_or_root, node_bounds, select_target_in, world_bounds, Viewport};
 use std::time::{Duration, Instant};
 
 use crate::text;
@@ -74,6 +74,9 @@ pub enum KeyIn {
     Down,
     Tab,
     Enter,
+    PageUp,
+    PageDown,
+    F1,
 }
 
 /// A file command for the app to perform; the state machine itself never touches dialogs or disk.
@@ -316,13 +319,17 @@ pub struct Input {
     /// there are no rulers to hit and snap targets are not limited to the visible area).
     pub canvas: Rect,
     snap: Option<DragSnap>,
-    /// The selected guide (index into the document's guides): Delete removes it.
+    /// The selected guide (index into the current page's guides): Delete removes it.
     guide_sel: Option<usize>,
+    /// The page `view` belongs to, and the views of the other pages shown before.
+    view_page: NodeId,
+    views: std::collections::HashMap<NodeId, Viewport>,
 }
 
 impl Input {
     pub fn new(editor: Editor, view: Viewport) -> Self {
         let mods = Mods::default();
+        let view_page = editor.current_page();
         Self {
             editor,
             view,
@@ -338,6 +345,8 @@ impl Input {
             canvas: Rect::ZERO,
             snap: None,
             guide_sel: None,
+            view_page,
+            views: std::collections::HashMap::new(),
         }
     }
 
@@ -358,7 +367,7 @@ impl Input {
 
     /// The selected guide, if it still exists.
     pub fn selected_guide(&self) -> Option<usize> {
-        self.guide_sel.filter(|i| *i < self.editor.doc().guides().len())
+        self.guide_sel.filter(|i| *i < self.editor.guides().len())
     }
 
     /// Commits an open text-edit session (an empty text node is deleted with it). While a
@@ -414,7 +423,7 @@ impl Input {
         };
         if self.opts.guides {
             let sel = self.selected_guide();
-            for (i, g) in self.editor.doc().guides().iter().enumerate().filter(|(i, _)| Some(*i) != dragged_guide) {
+            for (i, g) in self.editor.guides().iter().enumerate().filter(|(i, _)| Some(*i) != dragged_guide) {
                 o.guides.push(GuideMark { axis: g.axis, position: g.position, active: sel == Some(i) });
             }
         }
@@ -480,7 +489,7 @@ impl Input {
         let selection = self.editor.selection();
         let other = self.target(world, self.mods.ctrl).filter(|id| !selection.contains(id)).or_else(|| {
             let parent = doc.get(*selection.first()?)?.parent?;
-            (parent != doc.root() && node_bounds(doc, parent)?.contains(world)).then_some(parent)
+            (!is_page_or_root(doc, parent) && node_bounds(doc, parent)?.contains(world)).then_some(parent)
         });
         other.and_then(|id| node_bounds(doc, id)).map_or_else(Vec::new, |b| snap::measure(sel, b))
     }
@@ -489,7 +498,7 @@ impl Input {
     fn layout_grids(&self) -> Vec<rf_render::GridMark> {
         let doc = self.editor.doc();
         let visible = self.visible_world();
-        rf_scene::draw_order(doc)
+        rf_scene::draw_order_in(doc, self.editor.current_page())
             .into_iter()
             .filter_map(|id| {
                 let g = doc.get(id)?.layout_grid?;
@@ -511,8 +520,8 @@ impl Input {
             let mut cur = id;
             loop {
                 let p = doc.get(cur)?.parent?;
-                if p == doc.root() {
-                    return is_top_level_frame(doc, cur).then_some(cur);
+                if is_page_or_root(doc, p) {
+                    return is_artboard(doc, cur).then_some(cur);
                 }
                 cur = p;
             }
@@ -536,7 +545,7 @@ impl Input {
         let doc = self.editor.doc();
         let mut t = snap::collect_targets(doc, parent, dragged, self.visible_world());
         if self.opts.guides {
-            for g in doc.guides() {
+            for g in self.editor.guides() {
                 t.add_guide(*g);
             }
         }
@@ -729,7 +738,7 @@ impl Input {
             GuideAxis::X => (world.x - g.position).abs(),
             GuideAxis::Y => (world.y - g.position).abs(),
         };
-        let guides = self.editor.doc().guides();
+        let guides = self.editor.guides();
         (0..guides.len()).filter(|i| dist(&guides[*i]) <= tol).min_by(|a, b| dist(&guides[*a]).total_cmp(&dist(&guides[*b])))
     }
 
@@ -810,9 +819,10 @@ impl Input {
         node_bounds(self.editor.doc(), self.scope()?)
     }
 
-    /// What a click at `world` selects: see `rf_scene::select_target` (Ctrl = deepest).
+    /// What a click at `world` selects: see `rf_scene::select_target_in` (Ctrl = deepest),
+    /// on the current page.
     fn target(&self, world: Point, deep: bool) -> Option<NodeId> {
-        select_target(self.editor.doc(), world, self.px_to_world(HIT_PX), self.scope(), deep)
+        select_target_in(self.editor.doc(), self.editor.current_page(), world, self.px_to_world(HIT_PX), self.scope(), deep)
     }
 
     /// A click at `world`: selects its target (Shift toggles); nothing hit clears.
@@ -866,8 +876,8 @@ impl Input {
         };
         if matches!(press, Press::Draw(_) | Press::Frame | Press::Text) {
             // A new shape goes into the artboard under its press point, else the top level.
-            let doc = self.editor.doc();
-            let parent = snap::artboard_at(doc, world).unwrap_or(doc.root());
+            let (doc, page) = (self.editor.doc(), self.editor.current_page());
+            let parent = snap::artboard_at_in(doc, page, world).unwrap_or(page);
             self.snap = Some(DragSnap { start: Rect::from_points(world, world), targets: self.targets(parent, &[]) });
         }
         self.gesture = Gesture::Left { start: screen, press, dragging: false, mods };
@@ -883,7 +893,7 @@ impl Input {
             return Press::Resize(h);
         }
         if let Some(i) = self.guide_at(world) {
-            return Press::Guide { axis: self.editor.doc().guides()[i].axis, index: Some(i) };
+            return Press::Guide { axis: self.editor.guides()[i].axis, index: Some(i) };
         }
         match self.target(world, mods.ctrl) {
             Some(id) if self.editor.selection().contains(&id) => Press::Move { reclick: true },
@@ -900,7 +910,7 @@ impl Input {
     fn selected_artboard_at(&self, world: Point) -> bool {
         let doc = self.editor.doc();
         self.editor.selection().iter().any(|id| {
-            is_top_level_frame(doc, *id) && world_bounds(doc, *id).is_some_and(|b| b.contains(world))
+            is_artboard(doc, *id) && world_bounds(doc, *id).is_some_and(|b| b.contains(world))
         })
     }
 
@@ -1019,10 +1029,10 @@ impl Input {
     fn child_at(&self, world: Point) -> Option<NodeId> {
         let doc = self.editor.doc();
         let &[one] = self.editor.selection() else { return None };
-        if !(is_container(doc, one) || is_top_level_frame(doc, one)) {
+        if !(is_container(doc, one) || is_artboard(doc, one)) {
             return None;
         }
-        let child = select_target(doc, world, self.px_to_world(HIT_PX), Some(one), false)?;
+        let child = select_target_in(doc, self.editor.current_page(), world, self.px_to_world(HIT_PX), Some(one), false)?;
         (doc.get(child)?.parent == Some(one)).then_some(child)
     }
 
@@ -1035,7 +1045,7 @@ impl Input {
             return;
         }
         let doc = self.editor.doc();
-        if !(is_container(doc, one) || is_top_level_frame(doc, one)) {
+        if !(is_container(doc, one) || is_artboard(doc, one)) {
             return;
         }
         let kids: Vec<NodeId> = match self.child_at(self.world(self.cursor)) {
@@ -1052,7 +1062,7 @@ impl Input {
     fn step_out(&mut self, containers_only: bool) -> bool {
         let doc = self.editor.doc();
         let Some(parent) = self.editor.selection().first().and_then(|id| doc.get(*id)?.parent) else { return false };
-        if parent == doc.root() || containers_only && !is_container(doc, parent) {
+        if is_page_or_root(doc, parent) || containers_only && !is_container(doc, parent) {
             return false;
         }
         self.editor.select_ids(&[parent], false);
@@ -1100,7 +1110,7 @@ impl Input {
     /// Double-click with Select: a text node under `world` is selected and its text field
     /// asked to take the keyboard.
     fn open_text_at(&mut self, world: Point) {
-        let hit = hit_test(self.editor.doc(), world, self.px_to_world(HIT_PX));
+        let hit = hit_test_in(self.editor.doc(), self.editor.current_page(), world, self.px_to_world(HIT_PX));
         if let Some(id) = hit.filter(|id| text::text_props(&self.editor, *id).is_some()) {
             self.editor.select_ids(&[id], false);
             self.focus_text = true;
@@ -1166,10 +1176,58 @@ impl Input {
             KeyIn::Char('z') if mods.ctrl => _ = self.editor.undo(),
             KeyIn::Char('y') if mods.ctrl => _ = self.editor.redo(),
             KeyIn::Char('a') if mods.ctrl => self.editor.select_all(),
+            KeyIn::PageUp => return self.step_page(-1),
+            KeyIn::PageDown => return self.step_page(1),
+            // F1 (the shortcuts window) is the app's.
+            KeyIn::F1 => return false,
             KeyIn::Char(_) if mods.ctrl || mods.alt => return false,
             KeyIn::Char(c) => return self.char_key(c),
         }
+        self.sync_page_view();
         true
+    }
+
+    /// Shows page `page` (see `Editor::set_current_page`) with the view it had when it was
+    /// last shown. False when it is not a page.
+    pub fn go_to_page(&mut self, page: NodeId) -> bool {
+        self.cancel();
+        let ok = self.editor.set_current_page(page);
+        self.sync_page_view();
+        ok
+    }
+
+    /// Page Up (-1) / Page Down (+1): the previous / next page, if there is one.
+    pub fn step_page(&mut self, by: isize) -> bool {
+        let pages = self.editor.doc().pages();
+        let at = pages.iter().position(|p| *p == self.editor.current_page()).unwrap_or(0);
+        match at.checked_add_signed(by).and_then(|i| pages.get(i)) {
+            Some(p) => self.go_to_page(*p),
+            None => false,
+        }
+    }
+
+    /// Each page keeps its own pan and zoom (in memory): when the editor's current page has
+    /// changed (a page switch, undo or redo), stores the view for the page it belonged to
+    /// and brings back the new page's (a page not shown before keeps the current view).
+    /// Called after page switches and before each frame.
+    pub fn sync_page_view(&mut self) {
+        let page = self.editor.current_page();
+        if page == self.view_page {
+            return;
+        }
+        self.views.insert(self.view_page, self.view);
+        if let Some(v) = self.views.get(&page) {
+            self.view = *v;
+        }
+        self.view_page = page;
+        self.guide_sel = None;
+        self.cancel();
+    }
+
+    /// Forgets every page's view (a new document); the current view stays.
+    pub fn reset_page_views(&mut self) {
+        self.views.clear();
+        self.view_page = self.editor.current_page();
     }
 
     fn char_key(&mut self, c: char) -> bool {

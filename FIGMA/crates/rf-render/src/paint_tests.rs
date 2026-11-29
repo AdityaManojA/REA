@@ -67,7 +67,7 @@ fn assert_near(got: [u8; 3], want: [u8; 3], tol: u8, what: &str) {
 #[test]
 fn stacked_fills_composite_bottom_to_top_and_hidden_ones_are_skipped() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let green_quarter = Paint::Solid(rgb(0, 255, 0)).with_style(0.25, true);
     rect(&mut doc, root, 0.0, 0.0, 50.0, 100.0, vec![solid(255, 0, 0), green_quarter]);
     // Right half: red, then a hidden blue and a zero-opacity blue: still pure red.
@@ -84,7 +84,7 @@ fn stacked_fills_composite_bottom_to_top_and_hidden_ones_are_skipped() {
 #[test]
 fn linear_gradient_runs_from_start_to_end_colour() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let g = Gradient::new(PaintKind::Linear, stops(rgb(255, 0, 0), rgb(0, 0, 255)));
     rect(&mut doc, root, 0.0, 0.0, 100.0, 50.0, vec![Paint::LinearGradient(g)]);
     // Below: the same at 90° (top to bottom) scaled into a 100×50 box.
@@ -102,7 +102,7 @@ fn linear_gradient_runs_from_start_to_end_colour() {
 #[test]
 fn radial_gradient_centre_and_edge() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let g = Gradient::new(PaintKind::Radial, stops(rgb(255, 255, 0), rgb(0, 0, 0)));
     rect(&mut doc, root, 0.0, 0.0, 100.0, 100.0, vec![Paint::RadialGradient(g)]);
     let Some(p) = render(&doc) else { return };
@@ -116,7 +116,7 @@ fn radial_gradient_centre_and_edge() {
 #[test]
 fn angular_gradient_sweeps_clockwise_from_the_start_direction() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let g = Gradient::new(PaintKind::Angular, stops(rgb(255, 0, 0), rgb(0, 0, 255)));
     rect(&mut doc, root, 0.0, 0.0, 100.0, 100.0, vec![Paint::AngularGradient(g)]);
     let Some(p) = render(&doc) else { return };
@@ -134,7 +134,7 @@ fn angular_gradient_sweeps_clockwise_from_the_start_direction() {
 #[test]
 fn gradient_stroke() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let id = rect(&mut doc, root, 10.0, 10.0, 80.0, 80.0, vec![]);
     let g = Gradient::new(PaintKind::Linear, stops(rgb(255, 0, 0), rgb(0, 0, 255)));
     doc.get_mut(id).unwrap().strokes = vec![Stroke { paint: Paint::LinearGradient(g), width: 8.0, ..Default::default() }];
@@ -154,7 +154,7 @@ fn gradient_text_fill_spans_the_text_box() {
         return;
     }
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let mut n = NewNode::new(NodeKind::Text, "t", size);
     n.props = rf_model::NodeProps::Text(props);
     n.transform = Affine::translate((2.0, 2.0));
@@ -180,7 +180,7 @@ fn gradient_text_fill_spans_the_text_box() {
 #[test]
 fn group_opacity_composites_the_group_as_a_whole() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let g = doc.insert(root, 0, NewNode::new(NodeKind::Group, "g", Size::ZERO)).unwrap();
     rect(&mut doc, g, 10.0, 10.0, 50.0, 50.0, vec![solid(0, 0, 0)]);
     rect(&mut doc, g, 40.0, 40.0, 50.0, 50.0, vec![solid(0, 0, 0)]);
@@ -276,7 +276,7 @@ fn blend_modes_match_the_w3c_formulas() {
     let mut failures = Vec::new();
     for (backdrop, source) in [([200u8, 120, 40], [60u8, 180, 230]), ([100, 150, 200], [50, 40, 30])] {
         let mut doc = Document::new(1);
-        let root = doc.root();
+        let root = doc.first_page();
         rect(&mut doc, root, 0.0, 0.0, 100.0, 100.0, vec![solid(backdrop[0], backdrop[1], backdrop[2])]);
         let top = rect(&mut doc, root, 0.0, 0.0, 50.0, 100.0, vec![solid(source[0], source[1], source[2])]);
         for mode in BlendMode::ALL {
@@ -303,7 +303,7 @@ fn blend_modes_match_the_w3c_formulas() {
 #[test]
 fn blend_mode_applies_to_a_group_with_its_children() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     rect(&mut doc, root, 0.0, 0.0, 100.0, 100.0, vec![solid(255, 128, 0)]);
     let g = doc.insert(root, 1, NewNode::new(NodeKind::Group, "g", Size::ZERO)).unwrap();
     rect(&mut doc, g, 0.0, 0.0, 50.0, 100.0, vec![solid(128, 128, 255)]);

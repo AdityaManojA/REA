@@ -12,7 +12,7 @@ fn setting(format: ExportFormat, scale: f64, suffix: &str) -> ExportSetting {
 /// beside it.
 fn doc() -> (Document, NodeId, NodeId) {
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     let mut a = NewNode::new(NodeKind::Frame, "Board", Size::new(100.0, 100.0));
     a.fills = vec![Paint::Solid(RfColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })];
     let board = d.insert(root, 0, a).unwrap();

@@ -4,7 +4,9 @@ use std::path::{Component, Path, PathBuf};
 
 use kurbo::{Rect, Vec2};
 use rf_model::Document;
-use rf_render::{build_scene, render_offscreen, BackendChoice, RenderError};
+pub use rf_render::BackendChoice;
+use rf_model::NodeId;
+use rf_render::{build_page_scene, render_offscreen, RenderError};
 use rf_scene::Viewport;
 use vello::peniko::Color;
 use vello::Scene;
@@ -32,13 +34,14 @@ pub(crate) fn image_size(bounds: Rect, scale: f64, max_side: u32) -> (u32, u32, 
     (px(w), px(h), s)
 }
 
-/// Straight-alpha RGBA8 pixels of the world region `bounds`.
-pub(crate) fn render_rgba(doc: &Document, bounds: Rect, scale: f64, max_side: u32) -> ToolResult<(Vec<u8>, u32, u32, f64)> {
+/// Straight-alpha RGBA8 pixels of the world region `bounds`, rendered off-screen with
+/// `backend` (the same steps as the app's PNG export).
+pub fn render_rgba(doc: &Document, page: NodeId, bounds: Rect, scale: f64, max_side: u32, backend: BackendChoice) -> ToolResult<(Vec<u8>, u32, u32, f64)> {
     let (width, height, scale) = image_size(bounds, scale, max_side);
     let view = Viewport { pan: Vec2::new(-bounds.x0 * scale, -bounds.y0 * scale), zoom: scale };
     let mut scene = Scene::new();
-    build_scene(doc, &view, &mut scene);
-    let rgba = render_offscreen(BackendChoice::Auto, &scene, width, height, Color::from_rgba8(0, 0, 0, 0)).map_err(|e| match e {
+    build_page_scene(doc, page, &view, &mut scene);
+    let rgba = render_offscreen(backend, &scene, width, height, Color::from_rgba8(0, 0, 0, 0)).map_err(|e| match e {
         RenderError::NoAdapter(_) => ToolError::new(
             "rendering is unavailable: no GPU adapter was found on this machine",
             "editing still works; check results with get_tree / get_nodes instead of render",
@@ -60,8 +63,8 @@ pub(crate) fn encode_png(width: u32, height: u32, rgba: &[u8]) -> ToolResult<Vec
     Ok(out)
 }
 
-pub(crate) fn render(doc: &Document, bounds: Rect, scale: f64, max_side: u32) -> ToolResult<Rendered> {
-    let (rgba, width, height, used) = render_rgba(doc, bounds, scale, max_side)?;
+/// A `Rendered` from pixels rendered at `used` (asked: `scale`).
+pub(crate) fn rendered(rgba: Vec<u8>, width: u32, height: u32, scale: f64, used: f64, bounds: Rect, max_side: u32) -> ToolResult<Rendered> {
     let note = (used < scale - 1e-9).then(|| {
         format!("scale reduced from {scale} to {} to fit {max_side} px; pass node or a smaller region for detail", round3(used))
     });

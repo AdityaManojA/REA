@@ -44,7 +44,7 @@ fn doc_with(fills: impl FnOnce(rf_model::ImageId) -> Vec<Paint>) -> Document {
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "img", Size::new(80.0, 40.0));
     n.transform = Affine::translate(AT);
     n.fills = fills(id);
-    doc.insert(doc.root(), 0, n).unwrap();
+    doc.insert(doc.first_page(), 0, n).unwrap();
     doc
 }
 

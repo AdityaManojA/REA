@@ -8,7 +8,7 @@ fn black() -> Paint {
 
 fn node(kind: NodeKind, w: f64, h: f64) -> Node {
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     let id = d.insert(root, 0, NewNode::new(kind, "n", Size::new(w, h))).unwrap();
     d.get(id).unwrap().clone()
 }

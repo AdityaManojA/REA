@@ -90,7 +90,7 @@ fn render(l: &mut TextLayouter, props: &TextProps, size: Size, w: u32, h: u32) -
     n.transform = Affine::translate((10.0, 10.0));
     n.props = NodeProps::Text(props.clone());
     n.fills = vec![Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })];
-    doc.insert(doc.root(), 0, n).unwrap();
+    doc.insert(doc.first_page(), 0, n).unwrap();
     let mut scene = Scene::new();
     build_scene_with(&doc, &VIEW, l, &mut scene);
     let white = vello::peniko::Color::from_rgba8(255, 255, 255, 255);

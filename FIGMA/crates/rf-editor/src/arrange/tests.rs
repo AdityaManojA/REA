@@ -32,7 +32,7 @@ fn affine_close(a: Affine, b: Affine) -> bool {
 
 fn snapshot(d: &Document) -> Vec<Node> {
     let mut out = Vec::new();
-    let mut st = vec![d.root()];
+    let mut st = vec![d.first_page()];
     while let Some(id) = st.pop() {
         let n = d.get(id).unwrap();
         out.push(n.clone());
@@ -59,7 +59,7 @@ fn one_step(e: &mut Editor, depth: usize, before: &[Node]) {
 /// a loose rect r at the root; a rotated ellipse s inside A.
 fn scene() -> (Editor, [NodeId; 6]) {
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     let a = add(&mut d, root, NodeKind::Frame, "A", Affine::IDENTITY, 400.0, 300.0);
     let f = add(&mut d, a, NodeKind::Frame, "F", Affine::translate((200.0, 50.0)) * Affine::rotate(FRAC_PI_6), 120.0, 80.0);
     let p = add(&mut d, f, NodeKind::RoundedRectangle, "Rectangle 1", Affine::translate((10.0, 10.0)), 30.0, 20.0);
@@ -230,7 +230,7 @@ fn group_then_ungroup_keeps_world_transforms() {
     assert_eq!(e.group_selection(), Err(GroupError::DifferentParents));
     e.clear_selection();
     assert_eq!(e.group_selection(), Err(GroupError::NothingSelected));
-    e.select_ids(&[e.doc().children(e.doc().root())[0]], false);
+    e.select_ids(&[e.doc().children(e.doc().first_page())[0]], false);
     assert_eq!(e.group_selection(), Err(GroupError::Artboards));
     e.select_ids(&[s], false);
     assert!(!e.ungroup_selection(), "not a group");
@@ -250,7 +250,7 @@ fn group_lands_at_the_front_most_selected_position() {
 #[test]
 fn z_order_moves_within_the_parent() {
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     let ids: Vec<NodeId> = (0..5).map(|i| add(&mut d, root, NodeKind::Ellipse, &format!("n{i}"), Affine::IDENTITY, 5.0, 5.0)).collect();
     let mut e = Editor::new(d);
     let order = |e: &Editor| e.doc().children(root).iter().map(|id| ids.iter().position(|x| x == id).unwrap()).collect::<Vec<_>>();
@@ -288,7 +288,7 @@ fn copy_paste_round_trip_keeps_everything_but_ids_and_numbers_names() {
     }
     e.select_ids(&[g, t, gt], false); // gt is inside g: copied once, with g
     let clip = via_json(&e.copy_selection().unwrap());
-    assert_eq!(clip.children(clip.root()).len(), 2);
+    assert_eq!(clip.children(clip.first_page()).len(), 2);
     let old_ids: Vec<NodeId> = snapshot(e.doc()).iter().map(|n| n.id).collect();
     let before = snapshot(e.doc());
     let pasted = e.paste(&clip, Vec2::new(10.0, 10.0));
@@ -321,7 +321,7 @@ fn copy_paste_round_trip_keeps_everything_but_ids_and_numbers_names() {
     let depth = e.undo.len();
     let cut = e.cut_selection().unwrap();
     assert!(e.doc().get(t).is_none() && e.undo.len() == depth + 1);
-    assert_eq!(cut.children(cut.root()).len(), 1);
+    assert_eq!(cut.children(cut.first_page()).len(), 1);
 }
 
 #[test]

@@ -13,7 +13,7 @@ fn input() -> (Input, NodeId) {
     let mut doc = Document::new(1);
     let mut f = NewNode::new(NodeKind::Frame, "Artboard", Size::new(800.0, 600.0));
     f.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
-    let board = doc.insert(doc.root(), 0, f).unwrap();
+    let board = doc.insert(doc.first_page(), 0, f).unwrap();
     (Input::new(Editor::new(doc), Viewport { pan: Vec2::ZERO, zoom: 1.0 }), board)
 }
 

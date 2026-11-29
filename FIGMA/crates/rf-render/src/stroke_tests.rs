@@ -16,7 +16,7 @@ fn red() -> Paint {
 
 fn doc_with(kind: NodeKind, at: (f64, f64), size: (f64, f64), s: Stroke) -> Document {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let mut n = NewNode::new(kind, "n", Size::new(size.0, size.1));
     n.transform = Affine::translate(at);
     n.strokes = vec![s];

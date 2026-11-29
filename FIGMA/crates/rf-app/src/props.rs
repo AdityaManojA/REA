@@ -78,7 +78,7 @@ pub struct Summary {
 
 fn selected_nodes(ed: &Editor) -> Vec<&Node> {
     let doc = ed.doc();
-    ed.selection().iter().filter(|id| **id != doc.root()).filter_map(|id| doc.get(*id)).collect()
+    ed.selection().iter().filter(|id| !rf_scene::is_page_or_root(doc, **id)).filter_map(|id| doc.get(*id)).collect()
 }
 
 /// `None` when nothing is selected.
@@ -141,6 +141,8 @@ pub enum PaintEdit {
     StarRatio(f64),
     /// Degrees, absolute, each node about its own centre.
     Rotation(f64),
+    /// A page's background colour (shown with nothing selected).
+    PageBackground(NodeId, Color),
 }
 
 /// A text-style change for the single selected text node.
@@ -368,6 +370,7 @@ fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
         PaintEdit::PointCount(n) => ed.set_point_count(n),
         PaintEdit::StarRatio(r) => ed.set_star_ratio(r),
         PaintEdit::Rotation(d) => ed.set_rotation(d),
+        PaintEdit::PageBackground(page, c) => _ = ed.set_page_background(page, c),
     }
 }
 
@@ -384,7 +387,7 @@ mod tests {
     /// Two rectangles: a at (10,10) 20x20 grey fill, b at (100,10) 40x20 red fill + 2 px stroke.
     fn setup() -> (Editor, NodeId, NodeId) {
         let mut doc = Document::new(1);
-        let root = doc.root();
+        let root = doc.first_page();
         let mut a = NewNode::new(NodeKind::RoundedRectangle, "a", Size::new(20.0, 20.0));
         a.transform = Affine::translate((10.0, 10.0));
         a.fills = vec![Paint::Solid(rgb(0.5, 0.5, 0.5))];

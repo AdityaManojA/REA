@@ -9,7 +9,7 @@ use rf_model::NodeId;
 
 use crate::files::IoCmd;
 use crate::input::{AppCommand, EditCmd, FileAction, KeyIn, Mods, Tool, ViewToggle};
-use crate::ui::Action;
+use crate::ui::{Action, PageCmd};
 
 /// Commands of the palette, find/replace and version panels, applied by the app.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +22,8 @@ pub enum PanelAction {
     SaveVersion,
     /// Show the version history panel.
     History,
+    /// Show (or hide) the keyboard shortcuts window.
+    Shortcuts,
     SelectAll,
     /// Select a match and bring it into view.
     FindGo(NodeId),
@@ -44,6 +46,8 @@ pub enum When {
     Three,
     CanUndo,
     CanRedo,
+    /// The document has more than one page.
+    Pages,
 }
 
 impl When {
@@ -55,6 +59,7 @@ impl When {
             When::Three => n >= 3,
             When::CanUndo => ed.can_undo(),
             When::CanRedo => ed.can_redo(),
+            When::Pages => ed.doc().pages().len() > 1,
         }
     }
 }
@@ -135,12 +140,24 @@ pub fn commands() -> Vec<Command> {
         c("view.snap_objects", "Snap to objects on or off", "", Always, A::View(ViewToggle::SnapObjects)),
         c("view.snap_pixels", "Snap to pixel grid on or off", "", Always, A::View(ViewToggle::SnapPixels)),
         c("view.palette", "Quick actions", "Ctrl+K", Always, A::Panel(PanelAction::Palette)),
+        c("page.add", "Add page", "", Always, A::Page(PageCmd::Add)),
+        c("page.duplicate", "Duplicate page", "", Always, A::Page(PageCmd::Duplicate(None))),
+        c("page.delete", "Delete page", "", Pages, A::Page(PageCmd::Delete(None))),
+        c("page.prev", "Previous page", "PageUp", Pages, A::Page(PageCmd::Prev)),
+        c("page.next", "Next page", "PageDown", Pages, A::Page(PageCmd::Next)),
+        c("page.move_up", "Move page up", "", Pages, A::Page(PageCmd::Move(None, -1))),
+        c("page.move_down", "Move page down", "", Pages, A::Page(PageCmd::Move(None, 1))),
+        c("help.shortcuts", "Keyboard shortcuts", "F1", Always, A::Panel(PanelAction::Shortcuts)),
+        c("view.assistant", "Assistant access on or off", "", Always, A::AssistantAccess),
     ]
 }
 
-/// The palette, find and version-snapshot shortcuts: Ctrl+K or Ctrl+/ (any Shift, for
-/// layouts where `/` needs it), Ctrl+F, Ctrl+Alt+S.
+/// The palette, find, version-snapshot and shortcuts-window keys: Ctrl+K or Ctrl+/ (any
+/// Shift, for layouts where `/` needs it), Ctrl+F, Ctrl+Alt+S, F1.
 pub fn shortcut(key: KeyIn, mods: Mods) -> Option<PanelAction> {
+    if key == KeyIn::F1 {
+        return Some(PanelAction::Shortcuts);
+    }
     let KeyIn::Char(ch) = key else { return None };
     match (ch, mods.ctrl, mods.shift, mods.alt) {
         ('k', true, false, false) | ('/', true, _, false) => Some(PanelAction::Palette),

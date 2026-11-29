@@ -129,7 +129,7 @@ fn equal_spacing_snaps_a_third_node_in_a_row() {
         let mut n = NewNode::new(NodeKind::RoundedRectangle, "c", Size::new(50.0, 50.0));
         n.transform = Affine::translate((497.0, 300.0));
         n.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }));
-        let c = doc.insert(doc.root(), 2, n).unwrap();
+        let c = doc.insert(doc.first_page(), 2, n).unwrap();
         i.editor.replace_document(doc);
         c
     };
@@ -241,7 +241,7 @@ fn alt_hover_measures_to_another_node() {
 #[test]
 fn ruler_origin_follows_the_artboard_of_the_selection() {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let mut f = NewNode::new(NodeKind::Frame, "A", Size::new(400.0, 300.0));
     f.transform = Affine::translate((1000.0, 500.0));
     let f = doc.insert(root, 0, f).unwrap();
@@ -262,7 +262,7 @@ fn ruler_origin_follows_the_artboard_of_the_selection() {
 #[test]
 fn a_frames_layout_grid_is_drawn_and_snapped_to() {
     let mut doc = Document::new(1);
-    let f = doc.insert(doc.root(), 0, NewNode::new(NodeKind::Frame, "A", Size::new(400.0, 300.0))).unwrap();
+    let f = doc.insert(doc.first_page(), 0, NewNode::new(NodeKind::Frame, "A", Size::new(400.0, 300.0))).unwrap();
     doc.get_mut(f).unwrap().layout_grid = Some(rf_model::LayoutGrid { cell: 10.0, ..Default::default() });
     let mut i = Input::new(Editor::new(doc), Viewport { pan: Vec2::ZERO, zoom: 1.0 });
     assert_eq!(i.overlay().grids.len(), 1);

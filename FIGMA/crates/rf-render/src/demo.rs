@@ -25,7 +25,7 @@ fn node(kind: NodeKind, name: &str, x: f64, y: f64, w: f64, h: f64) -> NewNode {
 
 pub fn demo_document() -> Document {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
 
     let mut frame = node(NodeKind::Frame, "Artboard", 0.0, 0.0, 900.0, 600.0);
     frame.fills = vec![solid(1.0, 1.0, 1.0)];

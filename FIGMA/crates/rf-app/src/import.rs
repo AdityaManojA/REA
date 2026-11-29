@@ -38,7 +38,7 @@ pub fn placed_size(width: u32, height: u32, view: Rect) -> Size {
     Size::new((w * s).max(1.0), (h * s).max(1.0))
 }
 
-/// Adds to `clip`'s root a rectangle named `name`, sized by `placed_size`, with `blob` as
+/// Adds to `clip`'s page a rectangle named `name`, sized by `placed_size`, with `blob` as
 /// its one image fill, at `at`.
 fn add_image_node(clip: &mut Document, name: String, blob: ImageBlob, at: Vec2, view: Rect) -> Result<NodeId, String> {
     let size = placed_size(blob.width, blob.height, view);
@@ -46,7 +46,7 @@ fn add_image_node(clip: &mut Document, name: String, blob: ImageBlob, at: Vec2, 
     let mut n = NewNode::new(NodeKind::RoundedRectangle, name, size);
     n.transform = Affine::translate(at);
     n.fills = vec![Paint::Image(ImagePaint::new(id, ImageScaleMode::Fill))];
-    let root = clip.root();
+    let root = clip.first_page();
     clip.insert(root, clip.children(root).len(), n).map_err(|e| e.to_string())
 }
 
@@ -63,7 +63,7 @@ pub fn image_clip(items: Vec<(String, ImageBlob)>, view: Rect) -> Result<Documen
 /// Pastes `clip`'s layers centred on `at`; returns the new top-level ids.
 fn place(input: &mut Input, clip: &Document, at: Point) -> Vec<NodeId> {
     let centre = clip
-        .children(clip.root())
+        .children(clip.first_page())
         .iter()
         .filter_map(|id| rf_scene::node_bounds(clip, *id))
         .reduce(|a, b| a.union(b))
@@ -126,7 +126,7 @@ pub fn import_paths(input: &mut Input, paths: &[PathBuf], at: Point, view: Rect)
             Err(e) => report.notes.push(format!("{name}: {}", e.trim_start_matches(&format!("{name}: ")))),
         }
     }
-    if clip.children(clip.root()).is_empty() {
+    if clip.children(clip.first_page()).is_empty() {
         return report;
     }
     let placed = place(input, &clip, at);

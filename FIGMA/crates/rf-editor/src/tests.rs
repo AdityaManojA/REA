@@ -42,7 +42,7 @@ fn bounds(e: &Editor, id: NodeId) -> Rect {
 /// Two fills-only boxes a (0,0,50,50), b (100,0,50,50).
 fn two() -> (Editor, NodeId, NodeId) {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let a = shape(&mut d, r, 0.0, 0.0, 50.0, 50.0);
     let b = shape(&mut d, r, 100.0, 0.0, 50.0, 50.0);
     (Editor::new(d), a, b)
@@ -69,7 +69,7 @@ fn click_select_toggle_and_clear() {
 #[test]
 fn marquee_skips_locked_invisible_and_includes_nested() {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let a = shape(&mut d, r, 0.0, 0.0, 10.0, 10.0);
     let locked = shape(&mut d, r, 20.0, 0.0, 10.0, 10.0);
     let hidden = shape(&mut d, r, 40.0, 0.0, 10.0, 10.0);
@@ -93,7 +93,7 @@ fn marquee_skips_locked_invisible_and_includes_nested() {
 #[test]
 fn move_child_in_rotated_scaled_parent() {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let p = shape(&mut d, r, 0.0, 0.0, 50.0, 50.0);
     d.get_mut(p).unwrap().transform =
         Affine::translate((100.0, 50.0)) * Affine::rotate(FRAC_PI_2) * Affine::scale(2.0);
@@ -117,7 +117,7 @@ fn move_child_in_rotated_scaled_parent() {
 #[test]
 fn ancestor_and_descendant_move_once() {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let p = shape(&mut d, r, 10.0, 10.0, 100.0, 100.0);
     let k = shape(&mut d, p, 5.0, 5.0, 10.0, 10.0);
     let mut e = Editor::new(d);
@@ -154,7 +154,7 @@ fn pos(b: Rect, h: Handle) -> Point {
 
 fn styled_rect() -> (Editor, NodeId) {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(40.0, 20.0));
     n.transform = Affine::translate((100.0, 100.0));
     n.props = rf_model::NodeProps::RoundedRect { radii: [4.0, 3.0, 2.0, 1.0] };
@@ -234,7 +234,7 @@ fn resize_clamps_at_one_unit_and_never_flips() {
 #[test]
 fn resize_rotated_node_keeps_anchor_in_world() {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let id = shape(&mut d, r, 0.0, 0.0, 40.0, 20.0);
     d.get_mut(id).unwrap().transform = Affine::translate((100.0, 100.0)) * Affine::rotate(0.5);
     let mut e = Editor::new(d);
@@ -261,7 +261,7 @@ fn resize_rotated_node_keeps_anchor_in_world() {
 #[test]
 fn resize_multi_selection_scales_about_anchor() {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let a = shape(&mut d, r, 0.0, 0.0, 10.0, 10.0);
     let b = shape(&mut d, r, 30.0, 0.0, 10.0, 10.0);
     let mut e = Editor::new(d);
@@ -325,7 +325,7 @@ fn drag_without_selection_does_nothing() {
 
 fn nested() -> (Editor, NodeId, NodeId, NodeId, NodeId, NodeId) {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let a = shape(&mut d, r, 0.0, 0.0, 10.0, 10.0);
     let p = shape(&mut d, r, 50.0, 50.0, 100.0, 100.0);
     d.get_mut(p).unwrap().transform = Affine::translate((50.0, 50.0)) * Affine::rotate(0.3);
@@ -359,7 +359,7 @@ fn delete_undo_restores_identical_document() {
     e.select_in_rect(Rect::new(0.0, 0.0, 1000.0, 1000.0), false);
     assert!(e.selection().contains(&p) && e.selection().contains(&k2));
     e.delete_selection();
-    assert_eq!(e.doc().len(), 1);
+    assert_eq!(e.doc().len(), 2, "the root and the page");
     assert!(e.undo());
     assert_eq!(e.doc(), &original);
     assert_eq!(e.doc().children(p).len(), 3);
@@ -427,7 +427,7 @@ fn add_shape_undo_redo_and_degenerate() {
     let r = e.add_shape(ShapeKind::Rectangle, Rect::new(60.0, 40.0, 10.0, 10.0)).unwrap(); // reversed
     let l = e.add_shape(ShapeKind::Line, Rect::new(0.0, 0.0, 30.0, 40.0)).unwrap();
     let el = e.add_shape(ShapeKind::Ellipse, Rect::new(0.0, 0.0, 20.0, 20.0)).unwrap();
-    let root = e.doc().root();
+    let root = e.doc().first_page();
     assert_eq!(e.doc().children(root), &[r, l, el]);
     assert_eq!(e.selection(), &[el]);
     let rn = e.doc().get(r).unwrap();
@@ -484,9 +484,9 @@ fn noops_record_nothing_and_root_is_protected() {
     assert!(e.undo());
     // marquee never selects the root, and the root cannot be deleted
     e.select_in_rect(Rect::new(-1e6, -1e6, 1e6, 1e6), false);
-    assert!(!e.selection().contains(&e.doc().root()));
+    assert!(!e.selection().contains(&e.doc().first_page()));
     e.delete_selection();
-    assert_eq!(e.doc().len(), 1);
+    assert_eq!(e.doc().len(), 2, "the root and the page stay");
 }
 
 #[test]
@@ -552,9 +552,11 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
         Handle::BottomRight, Handle::Bottom, Handle::BottomLeft, Handle::Left,
     ];
     let mut steps = 0usize;
+    let mut most_pages = 1;
     for i in 0..200 {
         let recorded_before = e.undo.len();
-        match rng.next() % 28 {
+        most_pages = most_pages.max(e.doc().pages().len());
+        match rng.next() % 30 {
             0 | 1 => {
                 let (p, add) = (rng.pt(), rng.next().is_multiple_of(2));
                 e.click(p, 3.0, add);
@@ -670,7 +672,7 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
             22 => _ = e.reorder([ZOrder::Forward, ZOrder::Backward, ZOrder::Front, ZOrder::Back][(rng.next() % 4) as usize]),
             23 => _ = e.group_selection(),
             24 => {
-                let root = e.doc().root();
+                let root = e.doc().first_page();
                 let groups: Vec<NodeId> = snapshot(e.doc()).iter().filter(|n| n.kind == NodeKind::Group && n.id != root).map(|n| n.id).collect();
                 if let Some(g) = groups.get((rng.next() as usize) % groups.len().max(1)) {
                     e.select_ids(&[*g], rng.next().is_multiple_of(2));
@@ -694,26 +696,52 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
                     e.end_drag();
                 }
             }
+            27 | 28 => {
+                // Page structure: add, duplicate, delete (refused for the last), move.
+                let pages = e.doc().pages();
+                let pick = pages[(rng.next() as usize) % pages.len()];
+                match rng.next() % 6 {
+                    0 | 1 => _ = e.add_page(None),
+                    2 | 3 => _ = e.duplicate_page(pick),
+                    4 => _ = e.delete_page(pick),
+                    _ => _ = e.move_page(pick, (rng.next() as usize) % pages.len()),
+                }
+            }
+            29 => {
+                // Switching pages (no step), renaming one, its background.
+                let pages = e.doc().pages();
+                let pick = pages[(rng.next() as usize) % pages.len()];
+                match rng.next() % 3 {
+                    0 => assert!(e.set_current_page(pick)),
+                    1 => _ = e.rename(pick, format!("p{i}")),
+                    _ => _ = e.set_page_background(pick, Color { r: rng.f(0.0, 1.0) as f32, g: 0.1, b: 0.2, a: 1.0 }),
+                }
+            }
             _ => {
                 let d = Vec2::new(rng.f(-5.0, 5.0), rng.f(-5.0, 5.0));
                 e.nudge(d);
             }
         }
+        assert!(e.doc().is_page(e.current_page()), "no current page at {i}");
         let grew = e.undo.len().saturating_sub(recorded_before);
         assert!(grew <= 1, "one command made {grew} steps at {i}");
         steps += grew;
         for id in e.selection() {
-            assert!(*id != e.doc().root() && e.doc().get(*id).is_some(), "stale selection at {i}");
+            assert!(!e.doc().is_page(*id) && e.doc().get(*id).is_some(), "stale selection at {i}");
+            assert_eq!(rf_scene::page_of(e.doc(), *id), Some(e.current_page()), "selection on another page at {i}");
         }
         assert_eq!(snapshot(e.doc()).len(), e.doc().len());
     }
     assert!(steps > 40, "sequence too tame: {steps} steps");
+    assert!(most_pages > 2, "page commands ran: at most {most_pages} pages");
     let after = snapshot(e.doc());
     let mut undone = 0;
     while e.undo() {
         undone += 1;
+        assert!(e.doc().is_page(e.current_page()));
         for id in e.selection() {
             assert!(e.doc().get(*id).is_some(), "stale selection during undo");
+            assert_eq!(rf_scene::page_of(e.doc(), *id), Some(e.current_page()), "selection on another page during undo");
         }
     }
     assert_eq!(undone, steps);
@@ -749,7 +777,7 @@ fn add_line_ends_at_release_in_every_direction() {
         assert_eq!(n.strokes, vec![Stroke { paint: Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), width: 2.0, ..Default::default() }]);
         assert_eq!(e.selection(), &[id]);
         // the line is hit midway along its own direction
-        assert_eq!(hit_test(e.doc(), from.midpoint(to), 1.0), Some(id));
+        assert_eq!(rf_scene::hit_test(e.doc(), from.midpoint(to), 1.0), Some(id));
     }
     assert_eq!(e.add_line(from, from + Vec2::new(0.5, 0.5)), None);
     assert_eq!(e.add_line(from, Point::new(f64::NAN, 0.0)), None);
@@ -804,7 +832,7 @@ fn line_end_handle_lengthens_and_it_stays_a_line() {
 /// Root: artboard frame (100,100, 400x300) holding child `c` at local (10,10) 20x20.
 fn artboard() -> (Editor, NodeId, NodeId) {
     let mut d = Document::new(1);
-    let r = d.root();
+    let r = d.first_page();
     let mut f = NewNode::new(NodeKind::Frame, "Artboard", Size::new(400.0, 300.0));
     f.transform = Affine::translate((100.0, 100.0));
     f.fills.push(Paint::Solid(grey()));
@@ -816,7 +844,7 @@ fn artboard() -> (Editor, NodeId, NodeId) {
 #[test]
 fn artboard_click_marquee_and_select_all() {
     let (mut e, f, c) = artboard();
-    let root = e.doc.root();
+    let root = e.doc.first_page();
     let loose = shape(&mut e.doc, root, 600.0, 0.0, 10.0, 10.0);
     e.click(Point::new(300.0, 250.0), 2.0, false);
     assert!(e.selection().is_empty(), "empty artboard area selects nothing");
@@ -841,7 +869,7 @@ fn new_shapes_land_inside_the_artboard_where_drawn() {
     let (a, b) = line_ends(&e, l);
     assert!(pt_close(a, Point::new(450.0, 350.0)) && pt_close(b, Point::new(700.0, 50.0)));
     let out = e.add_shape(ShapeKind::Ellipse, Rect::new(600.0, 0.0, 620.0, 20.0)).unwrap();
-    assert_eq!(e.doc().get(out).unwrap().parent, Some(e.doc().root()));
+    assert_eq!(e.doc().get(out).unwrap().parent, Some(e.doc().first_page()));
     assert!(e.undo() && e.undo() && e.undo());
     assert_eq!(e.doc().children(f).len(), 1);
 }
@@ -918,7 +946,8 @@ fn replace_document_resets_selection_history_and_dirty() {
     assert!(e.selection().is_empty());
     assert!(!e.can_undo() && !e.can_redo());
     assert!(!e.is_dirty());
-    assert_eq!(e.doc().len(), 1);
+    assert_eq!(e.doc().len(), 2);
+    assert_eq!(e.current_page(), e.doc().first_page());
 }
 
 // ---- text ----
@@ -959,7 +988,7 @@ fn add_text_lands_in_artboard_with_undo_redo() {
     assert_eq!(e.selection(), &[t]);
     // Outside every artboard: root.
     let out = e.add_text(Point::new(700.0, 0.0), tp("x"), Size::new(10.0, 24.0)).unwrap();
-    assert_eq!(e.doc().get(out).unwrap().parent, Some(e.doc().root()));
+    assert_eq!(e.doc().get(out).unwrap().parent, Some(e.doc().first_page()));
 }
 
 #[test]
@@ -1208,7 +1237,7 @@ fn select_ids_reaches_hidden_locked_and_covered_nodes() {
     let (mut e, a, p, k2, b, k1) = nested();
     e.doc.get_mut(a).unwrap().visible = false;
     e.doc.get_mut(b).unwrap().locked = true;
-    let root = e.doc().root();
+    let root = e.doc().first_page();
     let ghost = NodeId { session: 9, seq: 9 };
     e.select_ids(&[a, root, ghost, b, a], false);
     assert_eq!(e.selection(), &[a, b]);
@@ -1256,7 +1285,7 @@ fn corner_radius_clamps_and_skips_other_kinds() {
     let ell = {
         let mut n = NewNode::new(NodeKind::Ellipse, "e", Size::new(10.0, 10.0));
         n.transform = Affine::translate((300.0, 0.0));
-        let root = e.doc.root();
+        let root = e.doc.first_page();
         e.doc.insert(root, 2, n).unwrap()
     };
     let radii = |e: &Editor, id| match e.doc().get(id).unwrap().props {

@@ -12,8 +12,8 @@ fn rect_node(doc: &mut Document, parent: NodeId, r: Rect) -> NodeId {
 fn frame(doc: &mut Document, r: Rect) -> NodeId {
     let mut n = NewNode::new(NodeKind::Frame, "f", Size::new(r.width(), r.height()));
     n.transform = Affine::translate((r.x0, r.y0));
-    let i = doc.children(doc.root()).len();
-    doc.insert(doc.root(), i, n).unwrap()
+    let i = doc.children(doc.first_page()).len();
+    doc.insert(doc.first_page(), i, n).unwrap()
 }
 
 fn xs(t: &SnapTargets) -> Vec<f64> {
@@ -49,14 +49,14 @@ fn targets_are_siblings_and_frame_edges_minus_dragged_hidden_and_offscreen() {
     assert!(xs(&t).contains(&125.0));
     let _ = far;
     // Top level: the root has no edges; artboards are siblings.
-    let t = collect_targets(&d, d.root(), &[other], None);
+    let t = collect_targets(&d, d.first_page(), &[other], None);
     assert_eq!(xs(&t), vec![0.0, 500.0, 1000.0]);
     // A rotated sibling counts by its world bounding box.
     let mut d = Document::new(1);
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "rot", Size::new(10.0, 10.0));
     n.transform = Affine::translate((50.0, 0.0)) * Affine::rotate(std::f64::consts::FRAC_PI_4);
-    d.insert(d.root(), 0, n).unwrap();
-    let t = collect_targets(&d, d.root(), &[], None);
+    d.insert(d.first_page(), 0, n).unwrap();
+    let t = collect_targets(&d, d.first_page(), &[], None);
     let h = 10.0 / std::f64::consts::SQRT_2;
     assert!(near(t.x[0].pos, 50.0 - h) && near(t.x[2].pos, 50.0 + h), "{:?}", xs(&t));
 }
@@ -222,7 +222,7 @@ fn grid_lines_fill_the_frame() {
 fn five_thousand_nodes_fit_the_budget() {
     use std::time::{Duration, Instant};
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     for i in 0..5000 {
         let (x, y) = ((i % 100) as f64 * 30.0, (i / 100) as f64 * 30.0);
         rect_node(&mut d, root, Rect::new(x, y, x + 20.0, y + 20.0));

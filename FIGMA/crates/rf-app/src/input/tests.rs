@@ -10,7 +10,7 @@ const CTRL: Mods = Mods { shift: false, ctrl: true, alt: false };
 /// Two filled 50x50 squares at (100,100) and (300,100); screen == world.
 fn setup() -> (Input, NodeId, NodeId) {
     let mut doc = Document::new(1);
-    let root = doc.root();
+    let root = doc.first_page();
     let mut add = |x: f64, i: usize| {
         let mut n = NewNode::new(NodeKind::RoundedRectangle, "sq", Size::new(50.0, 50.0));
         n.transform = Affine::translate((x, 100.0));
@@ -254,7 +254,7 @@ fn blur_forgets_held_modifiers_and_space() {
 fn artboard() -> (Input, NodeId, NodeId) {
     let (i, a, _) = setup();
     let mut doc = i.editor.doc().clone();
-    let root = doc.root();
+    let root = doc.first_page();
     let mut f = NewNode::new(NodeKind::Frame, "Artboard", Size::new(800.0, 600.0));
     f.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     let f = doc.insert(root, 0, f).unwrap();
@@ -287,7 +287,7 @@ fn drag_on_empty_artboard_is_a_marquee_not_a_move() {
 #[test]
 fn escape_clears_selection_select_all_duplicate_and_title_zoom() {
     let (mut i, f, a) = artboard();
-    let b = i.editor.doc().children(i.editor.doc().root())[1];
+    let b = i.editor.doc().children(i.editor.doc().first_page())[1];
     i.key(KeyIn::Char('a'), CTRL);
     assert_eq!(i.editor.selection(), &[a, b], "children of artboards and loose nodes, not the artboard");
     assert!(!i.editor.selection().contains(&f));
@@ -449,7 +449,7 @@ fn grouped() -> (Input, NodeId, NodeId, NodeId, NodeId) {
     i.editor.select_ids(&[a, b], false);
     let g = i.editor.group_selection().unwrap();
     let mut doc = i.editor.doc().clone();
-    let root = doc.root();
+    let root = doc.first_page();
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "c", Size::new(50.0, 50.0));
     n.transform = Affine::translate((100.0, 300.0));
     n.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }));
@@ -579,7 +579,7 @@ fn shift_resize_keeps_the_ratio_alt_from_the_centre() {
 #[test]
 fn arrange_keys_align_flip_restack_and_group() {
     let (mut i, a, b) = setup();
-    let n = |i: &Input| i.editor.doc().children(i.editor.doc().root()).to_vec();
+    let n = |i: &Input| i.editor.doc().children(i.editor.doc().first_page()).to_vec();
     // b is 20 lower, then align tops.
     i.editor.select_ids(&[b], false);
     i.key(KeyIn::Down, Mods { shift: true, ..NONE });
@@ -627,7 +627,7 @@ fn arrange_keys_align_flip_restack_and_group() {
 #[test]
 fn group_across_parents_is_refused_with_a_notice() {
     let (mut i, _, a) = artboard();
-    let b = i.editor.doc().children(i.editor.doc().root())[1];
+    let b = i.editor.doc().children(i.editor.doc().first_page())[1];
     i.editor.select_ids(&[a, b], false);
     let doc = i.editor.doc().clone();
     i.key(KeyIn::Char('g'), CTRL);

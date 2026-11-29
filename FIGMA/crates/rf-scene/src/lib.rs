@@ -39,15 +39,49 @@ pub fn visual_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     Some(t.transform_rect_bbox(local))
 }
 
-/// A `Frame` directly under the root: an artboard. Its interior is canvas, not a target.
-pub fn is_top_level_frame(doc: &Document, id: NodeId) -> bool {
-    doc.get(id).is_some_and(|n| n.kind == NodeKind::Frame && n.parent == Some(doc.root()))
+/// True when `id` is a page (a direct child of the document root holding layers).
+pub fn is_page(doc: &Document, id: NodeId) -> bool {
+    doc.is_page(id)
 }
 
-/// Visible nodes back to front, depth-first, root excluded. Invisible subtrees are skipped.
+/// True for the document root and for pages: the levels above every layer. Layers whose
+/// parent is one of these sit at the top level of their page.
+pub fn is_page_or_root(doc: &Document, id: NodeId) -> bool {
+    id == doc.root() || doc.is_page(id)
+}
+
+/// The page `id` is on (`id` itself for a page); `None` for the root and unknown ids.
+pub fn page_of(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let mut cur = doc.get(id)?;
+    loop {
+        if cur.kind == NodeKind::Page {
+            return Some(cur.id);
+        }
+        cur = doc.get(cur.parent?)?;
+    }
+}
+
+/// An artboard: a `Frame` directly on a page. Its interior is canvas, not a target. The
+/// single definition of the rule; everything else asks here.
+pub fn is_artboard(doc: &Document, id: NodeId) -> bool {
+    doc.get(id).is_some_and(|n| n.kind == NodeKind::Frame && n.parent.is_some_and(|p| doc.is_page(p)))
+}
+
+/// Same as [`is_artboard`] (its older name).
+pub fn is_top_level_frame(doc: &Document, id: NodeId) -> bool {
+    is_artboard(doc, id)
+}
+
+/// [`draw_order_in`] the first page.
 pub fn draw_order(doc: &Document) -> Vec<NodeId> {
+    draw_order_in(doc, doc.first_page())
+}
+
+/// Visible nodes of `page` back to front, depth-first, the page itself excluded. Invisible
+/// subtrees are skipped.
+pub fn draw_order_in(doc: &Document, page: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
-    let mut stack: Vec<NodeId> = doc.children(doc.root()).iter().rev().copied().collect();
+    let mut stack: Vec<NodeId> = doc.children(page).iter().rev().copied().collect();
     while let Some(id) = stack.pop() {
         let Some(n) = doc.get(id) else { continue };
         if !n.visible {
@@ -65,10 +99,16 @@ pub fn draw_order(doc: &Document) -> Vec<NodeId> {
 /// alignment, caps, dashes' envelope excluded, arrowheads), or of the outline itself when the node
 /// has strokes. Lines count as stroked even with no stroke.
 /// Top-level frames (artboards) are hit only on their outline, never by their interior, so
-/// pressing on an artboard's empty area reaches the canvas. The root is never returned.
+/// pressing on an artboard's empty area reaches the canvas. Searches the first page; see
+/// [`hit_test_in`].
 pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<NodeId> {
+    hit_test_in(doc, doc.first_page(), world_point, tolerance)
+}
+
+/// [`hit_test`] among the layers of `page` only. The page and the root are never returned.
+pub fn hit_test_in(doc: &Document, page: NodeId, world_point: Point, tolerance: f64) -> Option<NodeId> {
     let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
-    for id in draw_order(doc).into_iter().rev() {
+    for id in draw_order_in(doc, page).into_iter().rev() {
         let Some(node) = doc.get(id) else { continue };
         if node.locked || node.kind == NodeKind::Group && node.fills.is_empty() && node.strokes.is_empty() {
             continue;
@@ -81,7 +121,7 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
         let p = world.inverse() * world_point;
         let path = local_path(node);
         let is_line = matches!(node.props, NodeProps::Line);
-        let artboard = is_top_level_frame(doc, id);
+        let artboard = is_artboard(doc, id);
         // Hidden fills do not count; layer opacity does not matter.
         let filled = node.fills.iter().any(|f| f.visible()) || matches!(node.props, NodeProps::Text(_));
 
@@ -116,7 +156,7 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
 /// An empty group falls back to its own box.
 pub fn node_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     let n = doc.get(id)?;
-    if n.kind == NodeKind::Group && id != doc.root() {
+    if n.kind == NodeKind::Group && !is_page_or_root(doc, id) {
         let kids = n.children.iter().filter(|c| doc.get(**c).is_some_and(|c| c.visible));
         if let Some(b) = kids.filter_map(|c| node_bounds(doc, *c)).reduce(|a, b| a.union(b)) {
             return Some(b);
@@ -128,19 +168,19 @@ pub fn node_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
 /// A node whose children are selected by stepping into it: a group or a frame that is not an
 /// artboard (the children of artboards are selectable directly).
 pub fn is_container(doc: &Document, id: NodeId) -> bool {
-    id != doc.root()
-        && !is_top_level_frame(doc, id)
+    !is_page_or_root(doc, id)
+        && !is_artboard(doc, id)
         && doc.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Group | NodeKind::Frame))
 }
 
 /// True when `id` sits at the selection level of `scope`: a direct child of the entered
-/// container `scope`, or with `None` a direct child of the root or of an artboard, or an
-/// artboard itself.
+/// container `scope`, or with `None` a direct child of a page or of an artboard, or an
+/// artboard itself. Pages are never in scope.
 pub fn in_scope(doc: &Document, id: NodeId, scope: Option<NodeId>) -> bool {
     let Some(parent) = doc.get(id).and_then(|n| n.parent) else { return false };
     match scope {
         Some(s) => parent == s,
-        None => parent == doc.root() || is_top_level_frame(doc, parent),
+        None => doc.is_page(parent) || is_artboard(doc, parent),
     }
 }
 
@@ -148,14 +188,20 @@ pub fn in_scope(doc: &Document, id: NodeId, scope: Option<NodeId>) -> bool {
 /// (`hit_test`). Otherwise the hit node's ancestor at the selection level of `scope` (see
 /// `in_scope`), so a group is selected as a whole; when the hit lies outside `scope`, the
 /// top level is used; a hit on `scope`'s own fill selects `scope`. A locked node on the way is skipped in favour of the next one down.
+/// Searches the first page; see [`select_target_in`].
 pub fn select_target(doc: &Document, world_point: Point, tolerance: f64, scope: Option<NodeId>, deep: bool) -> Option<NodeId> {
-    let hit = hit_test(doc, world_point, tolerance)?;
+    select_target_in(doc, doc.first_page(), world_point, tolerance, scope, deep)
+}
+
+/// [`select_target`] among the layers of `page` only.
+pub fn select_target_in(doc: &Document, page: NodeId, world_point: Point, tolerance: f64, scope: Option<NodeId>, deep: bool) -> Option<NodeId> {
+    let hit = hit_test_in(doc, page, world_point, tolerance)?;
     if deep || scope == Some(hit) {
         return Some(hit);
     }
-    // Path from the hit up to (not including) the root.
+    // Path from the hit up to (not including) its page.
     let mut chain = vec![hit];
-    while let Some(p) = doc.get(*chain.last()?).and_then(|n| n.parent).filter(|p| *p != doc.root()) {
+    while let Some(p) = doc.get(*chain.last()?).and_then(|n| n.parent).filter(|p| !is_page_or_root(doc, *p)) {
         chain.push(p);
     }
     let inside = scope.filter(|s| chain[1..].contains(s));
@@ -220,7 +266,7 @@ mod tests {
         let mut r = rect("r", 100.0, 100.0);
         r.fills = vec![fill().with_style(1.0, false)];
         r.strokes = vec![Stroke { paint: fill(), width: 2.0, ..Default::default() }];
-        let r = d.insert(d.root(), 0, r).unwrap();
+        let r = d.insert(d.first_page(), 0, r).unwrap();
         assert_eq!(hit_test(&d, Point::new(50.0, 50.0), 0.0), None, "interior of a hidden fill");
         assert_eq!(hit_test(&d, Point::new(0.5, 50.0), 0.0), Some(r), "on the stroke");
         d.get_mut(r).unwrap().fills.push(fill().with_style(0.0, true));
@@ -234,7 +280,7 @@ mod tests {
         let mut d = Document::new(1);
         let mut a = rect("a", 10.0, 10.0);
         a.transform = Affine::translate((100.0, 0.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
-        let a = d.insert(d.root(), 0, a).unwrap();
+        let a = d.insert(d.first_page(), 0, a).unwrap();
         let mut b = rect("b", 10.0, 10.0);
         b.transform = Affine::translate((10.0, 0.0)) * Affine::scale(2.0);
         let b = d.insert(a, 0, b).unwrap();
@@ -251,7 +297,7 @@ mod tests {
         let mut d = Document::new(1);
         let mut a = rect("a", 10.0, 10.0);
         a.transform = Affine::translate((50.0, 50.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
-        let a = d.insert(d.root(), 0, a).unwrap();
+        let a = d.insert(d.first_page(), 0, a).unwrap();
         // child spans local x 20..30 (a's coords), y 0..10 -> world x 40..50, y 70..80
         let mut c = rect("c", 10.0, 10.0);
         c.transform = Affine::translate((20.0, 0.0));
@@ -262,7 +308,7 @@ mod tests {
         assert_eq!(hit_test(&d, Point::new(-5.0, -5.0), 0.0), None);
 
         // z-order: later sibling is in front
-        let front = d.insert(d.root(), 1, rect("front", 100.0, 100.0)).unwrap();
+        let front = d.insert(d.first_page(), 1, rect("front", 100.0, 100.0)).unwrap();
         assert_eq!(hit_test(&d, Point::new(45.0, 75.0), 0.0), Some(front));
         d.get_mut(front).unwrap().locked = true;
         assert_eq!(hit_test(&d, Point::new(45.0, 75.0), 0.0), Some(c));
@@ -277,7 +323,7 @@ mod tests {
     #[test]
     fn locked_parent_does_not_block_children() {
         let mut d = Document::new(1);
-        let a = d.insert(d.root(), 0, rect("a", 10.0, 10.0)).unwrap();
+        let a = d.insert(d.first_page(), 0, rect("a", 10.0, 10.0)).unwrap();
         let c = d.insert(a, 0, rect("c", 4.0, 4.0)).unwrap();
         d.get_mut(a).unwrap().locked = true;
         assert_eq!(hit_test(&d, Point::new(2.0, 2.0), 0.0), Some(c));
@@ -289,7 +335,7 @@ mod tests {
         let mut d = Document::new(1);
         let mut l = NewNode::new(NodeKind::Line, "l", kurbo::Size::new(100.0, 0.0));
         l.transform = Affine::translate((0.0, 10.0));
-        let l = d.insert(d.root(), 0, l).unwrap();
+        let l = d.insert(d.first_page(), 0, l).unwrap();
         assert_eq!(hit_test(&d, Point::new(50.0, 13.0), 4.0), Some(l));
         assert_eq!(hit_test(&d, Point::new(50.0, 15.0), 4.0), None);
         assert_eq!(hit_test(&d, Point::new(120.0, 10.0), 4.0), None);
@@ -305,7 +351,7 @@ mod tests {
         let v = Vec2::new(10.0, 100.0);
         let mut l = NewNode::new(NodeKind::Line, "l", kurbo::Size::new(v.hypot(), 0.0));
         l.transform = Affine::translate((10.0, 10.0)) * Affine::rotate(v.atan2());
-        let l = d.insert(d.root(), 0, l).unwrap();
+        let l = d.insert(d.first_page(), 0, l).unwrap();
         assert_eq!(hit_test(&d, Point::new(15.0, 60.0), 2.0), Some(l));
         assert_eq!(hit_test(&d, Point::new(20.0, 60.0), 2.0), None);
         assert_eq!(hit_test(&d, Point::new(60.0, 60.0), 2.0), None); // old diagonal reading
@@ -318,7 +364,7 @@ mod tests {
         let mut d = Document::new(1);
         let mut f = NewNode::new(NodeKind::Frame, "artboard", kurbo::Size::new(100.0, 100.0));
         f.fills.push(fill());
-        let f = d.insert(d.root(), 0, f).unwrap();
+        let f = d.insert(d.first_page(), 0, f).unwrap();
         let c = d.insert(f, 0, rect("c", 10.0, 10.0)).unwrap();
         let mut nf = NewNode::new(NodeKind::Frame, "nested", kurbo::Size::new(20.0, 20.0));
         nf.transform = Affine::translate((50.0, 50.0));
@@ -336,7 +382,7 @@ mod tests {
     #[test]
     fn fillless_shapes_and_groups_are_not_hit_inside() {
         let mut d = Document::new(1);
-        let g = d.insert(d.root(), 0, NewNode::new(NodeKind::Group, "g", kurbo::Size::new(50.0, 50.0))).unwrap();
+        let g = d.insert(d.first_page(), 0, NewNode::new(NodeKind::Group, "g", kurbo::Size::new(50.0, 50.0))).unwrap();
         let mut e = NewNode::new(NodeKind::Ellipse, "e", kurbo::Size::new(20.0, 20.0));
         e.strokes.push(Stroke { paint: fill(), width: 2.0, ..Default::default() });
         let e = d.insert(g, 0, e).unwrap();
@@ -349,7 +395,7 @@ mod tests {
         let mut d = Document::new(1);
         let mut t = NewNode::new(NodeKind::Text, "t", kurbo::Size::new(100.0, 30.0));
         t.transform = Affine::translate((10.0, 20.0));
-        let t = d.insert(d.root(), 0, t).unwrap();
+        let t = d.insert(d.first_page(), 0, t).unwrap();
         assert!(d.get(t).unwrap().fills.is_empty());
         assert_eq!(hit_test(&d, Point::new(105.0, 45.0), 0.0), Some(t), "blank area inside the box");
         assert_eq!(hit_test(&d, Point::new(60.0, 21.0), 0.0), Some(t));
@@ -360,9 +406,9 @@ mod tests {
     #[test]
     fn draw_order_back_to_front_skips_invisible() {
         let mut d = Document::new(1);
-        let a = d.insert(d.root(), 0, rect("a", 1.0, 1.0)).unwrap();
+        let a = d.insert(d.first_page(), 0, rect("a", 1.0, 1.0)).unwrap();
         let a1 = d.insert(a, 0, rect("a1", 1.0, 1.0)).unwrap();
-        let b = d.insert(d.root(), 1, rect("b", 1.0, 1.0)).unwrap();
+        let b = d.insert(d.first_page(), 1, rect("b", 1.0, 1.0)).unwrap();
         let b1 = d.insert(b, 0, rect("b1", 1.0, 1.0)).unwrap();
         assert_eq!(draw_order(&d), vec![a, a1, b, b1]);
         d.get_mut(a).unwrap().visible = false;
@@ -375,7 +421,7 @@ mod tests {
         let mut d = Document::new(1);
         let mut a = NewNode::new(NodeKind::Frame, "A", kurbo::Size::new(200.0, 200.0));
         a.fills.push(fill());
-        let a = d.insert(d.root(), 0, a).unwrap();
+        let a = d.insert(d.first_page(), 0, a).unwrap();
         let g = d.insert(a, 0, NewNode::new(NodeKind::Group, "G", kurbo::Size::ZERO)).unwrap();
         let g1 = d.insert(g, 0, rect("g1", 10.0, 10.0)).unwrap();
         let n = d.insert(g, 1, NewNode::new(NodeKind::Group, "N", kurbo::Size::ZERO)).unwrap();
@@ -449,6 +495,35 @@ mod tests {
         d.get_mut(n1).unwrap().visible = false;
         assert_eq!(node_bounds(&d, g), Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
         assert_eq!(node_bounds(&d, n), world_bounds(&d, n), "no visible child: own box");
+    }
+
+    #[test]
+    fn pages_artboards_and_page_of() {
+        let (mut d, [a, g, g1, ..]) = grouped();
+        let p1 = d.first_page();
+        let p2 = d.insert(d.root(), 1, NewNode::new(NodeKind::Page, "P2", kurbo::Size::ZERO)).unwrap();
+        let mut b = NewNode::new(NodeKind::Frame, "B", kurbo::Size::new(200.0, 200.0));
+        b.fills.push(fill());
+        let b = d.insert(p2, 0, b).unwrap();
+        let x = d.insert(p2, 1, rect("x", 10.0, 10.0)).unwrap();
+        assert!(is_page(&d, p1) && is_page(&d, p2) && !is_page(&d, a) && !is_page(&d, d.root()));
+        assert!(is_page_or_root(&d, d.root()) && is_page_or_root(&d, p2) && !is_page_or_root(&d, g));
+        assert!(is_artboard(&d, a) && is_artboard(&d, b) && !is_artboard(&d, x) && !is_artboard(&d, p2));
+        assert_eq!([page_of(&d, g1), page_of(&d, a), page_of(&d, x), page_of(&d, p2)], [Some(p1), Some(p1), Some(p2), Some(p2)]);
+        assert_eq!(page_of(&d, d.root()), None);
+        assert!(!is_container(&d, p2) && !in_scope(&d, p2, None) && in_scope(&d, x, None));
+        // Each page is hit-tested on its own: the same point finds different layers.
+        assert_eq!(hit_test_in(&d, p2, Point::new(5.0, 5.0), 0.0), Some(x));
+        assert_eq!(hit_test_in(&d, p1, Point::new(5.0, 5.0), 0.0), Some(g1));
+        assert_eq!(hit_test(&d, Point::new(5.0, 5.0), 0.0), Some(g1), "the first page by default");
+        assert_eq!(select_target_in(&d, p2, Point::new(100.0, 1.0), 1.0, None, false), Some(b));
+        assert_eq!(draw_order_in(&d, p2), vec![b, x]);
+        assert!(!draw_order(&d).contains(&x));
+        // Snapping: only the page's own artboards and layers.
+        assert_eq!(snap::artboard_at_in(&d, p2, Point::new(50.0, 50.0)), Some(b));
+        assert_eq!(snap::artboard_at(&d, Point::new(50.0, 50.0)), Some(a));
+        let t = snap::collect_targets(&d, p2, &[], None);
+        assert_eq!(t.boxes.len(), 2, "B and x only");
     }
 
     #[test]

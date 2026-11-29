@@ -6,7 +6,7 @@ use rf_model::{Document, NodeId, NodeKind};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub id: NodeId,
-    /// 0 for children of the document root (artboards).
+    /// 0 for the children of the page (artboards).
     pub depth: usize,
     pub kind: NodeKind,
     pub name: String,
@@ -14,10 +14,11 @@ pub struct Row {
     pub locked: bool,
 }
 
-/// Every node except the root, depth-first, top-most (front) first at every level.
-pub fn rows(doc: &Document) -> Vec<Row> {
+/// Every node of page `page` (the page itself excluded), depth-first, top-most (front)
+/// first at every level.
+pub fn rows(doc: &Document, page: NodeId) -> Vec<Row> {
     let mut out = Vec::new();
-    let mut stack: Vec<(NodeId, usize)> = doc.children(doc.root()).iter().map(|id| (*id, 0)).collect();
+    let mut stack: Vec<(NodeId, usize)> = doc.children(page).iter().map(|id| (*id, 0)).collect();
     while let Some((id, depth)) = stack.pop() {
         let Some(n) = doc.get(id) else { continue };
         out.push(Row { id, depth, kind: n.kind, name: n.name.clone(), visible: n.visible, locked: n.locked });
@@ -42,6 +43,7 @@ pub fn kind_label(kind: NodeKind) -> &'static str {
         NodeKind::Line => "Line",
         NodeKind::Ellipse => "Ellipse",
         NodeKind::RegularPolygon => "Polygon",
+        NodeKind::Page => "Page",
     }
 }
 
@@ -58,7 +60,7 @@ mod tests {
     /// Artboard "A" (with rect "r" then ellipse "e" in front), then artboard "B" in front.
     fn doc() -> (Document, [NodeId; 4]) {
         let mut doc = Document::new(1);
-        let root = doc.root();
+        let root = doc.first_page();
         let mut a = NewNode::new(NodeKind::Frame, "A", Size::new(200.0, 200.0));
         a.fills = vec![fill()];
         let a = doc.insert(root, 0, a).unwrap();
@@ -81,9 +83,9 @@ mod tests {
     fn rows_are_top_most_first_with_depth() {
         let (doc, [a, r, e, b]) = doc();
         let got: Vec<(NodeId, usize, &str)> =
-            rows(&doc).iter().map(|row| (row.id, row.depth, kind_label(row.kind))).collect();
+            rows(&doc, doc.first_page()).iter().map(|row| (row.id, row.depth, kind_label(row.kind))).collect();
         assert_eq!(got, vec![(b, 0, "Frame"), (a, 0, "Frame"), (e, 1, "Ellipse"), (r, 1, "Rect")]);
-        assert_eq!(rows(&doc)[1].name, "A");
+        assert_eq!(rows(&doc, doc.first_page())[1].name, "A");
     }
 
     #[test]
@@ -117,6 +119,6 @@ mod tests {
         let mut ed = rf_editor::Editor::new(doc);
         ed.select_ids(&[r], false);
         assert_eq!(ed.selection(), [r], "hidden");
-        assert!(!rows(ed.doc()).iter().find(|row| row.id == r).unwrap().visible);
+        assert!(!rows(ed.doc(), ed.current_page()).iter().find(|row| row.id == r).unwrap().visible);
     }
 }

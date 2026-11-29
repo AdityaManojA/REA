@@ -10,7 +10,7 @@ fn doc(align: StrokeAlign) -> (Document, NodeId) {
     let mut s = Stroke::new(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), 10.0);
     s.align = align;
     n.strokes.push(s);
-    let id = d.insert(d.root(), 0, n).unwrap();
+    let id = d.insert(d.first_page(), 0, n).unwrap();
     (d, id)
 }
 

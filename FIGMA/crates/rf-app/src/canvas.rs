@@ -5,7 +5,7 @@
 
 use kurbo::{Point, Rect, Vec2};
 use rf_model::Document;
-use rf_scene::{draw_order, world_bounds, Viewport};
+use rf_scene::{draw_order_in, world_bounds, Viewport};
 
 use crate::input::{file_action, KeyIn, Mods};
 
@@ -39,9 +39,9 @@ pub fn zoom_to(view: &mut Viewport, canvas: Rect, zoom: f64) {
     }
 }
 
-/// Union of the world bounds of every visible node, if there is one.
-pub fn document_bounds(doc: &Document) -> Option<Rect> {
-    draw_order(doc).into_iter().filter_map(|id| world_bounds(doc, id)).reduce(|a, b| a.union(b))
+/// Union of the world bounds of every visible node of page `page`, if there is one.
+pub fn document_bounds(doc: &Document, page: rf_model::NodeId) -> Option<Rect> {
+    draw_order_in(doc, page).into_iter().filter_map(|id| world_bounds(doc, id)).reduce(|a, b| a.union(b))
 }
 
 /// A view showing all of `bounds` centred in `canvas`, `FIT_MARGIN_PX` from its edges where
@@ -162,17 +162,17 @@ mod tests {
     #[test]
     fn document_bounds_cover_visible_nodes_only() {
         let mut doc = Document::new(1);
-        let root = doc.root();
+        let root = doc.first_page();
         let mut a = NewNode::new(NodeKind::RoundedRectangle, "a", Size::new(10.0, 10.0));
         a.transform = kurbo::Affine::translate((5.0, 5.0));
         doc.insert(root, 0, a).unwrap();
         let mut b = NewNode::new(NodeKind::Ellipse, "b", Size::new(10.0, 10.0));
         b.transform = kurbo::Affine::translate((500.0, 500.0));
         let b = doc.insert(root, 1, b).unwrap();
-        assert_eq!(document_bounds(&doc), Some(Rect::new(5.0, 5.0, 510.0, 510.0)));
+        assert_eq!(document_bounds(&doc, root), Some(Rect::new(5.0, 5.0, 510.0, 510.0)));
         doc.get_mut(b).unwrap().visible = false;
-        assert_eq!(document_bounds(&doc), Some(Rect::new(5.0, 5.0, 15.0, 15.0)));
-        assert_eq!(document_bounds(&Document::new(1)), None);
+        assert_eq!(document_bounds(&doc, root), Some(Rect::new(5.0, 5.0, 15.0, 15.0)));
+        assert_eq!(document_bounds(&Document::new(1), root), None);
     }
 
     #[test]

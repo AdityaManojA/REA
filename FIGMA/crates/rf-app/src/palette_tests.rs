@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::PageCmd;
 use egui::{Event, RawInput};
 use rf_render::demo_document;
 
@@ -30,9 +31,17 @@ fn ids_are_unique_and_commands_need_what_they_act_on() {
     ids.dedup();
     assert_eq!(ids.len(), cmds.len());
     let ed = Editor::new(demo_document());
-    let enabled = |id: &str| cmds.iter().find(|c| c.id == id).unwrap().when.holds(&ed);
-    assert!(!enabled("edit.duplicate") && !enabled("edit.undo") && !enabled("align.distribute_h"));
-    assert!(enabled("edit.paste") && enabled("tool.rectangle"));
+    let enabled = |ed: &Editor, id: &str| cmds.iter().find(|c| c.id == id).unwrap().when.holds(ed);
+    assert!(!enabled(&ed, "edit.duplicate") && !enabled(&ed, "edit.undo") && !enabled(&ed, "align.distribute_h"));
+    assert!(enabled(&ed, "edit.paste") && enabled(&ed, "tool.rectangle"));
+    // Page commands; some need a second page.
+    for id in ["page.add", "page.duplicate", "page.delete", "page.prev", "page.next", "page.move_up", "page.move_down", "help.shortcuts"] {
+        assert!(cmds.iter().any(|c| c.id == id), "{id} is in the palette");
+    }
+    assert!(enabled(&ed, "page.add") && !enabled(&ed, "page.delete") && !enabled(&ed, "page.next"));
+    let mut ed = ed;
+    ed.add_page(None);
+    assert!(enabled(&ed, "page.delete") && enabled(&ed, "page.prev") && enabled(&ed, "page.move_up"));
 }
 
 #[test]
@@ -44,6 +53,7 @@ fn shortcuts() {
     assert_eq!(shortcut(KeyIn::Char('s'), m(true, false, true)), Some(PanelAction::SaveVersion));
     assert_eq!(shortcut(KeyIn::Char('s'), m(true, false, false)), None, "plain Ctrl+S saves");
     assert_eq!(shortcut(KeyIn::Char('k'), m(false, false, false)), None);
+    assert_eq!(shortcut(KeyIn::F1, m(false, false, false)), Some(PanelAction::Shortcuts));
 }
 
 /// Every user-triggerable action is in the table. Adding a variant to `Action` (or to the
@@ -108,14 +118,24 @@ fn table_covers_every_command() {
         }
         wanted.push(Action::Io(io));
     }
-    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll] {
+    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts] {
         wanted.push(Action::Panel(p));
     }
+    // Page commands on the current page; the per-page ones (a page row's menu) are not listed.
+    let pages = [PageCmd::Add, PageCmd::Duplicate(None), PageCmd::Delete(None), PageCmd::Prev, PageCmd::Next, PageCmd::Move(None, -1), PageCmd::Move(None, 1)];
+    for p in pages {
+        match p {
+            PageCmd::Add | PageCmd::Duplicate(_) | PageCmd::Delete(_) | PageCmd::Prev | PageCmd::Next | PageCmd::Move(..) | PageCmd::Go(_) => {}
+        }
+        wanted.push(Action::Page(p));
+    }
+    wanted.push(Action::AssistantAccess);
     for a in &wanted {
         // Exhaustive over `Action`: commands are listed, per-node edits are not.
         let command = match a {
             Action::File(_) | Action::Undo | Action::Redo | Action::Tool(_) | Action::ZoomOut | Action::ZoomIn | Action::Zoom100 | Action::Fit => true,
-            Action::Edit(_) | Action::Command(_) | Action::View(_) | Action::Panel(_) => true,
+            Action::Edit(_) | Action::Command(_) | Action::View(_) | Action::Panel(_) | Action::AssistantAccess => true,
+            Action::Page(p) => !matches!(p, PageCmd::Go(_) | PageCmd::Duplicate(Some(_)) | PageCmd::Delete(Some(_)) | PageCmd::Move(Some(_), _)),
             Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
             Action::Select { .. } | Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Rename { .. } => false,
             Action::SetGrid { .. } => false,
@@ -185,11 +205,11 @@ fn enter_runs_the_selected_enabled_command_and_esc_closes() {
     toggle(&ctx);
     assert!(is_open(&ctx));
     run_palette(&ctx, &ed, vec![]);
-    run_palette(&ctx, &ed, vec![Event::Text("duplicate".into())]);
-    // Nothing selected: Duplicate is disabled, so Enter runs nothing and closes.
+    run_palette(&ctx, &ed, vec![Event::Text("ungroup".into())]);
+    // Nothing selected: Ungroup is disabled, so Enter runs nothing and closes.
     assert_eq!(run_palette(&ctx, &ed, vec![key(Key::Enter)]), []);
     assert!(!is_open(&ctx));
-    let first = ed.doc().children(ed.doc().root())[0];
+    let first = ed.doc().children(ed.doc().first_page())[0];
     ed.select_ids(&[first], false);
     toggle(&ctx);
     run_palette(&ctx, &ed, vec![]);

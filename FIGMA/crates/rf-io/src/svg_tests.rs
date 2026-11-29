@@ -178,7 +178,7 @@ fn embedded_data_uri_images_become_image_fills() {
 /// A drawing without text, for export.
 fn drawing() -> Document {
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     let red = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
     let blue = Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
     #[allow(clippy::too_many_arguments)]
@@ -211,12 +211,12 @@ fn export_writes_shapes_groups_defs_opacity_and_blend() {
     props.weight = 700;
     t.props = NodeProps::Text(props);
     t.fills = vec![Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })];
-    d.insert(d.root(), d.children(d.root()).len(), t).unwrap();
+    d.insert(d.first_page(), d.children(d.first_page()).len(), t).unwrap();
     let png = png(2, 2, [9, 9, 9]);
     let img = d.add_image(image_blob_from_bytes(&png).unwrap()).unwrap();
     let mut r = NewNode::new(NodeKind::RoundedRectangle, "photo", Size::new(10.0, 10.0));
     r.fills = vec![Paint::Image(ImagePaint::new(img, ImageScaleMode::Fit))];
-    d.insert(d.root(), d.children(d.root()).len(), r).unwrap();
+    d.insert(d.first_page(), d.children(d.first_page()).len(), r).unwrap();
     let svg = export_svg(&d, &[], 1.0).unwrap();
     for want in [
         r#"viewBox="0 0 100 100""#,
@@ -239,7 +239,7 @@ fn export_writes_shapes_groups_defs_opacity_and_blend() {
     }
     assert!(roxmltree::Document::parse(&svg).is_ok(), "well-formed XML");
     // Only the given nodes; scale sets the size attributes.
-    let first = d.children(d.root())[1];
+    let first = d.children(d.first_page())[1];
     let one = export_svg(&d, &[first], 2.0).unwrap();
     assert!(one.contains(r#"width="80" height="60" viewBox="5 5 40 30""#), "{one}");
     assert!(!one.contains("<ellipse"));

@@ -18,7 +18,7 @@ fn doc_with_image(w: u32, h: u32) -> (Document, ImageId) {
     let id = d.add_image(blob).unwrap();
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "photo", Size::new(40.0, 20.0));
     n.fills = vec![Paint::Image(ImagePaint::new(id.clone(), ImageScaleMode::Fit)).with_style(0.5, true)];
-    d.insert(d.root(), 0, n).unwrap();
+    d.insert(d.first_page(), 0, n).unwrap();
     (d, id)
 }
 
@@ -162,7 +162,7 @@ fn clipboard_carries_the_images_its_nodes_use() {
 #[test]
 fn export_settings_round_trip_and_are_checked() {
     let mut d = Document::new(1);
-    let n = d.insert(d.root(), 0, NewNode::new(NodeKind::Frame, "f", Size::new(10.0, 10.0))).unwrap();
+    let n = d.insert(d.first_page(), 0, NewNode::new(NodeKind::Frame, "f", Size::new(10.0, 10.0))).unwrap();
     let settings = vec![ExportSetting::new(ExportFormat::Png, 2.0), ExportSetting { suffix: "-dark".into(), ..ExportSetting::new(ExportFormat::Svg, 1.0) }];
     d.get_mut(n).unwrap().export_settings = settings.clone();
     let back = document_from_str(&document_to_string(&d).unwrap()).unwrap();

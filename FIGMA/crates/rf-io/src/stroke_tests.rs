@@ -11,7 +11,7 @@ fn black() -> Paint {
 
 fn doc_with(s: Stroke) -> Document {
     let mut d = Document::new(1);
-    let root = d.root();
+    let root = d.first_page();
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(10.0, 10.0));
     n.strokes.push(s);
     d.insert(root, 0, n).unwrap();
@@ -19,7 +19,7 @@ fn doc_with(s: Stroke) -> Document {
 }
 
 fn first_stroke(d: &Document) -> Stroke {
-    d.get(d.children(d.root())[0]).unwrap().strokes[0].clone()
+    d.get(d.children(d.first_page())[0]).unwrap().strokes[0].clone()
 }
 
 #[test]

@@ -12,11 +12,11 @@ use rf_model::{
 
 use crate::{bad, IoError};
 
-/// SVG text for `ids` (their subtrees, in document order; empty = the whole document) over
+/// SVG text for `ids` (their subtrees, in document order; empty = the first page) over
 /// their visible bounds, `scale` times as large in its width and height attributes (the
 /// view box stays in world units). Hidden nodes are left out.
 pub fn export_svg(doc: &Document, ids: &[NodeId], scale: f64) -> Result<String, IoError> {
-    let tops: Vec<NodeId> = if ids.is_empty() { doc.children(doc.root()).to_vec() } else { ids.to_vec() };
+    let tops: Vec<NodeId> = if ids.is_empty() { doc.children(doc.first_page()).to_vec() } else { ids.to_vec() };
     let bounds = tops
         .iter()
         .filter(|id| doc.get(**id).is_some_and(|n| n.visible))
@@ -28,7 +28,7 @@ pub fn export_svg(doc: &Document, ids: &[NodeId], scale: f64) -> Result<String, 
         return Err(bad("invalid scale"));
     }
     let mut w = Writer { doc, defs: String::new(), body: String::new(), next: 0 };
-    for id in tops {
+    for &id in &tops {
         let parent = doc.get(id).and_then(|n| n.parent).and_then(|p| rf_scene::world_transform(doc, p)).unwrap_or(Affine::IDENTITY);
         w.node(id, parent, 1);
     }
@@ -44,7 +44,7 @@ pub fn export_svg(doc: &Document, ids: &[NodeId], scale: f64) -> Result<String, 
         num(bw),
         num(bh)
     );
-    if has_text(doc) {
+    if has_text(doc, &tops) {
         out.push_str("  <!-- Exported by rf. Fonts are not embedded: text uses the named families if installed. -->\n");
     }
     if !w.defs.is_empty() {
@@ -55,8 +55,17 @@ pub fn export_svg(doc: &Document, ids: &[NodeId], scale: f64) -> Result<String, 
     Ok(out)
 }
 
-fn has_text(doc: &Document) -> bool {
-    rf_scene::draw_order(doc).iter().any(|id| doc.get(*id).is_some_and(|n| matches!(n.props, NodeProps::Text(_))))
+/// True when a visible text node is among the exported subtrees.
+fn has_text(doc: &Document, tops: &[NodeId]) -> bool {
+    let mut stack = tops.to_vec();
+    while let Some(id) = stack.pop() {
+        let Some(n) = doc.get(id).filter(|n| n.visible) else { continue };
+        if matches!(n.props, NodeProps::Text(_)) {
+            return true;
+        }
+        stack.extend(n.children.iter().copied());
+    }
+    false
 }
 
 /// A number with at most 4 decimals, no trailing zeros.

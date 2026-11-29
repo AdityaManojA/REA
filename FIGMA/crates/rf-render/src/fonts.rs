@@ -259,7 +259,7 @@ mod tests {
             let mut n = NewNode::new(NodeKind::Text, "t", kurbo::Size::new(500.0, 60.0));
             n.props = NodeProps::Text(p.clone());
             n.fills = vec![Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })];
-            doc.insert(doc.root(), i, n).unwrap();
+            doc.insert(doc.first_page(), i, n).unwrap();
         }
         let mut l = TextLayouter::new();
         let mut scene = vello::Scene::new();

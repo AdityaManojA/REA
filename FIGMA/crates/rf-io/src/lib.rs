@@ -320,10 +320,46 @@ fn validate(doc: &Document) -> Result<(), IoError> {
     if seen.len() != doc.len() {
         return Err(bad("document contains nodes unreachable from the root"));
     }
+    validate_pages(doc)?;
     images::validate_images(doc)?;
     for id in seen {
         if let Some(missing) = doc.get(id).and_then(|n| n.image_refs().find(|i| doc.image(i).is_none())) {
             return Err(bad(format!("node {id:?}: image fill refers to missing image {}", missing.0.chars().take(40).collect::<String>())));
+        }
+    }
+    Ok(())
+}
+
+/// Pages: the root holds 1..=`MAX_PAGES` pages and nothing else; a page sits only under
+/// the root and has no geometry; only pages hold guides, at finite positions.
+fn validate_pages(doc: &Document) -> Result<(), IoError> {
+    let kids = doc.children(doc.root());
+    if kids.is_empty() {
+        return Err(bad("the document has no page"));
+    }
+    if kids.len() > rf_model::MAX_PAGES {
+        return Err(bad(format!("the document has {} pages; at most {} are allowed", kids.len(), rf_model::MAX_PAGES)));
+    }
+    let mut stack = vec![doc.root()];
+    while let Some(id) = stack.pop() {
+        let Some(n) = doc.get(id) else { continue };
+        stack.extend(n.children.iter().copied());
+        let page = n.kind == rf_model::NodeKind::Page;
+        let under_root = n.parent == Some(doc.root());
+        if under_root && !page {
+            return Err(bad(format!("node {id:?} sits directly under the root; only pages may")));
+        }
+        if page && !under_root {
+            return Err(bad(format!("page {id:?} is not directly under the root (pages cannot be nested)")));
+        }
+        if page && (n.transform != kurbo::Affine::IDENTITY || n.size != kurbo::Size::ZERO) {
+            return Err(bad(format!("page {id:?} must have no transform or size")));
+        }
+        if !n.guides.is_empty() && !page {
+            return Err(bad(format!("node {id:?}: only pages have guides")));
+        }
+        if n.guides.iter().any(|g| !g.position.is_finite()) {
+            return Err(bad(format!("page {id:?}: guide at a non-finite position")));
         }
     }
     Ok(())
@@ -367,10 +403,15 @@ pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Result<Vec<u8>, IoEr
     Ok(out)
 }
 
-/// Union of visual bounds (outline plus stroke extent) of all visible nodes (root
-/// excluded); `None` if there are none. Nodes inside an invisible ancestor are skipped.
+/// [`export_bounds_in`] the first page.
 pub fn export_bounds(doc: &Document) -> Option<Rect> {
-    rf_scene::draw_order(doc)
+    export_bounds_in(doc, doc.first_page())
+}
+
+/// Union of visual bounds (outline plus stroke extent) of all visible nodes of `page` (the
+/// page excluded); `None` if there are none. Nodes inside an invisible ancestor are skipped.
+pub fn export_bounds_in(doc: &Document, page: NodeId) -> Option<Rect> {
+    rf_scene::draw_order_in(doc, page)
         .into_iter()
         .filter_map(|id| rf_scene::visual_bounds(doc, id))
         .reduce(|a, b| a.union(b))
@@ -395,13 +436,13 @@ struct ClipboardRef<'a> {
     images: std::collections::BTreeMap<&'a rf_model::ImageId, &'a rf_model::ImageBlob>,
 }
 
-/// Clipboard text for the subtrees under `clip`'s root (top nodes in world space, as
+/// Clipboard text for the subtrees on `clip`'s first page (top nodes in world space, as
 /// `rf_editor::Editor::copy_selection` builds them):
 /// `{"format":"rf-clipboard","version":1,"nodes":[...]}`, nodes depth-first, the top ones
 /// with `"parent": null`.
 pub fn clipboard_to_string(clip: &Document) -> Result<String, IoError> {
     validate(clip)?;
-    let root = clip.root();
+    let root = clip.first_page();
     let mut nodes = Vec::new();
     let mut stack: Vec<NodeId> = clip.children(root).iter().rev().copied().collect();
     while let Some(id) = stack.pop() {
@@ -419,8 +460,9 @@ pub fn clipboard_to_string(clip: &Document) -> Result<String, IoError> {
 
 /// Reads clipboard text written by `clipboard_to_string`, with the same checks as loading a
 /// file plus the size and node caps. `Ok(None)` when the text is not rf clipboard data at
-/// all (plain text, other JSON); `Err` when it is but is invalid. The subtrees come back
-/// under the returned document's root, top nodes in world space.
+/// all (plain text, other JSON); `Err` when it is but is invalid. The subtrees come back on
+/// the returned document's only page, top nodes in world space. Payloads hold layers only,
+/// never pages (the same shape before and after pages existed).
 pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
     let ours = |s: &str| s.trim_start().starts_with(&format!("{{\"format\":\"{CLIPBOARD_TAG}\""));
     if s.len() > MAX_CLIPBOARD_BYTES {
@@ -448,6 +490,9 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
     if let Some(n) = nodes.iter().find(|n| !seen.insert(n.id)) {
         return Err(bad(format!("duplicate node id {:?}", n.id)));
     }
+    if let Some(n) = nodes.iter().find(|n| n.kind == rf_model::NodeKind::Page) {
+        return Err(bad(format!("clipboard data cannot hold a page ({:?})", n.id)));
+    }
     let root = NodeId { session: u32::MAX, seq: u32::MAX };
     if seen.contains(&root) {
         return Err(bad("reserved node id"));
@@ -474,6 +519,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         blend_mode: rf_model::BlendMode::Normal,
         export_settings: Vec::new(),
         layout_grid: None,
+        guides: Vec::new(),
     };
     nodes.push(root_node);
     let images = value.get("images").cloned().unwrap_or_else(|| serde_json::json!({}));

@@ -7,7 +7,7 @@ fn board() -> (Editor, NodeId) {
     let mut doc = Document::new(1);
     let mut a = NewNode::new(NodeKind::Frame, "A", Size::new(400.0, 300.0));
     a.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
-    let a = doc.insert(doc.root(), 0, a).unwrap();
+    let a = doc.insert(doc.first_page(), 0, a).unwrap();
     (Editor::new(doc), a)
 }
 
@@ -22,12 +22,12 @@ fn props(e: &Editor, id: NodeId) -> NodeProps {
 #[test]
 fn add_frame_on_canvas_is_an_artboard_inside_a_frame_it_nests() {
     let (mut e, a) = board();
-    let root = e.doc().root();
+    let root = e.doc().first_page();
     let f = e.add_frame(Rect::new(700.0, 500.0, 500.0, 400.0)).unwrap();
     let n = e.doc().get(f).unwrap();
     assert_eq!((n.kind, n.parent, n.name.as_str()), (NodeKind::Frame, Some(root), "Frame 1"));
     assert_eq!((n.fills.len(), n.strokes.len()), (1, 0), "white artboard");
-    assert!(is_top_level_frame(e.doc(), f));
+    assert!(rf_scene::is_artboard(e.doc(), f));
     assert_eq!(world_bounds(e.doc(), f), Some(Rect::new(500.0, 400.0, 700.0, 500.0)));
     assert_eq!(e.selection(), &[f]);
     // Inside artboard A: nested there, outlined, unfilled; inside that one: nested deeper.

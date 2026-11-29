@@ -1,6 +1,1 @@
 target/
-.runner/
-dist/
-build-log.txt
-run-log.txt
-graphify-out/

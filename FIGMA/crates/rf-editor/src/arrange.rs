@@ -6,7 +6,7 @@ use std::fmt;
 
 use kurbo::{Affine, Point, Rect, Vec2};
 use rf_model::{Document, NewNode, NodeId, NodeKind, NodeProps};
-use rf_scene::{is_top_level_frame, node_bounds, world_transform};
+use rf_scene::{is_artboard, is_page_or_root, node_bounds, world_transform};
 
 use crate::{invertible, numbered_suffix, subtree, Editor, Op, EPS};
 
@@ -71,6 +71,7 @@ pub(crate) fn clone_into(dst: &mut Document, src: &Document, src_id: NodeId, par
         (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
         c.export_settings = n.export_settings.clone();
         c.layout_grid = n.layout_grid;
+        c.guides = n.guides.clone();
     }
     for (i, child) in n.children.iter().enumerate() {
         // Cannot fail for a valid source; a lost child would still be recorded consistently.
@@ -161,12 +162,12 @@ impl Editor {
     }
 
     /// The box `align` aligns to: the parent container's bounds for one node (none at the
-    /// document root), else the union of the selection.
+    /// page), else the union of the selection.
     fn align_target(&self, ids: &[NodeId]) -> Option<Rect> {
         match ids {
             [] => None,
             [one] => {
-                let parent = self.doc.get(*one)?.parent.filter(|p| *p != self.doc.root())?;
+                let parent = self.doc.get(*one)?.parent.filter(|p| !is_page_or_root(&self.doc, *p))?;
                 node_bounds(&self.doc, parent)
             }
             _ => ids.iter().filter_map(|id| node_bounds(&self.doc, *id)).reduce(|a, b| a.union(b)),
@@ -348,7 +349,7 @@ impl Editor {
             Some(p) if ids.iter().all(|id| self.doc.get(*id).and_then(|n| n.parent) == Some(p)) => p,
             Some(_) => return Err(GroupError::DifferentParents),
         };
-        if ids.iter().any(|id| is_top_level_frame(&self.doc, *id)) {
+        if ids.iter().any(|id| is_artboard(&self.doc, *id)) {
             return Err(GroupError::Artboards);
         }
         let pw = world_transform(&self.doc, parent).filter(|a| invertible(*a)).ok_or(GroupError::Unavailable)?;
@@ -409,8 +410,8 @@ impl Editor {
         true
     }
 
-    /// The top-level selected subtrees as a clipboard document: copies (fresh ids) under its
-    /// root in document order, each top node with its world transform. None when nothing is
+    /// The top-level selected subtrees as a clipboard document: copies (fresh ids) on its
+    /// only page in document order, each top node with its world transform. None when nothing is
     /// selected.
     pub fn copy_selection(&self) -> Option<Document> {
         let mut ids = self.top_level_selection();
@@ -419,7 +420,7 @@ impl Editor {
         }
         ids.sort_by_cached_key(|id| path(&self.doc, *id));
         let mut clip = Document::new(0);
-        let root = clip.root();
+        let root = clip.first_page();
         for id in ids {
             let world = world_transform(&self.doc, id)?;
             let index = clip.children(root).len();
@@ -439,16 +440,16 @@ impl Editor {
         Some(clip)
     }
 
-    /// Pastes the subtrees under `clip`'s root (top nodes in world space, as from
+    /// Pastes the subtrees on `clip`'s first page (top nodes in world space, as from
     /// `copy_selection` or a validated clipboard) moved by `world_delta`, on top of the
-    /// artboard under the centre of where they land (else the document root). Fresh ids;
+    /// current page's artboard under the centre of where they land (else the current page). Fresh ids;
     /// default-numbered names get the next free number. One undo step; the pasted nodes are
     /// selected and returned (empty when nothing was pasted).
     pub fn paste(&mut self, clip: &Document, world_delta: Vec2) -> Vec<NodeId> {
         if self.busy() || !(world_delta.x.is_finite() && world_delta.y.is_finite()) {
             return Vec::new();
         }
-        let tops = clip.children(clip.root()).to_vec();
+        let tops = clip.children(clip.first_page()).to_vec();
         let Some(b) = tops.iter().filter_map(|id| node_bounds(clip, *id)).reduce(|a, b| a.union(b)) else {
             return Vec::new();
         };
