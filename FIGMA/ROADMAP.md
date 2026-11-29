@@ -1,0 +1,96 @@
+# rf roadmap to first release
+
+Goal for the first release: cover almost all of Figma Design's single-user editing
+features, plus developer handoff (inspect and code export), running fully offline.
+
+Out of scope: community, real-time collaboration, comments, cloud libraries, accounts,
+AI features, FigJam, Slides.
+
+Status key: **Done**, **In progress**, **Planned**. Effort: S (≤ 2 days), M (≤ 2 weeks),
+L (> 2 weeks) for one developer; estimates, not commitments.
+
+## Done
+
+| Area | Features |
+|---|---|
+| Canvas | Pan, zoom, fit, render on demand, artboards |
+| Shapes | Rectangle (corner radius), ellipse, line, text |
+| Editing | Select, marquee, move, resize, rotate, nudge, duplicate, delete, undo/redo |
+| Appearance | One solid fill and one stroke (colour, width) per node |
+| Text | Nine bundled font families, font picker, weight, italic, size, alignment, wrapping |
+| Interface | Toolbar, top bar, properties panel, layers list (select, hide, lock, rename) |
+| Files | Save and open `.rf`, PNG export, open a file passed on the command line |
+| Packaging | Icon, log file, software-graphics fallback, installer script, CI on Windows and Linux |
+
+## Wave 1 — daily-use basics
+
+| Feature | Effort | Status |
+|---|---|---|
+| Copy, cut, paste, paste in place | S | In progress |
+| Alt-drag duplicate | S | In progress |
+| Deep select, enter and exit groups, Tab between siblings | S | In progress |
+| Align and distribute | S | In progress |
+| Flip, aspect-ratio lock while resizing | S | In progress |
+| Bring forward, send backward, group, ungroup | S | In progress |
+| Zoom shortcuts | S | In progress |
+| Headless MCP server (`rf-mcp`) for AI assistants | M | In progress |
+| Gradients (linear, radial, angular), layer opacity, blend modes | M | Planned |
+| Multiple fills and strokes per node | S | Planned |
+| Text: line height, letter and paragraph spacing, case, underline, auto-resize modes | S | Planned |
+| Polygon, star and arc tools; per-corner radius | S | Planned |
+| Pages | S | Planned |
+
+## Wave 2 — precision and interchange
+
+| Feature | Effort | Status |
+|---|---|---|
+| Snapping, smart guides, distance labels | M | Planned |
+| Rulers, user guides, layout grids | M | Planned |
+| Stroke options: inside/centre/outside, dashes, caps, joins, arrowheads, per-side | M | Planned |
+| Image import and image fills (fill, fit, crop, tile) | M | Planned |
+| SVG import as editable vectors; SVG export | M | Planned |
+| Export settings per node: scales, JPG, PDF | M | Planned |
+| Find and replace, quick-actions palette, local version snapshots | S | Planned |
+| Live MCP server inside the app (edits appear on the canvas) | M | Planned |
+
+## Wave 3 — structure and vectors
+
+| Feature | Effort | Status |
+|---|---|---|
+| Nested frames, clip content, reparenting by drag, sections | M | Planned |
+| Constraints | S | Planned |
+| Pen tool and point editing | M | Planned |
+| Boolean operations (union, subtract, intersect, exclude) | M | Planned |
+| Masks | M | Planned |
+| Drop shadow, inner shadow, layer blur, background blur | M–L | Planned |
+| On-canvas text editing with a caret; mixed styles in one text layer | L | Planned |
+
+## Wave 4 — layout system and reuse
+
+| Feature | Effort | Status |
+|---|---|---|
+| Auto layout (direction, gap, padding, hug/fill/fixed, wrap, min/max) | L | Planned |
+| Colour, text and effect styles | M | Planned |
+| Components, instances, overrides, variants | L | Planned |
+| Variables with modes | L | Planned |
+
+## Wave 5 — developer handoff ("code")
+
+| Feature | Effort | Status |
+|---|---|---|
+| Inspect panel: sizes, spacing, colours, typography of the selection | M | Planned |
+| Copy as CSS; copy as SVG | S | Planned |
+| Code export for a frame (HTML and CSS) | M | Planned |
+| Prototype links between frames with a click-through preview | L | Planned |
+
+## Lowest priority
+
+Vector networks, variable-width strokes, pencil and brush tools, glass, noise and texture
+effects, video fills, a `.fig` importer (undocumented format; legal question open),
+scripting and plugins.
+
+## Known technical risks
+
+- Shadows and blur need a different renderer path: the renderer in use has no filters.
+- The boolean-operations library is early beta and its repository is archived.
+- Auto layout, components and on-canvas text editing are each large pieces of custom work.
