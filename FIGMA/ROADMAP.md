@@ -127,11 +127,17 @@ Quick wins first, then inspect and code export.
 | Feature | Effort | Status | Reference |
 |---|---|---|---|
 | Figma REST API file JSON import (documented public format) | M | Planned | `craft-figma-rest` |
-| `.fig` import, best effort | L | Planned; legal question open, decide before starting | `craft-fig`, `craft-kiwi` (clean-room) |
+| `.fig` import, read-only, best effort (after the REST JSON import) | L | Planned; approach decided (see below) | `craft-fig`, `craft-kiwi` (clean-room) |
 | Sketch import | M | Planned | `craft-sketch` |
 | Penpot import and export | M | Planned | `craft-penpot` |
 | Fuller SVG import (text, clip paths, masks, filters, patterns) | M | Planned | `craft-svg`, VectorCraft `crates/svg` |
 | EPS, AI (PDF-compatible), DXF, EMF/WMF, PSD, Affinity import | L | Planned | `craft-eps`, `craft-ps`, `craft-dxf`, `craft-metafile`, `craft-psd`, `craft-affinity` |
+
+`.fig` approach (decided 2026-11-30; rf stays open source): read only, never write `.fig`;
+written from files we saved ourselves, without inspecting Figma's app, and kept separate
+from the REA desktop-shell analysis; no Figma code, schema files or docs copied; "Figma" not
+used in rf's name or branding, with a "not affiliated with Figma, Inc." note beside the
+feature. Expect the format to change without notice.
 
 ## Wave 9 — polish before release
 
@@ -176,4 +182,4 @@ documentation, one case per documented rule; a generated menu-coverage checklist
 - Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
 - Boolean operations use `i_overlay` on flattened outlines; the result's curves are refitted, so a boolean of curves is close to, not exactly, the original curves (within about 0.02 units). Planned fix: `linesweeper` (wave 5).
 - Prototyping (wave 6) is the largest remaining piece: a presenter, an animation engine and a model for interactions.
-- `.fig` import needs a legal decision before work starts.
+- `.fig` is an unstable internal format; the importer will need upkeep when Figma changes it.
