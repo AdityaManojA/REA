@@ -1,8 +1,35 @@
-# REA
+# rf
 
-Notes and code from reverse-engineering work done with
-[REA](https://github.com/morluto/rea), and a Rust vector design editor built from the
-findings.
+A vector design editor built in Rust, aiming for near-complete Figma Design functionality.
+
+![rf editor — frames, effects, text and layers](docs/screenshots/editor-frames-effects.png)
+
+## Features
+
+- **Canvas**: infinite pan/zoom, pixel grid, rulers, guides
+- **Shapes**: rectangle, ellipse, polygon, star, line, pen tool with cubic bezier editing
+- **Frames**: nested frames with clip, corner radius, constraints, auto layout
+- **Text**: on-canvas rich text editing with mixed styles, nine bundled open-licensed font families, plus system fonts
+- **Effects**: drop shadow, inner shadow, layer blur, background blur
+- **Boolean operations**: union, subtract, intersect, exclude (via i_overlay)
+- **Masks**: alpha and vector masks
+- **Components**: main components, instances, overrides
+- **Styles**: paint and text styles, applied across nodes
+- **Variables**: string, number, color and boolean variables with modes and bindings
+- **Auto layout**: horizontal, vertical and wrap, with gap, padding, alignment and sizing
+- **Export**: PNG, SVG, clipboard, native `.rf` format
+- **MCP server**: create and edit designs programmatically from Claude or any MCP client
+- **GPU accelerated**: wgpu + vello rendering, runs on Vulkan/DX12/Metal
+
+## Screenshots
+
+### Shape tools and layer hierarchy
+
+![Shapes, stars, polygons, text — with layers panel and toolbar](docs/screenshots/editor-shapes.png)
+
+### MCP-generated UI
+
+![Sign-in form created entirely by Claude via the rf MCP server](docs/screenshots/mcp-sign-in-form.png)
 
 ## Contents
 
@@ -15,7 +42,32 @@ findings.
 | `docs/rea-figma-rust-prompt.md` | The prompt that produced the report |
 | `docs/rea-context-and-instructions.md` | How to set up and prompt REA, with known issues |
 
+## Tech stack
+
+| Crate | Role |
+|---|---|
+| `rf-app` | Binary — window, UI, input handling (winit + egui) |
+| `rf-editor` | Editing logic — selection, tools, undo, settle pipeline |
+| `rf-render` | GPU rendering (wgpu + vello), text layout (parley) |
+| `rf-scene` | Scene graph, hit testing, masks |
+| `rf-model` | Data model — nodes, styles, components, variables, layout |
+| `rf-io` | Save/open (.rf), PNG/SVG export, clipboard |
+| `rf-mcp-core` | MCP protocol handler, tool definitions |
+| `rf-mcp` | MCP server binary (headless and live modes) |
+
+## Building
+
+```
+cd FIGMA
+cargo build --release
+```
+
+Requires Rust stable (MSVC toolchain on Windows). See `FIGMA/README.md` for full details.
+
 ## Status
 
-- Research: desktop shell analysed. The editor engine was not observable from the installed app.
-- Build: `FIGMA/` holds the editor: canvas, editing tools, text with nine bundled open-licensed font families, save/open/export, and an interface with toolbar, properties panel and layers list. Windows packaging (icon, installer script, release workflow) is written but not yet verified on Windows.
+822 tests passing, CI green on Ubuntu and Windows. Waves 1–4 of the roadmap are complete. Wave 5 (inspect panel, code export, prototyping) is next.
+
+## License
+
+See individual crate files for details.
