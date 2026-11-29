@@ -95,14 +95,15 @@ fn speaks_mcp_over_stdio() {
     let tools = list["result"]["tools"].as_array().unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(
-        names,
-        [
-            "add_page", "arrange", "batch", "boolean", "create", "delete", "doc_summary", "duplicate", "export", "export_png",
-            "get_nodes", "get_selection", "get_tree", "import_svg", "list_pages", "render", "repeat", "save", "set_page",
-            "set_selection", "undo_redo", "update"
-        ]
-    );
+    let mut expected: Vec<&str> = rf_mcp_core::list_tools(rf_mcp_core::Mode::Headless).iter().map(|t| t.name).collect();
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    let core = [
+        "add_page", "arrange", "batch", "boolean", "create", "delete", "doc_summary", "duplicate", "export", "export_png",
+        "get_nodes", "get_selection", "get_tree", "import_svg", "list_pages", "render", "repeat", "save", "set_page",
+        "set_selection", "undo_redo", "update",
+    ];
+    assert!(core.iter().all(|n| names.contains(n)), "every core tool is offered");
     let tool = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap().clone();
     assert_eq!(tool("get_tree")["annotations"]["readOnlyHint"], true);
     assert_eq!(tool("delete")["annotations"]["destructiveHint"], true);

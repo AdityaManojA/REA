@@ -75,7 +75,9 @@ impl Editor {
         self.leave_sessions();
         let root = self.doc.root();
         let index = self.doc.children(root).iter().position(|c| *c == id)? + 1;
-        let copy = self.copy_subtree(id, root, index, Affine::IDENTITY)?;
+        let mut map = crate::arrange::IdMap::new();
+        let copy = self.copy_subtree(id, root, index, Affine::IDENTITY, &mut map)?;
+        crate::arrange::retarget(&mut self.doc, &map);
         if let Some(n) = self.doc.get_mut(copy) {
             n.name = format!("{} copy", n.name);
         }

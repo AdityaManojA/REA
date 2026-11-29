@@ -280,7 +280,7 @@ impl App {
             self.input.end_text_edit();
         }
         let ed = &mut self.input.editor;
-        if !matches!(action, Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture | Action::TextStyle { .. }) {
+        if !matches!(action, Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture | Action::TextStyle { .. } | Action::LayoutEdit(_)) {
             self.props.end(ed);
         }
         match action {
@@ -332,10 +332,17 @@ impl App {
             Action::Panel(a) => return self.panel(a),
             Action::SetGrid { id, grid } => _ = ed.set_layout_grid(id, grid),
             Action::Structure(e) => _ = e.apply(ed),
-            Action::LayoutEdit(e) => _ = e.apply(ed),
+            Action::LayoutEdit(e) => {
+                let dragging = e.dragging();
+                self.props.session(ed, dragging, |ed| _ = e.apply(ed));
+            }
             Action::StyleEdit(e) => _ = e.apply(ed),
-            Action::ComponentEdit(e) => _ = e.apply(ed),
-            Action::VariableEdit(e) => _ = e.apply(ed),
+            Action::ComponentEdit(e) => {
+                // Instances are placed at the centre of the view.
+                let centre = self.input.view.screen_to_world(self.canvas.center());
+                self.input.notice = e.apply(ed, centre).err().map(|e| e.to_string());
+            }
+            Action::VariableEdit(e) => self.input.notice = e.apply(ed).err().map(|e| format!("Variables: {e}")),
             Action::Io(cmd) => return self.run_io(cmd),
             Action::AssistantAccess => return self.toggle_assistant(),
             Action::Page(cmd) => return self.page_cmd(cmd),
@@ -378,6 +385,10 @@ impl App {
         };
         self.props.sync(&self.input.editor);
         self.input.sync_page_view();
+        // An edit the editor refused (inside an instance, a component containing itself).
+        if let Some(why) = self.input.editor.take_refusal() {
+            self.input.notice = Some(why);
+        }
         let focus_text = std::mem::take(&mut self.input.focus_text);
         let (overlay, labels) = self.input.overlay_and_labels();
         let marks = rulers::Marks {
@@ -386,6 +397,7 @@ impl App {
             origin: self.input.ruler_origin(),
             selection: self.input.editor.selection_bounds(),
             labels,
+            drop_hint: self.input.layout_drop_hint(),
         };
         let model = ui::Model {
             editor: &self.input.editor,

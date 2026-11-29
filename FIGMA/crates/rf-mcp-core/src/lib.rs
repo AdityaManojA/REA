@@ -44,6 +44,11 @@ pub use render::{render_rgba, BackendChoice};
 pub use repeat::{RepeatOverride, RepeatParams, Repeated, MAX_REPEAT};
 pub use reply::ReplyMode;
 pub use shapes::{BooleanOp, BooleanOut, BooleanParams};
+pub use styles::{
+    CreateStyleParams, DeleteStyleParams, ListStylesParams, SlotIo, StyleCreated, StyleDeleted, StyleKindIo, StyleOut, StyleRefsIn, StyleRefsOut, StyleUpdated,
+    StylesOut, TextStyleIo, UpdateStyleParams,
+};
+pub use layout::{CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo};
 pub use text_runs::TextRun;
 pub use types::*;
 
@@ -651,6 +656,15 @@ impl Ctx<'_> {
             .map_err(|e| ToolError::new(format!("the edit would make the document invalid: {e}"), "change the values and retry"))
     }
 
+    /// An edit the editor refused (a structure change inside an instance, a component that
+    /// would contain itself) as an error.
+    fn refused(&mut self) -> ToolResult<()> {
+        match self.ed.take_refusal() {
+            Some(why) => err(why, "edit the main component or detach the instance; get_nodes shows `component`"),
+            None => Ok(()),
+        }
+    }
+
     /// Runs `f` as one labelled undo step; any error (or an invalid result) rolls it back.
     /// Inside an open group (a batch) it simply joins that group.
     fn edit<T>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> ToolResult<T>) -> ToolResult<T> {
@@ -665,7 +679,7 @@ impl Ctx<'_> {
             return err("the editor is busy", "retry the call");
         }
         self.in_group = true;
-        let r = f(self).and_then(|v| self.check_valid().map(|()| v));
+        let r = f(self).and_then(|v| self.refused().map(|()| v)).and_then(|v| self.check_valid().map(|()| v));
         self.in_group = false;
         match r {
             Ok(v) => {
@@ -819,6 +833,7 @@ impl Ctx<'_> {
             mask: n.is_mask,
             constraints: (n.parent.is_some() && n.kind != NodeKind::Page).then(|| structure::constraints_out(n.constraints)),
             effects: effects::effects_out(&n.effects),
+            styles: styles::refs_out(&n.style_refs),
             sides: match n.props {
                 NodeProps::RegularPolygon { sides } => Some(sides),
                 _ => None,
@@ -835,6 +850,10 @@ impl Ctx<'_> {
             line,
             visible: n.visible,
             locked: n.locked,
+            component: components::component_out(n),
+            overrides: components::overrides_out(n),
+            layout: n.layout.as_ref().map(layout::layout_out),
+            item: layout::item_out(&*self.ed, id),
         })
     }
 
@@ -882,6 +901,7 @@ impl Ctx<'_> {
         let blend = p.blend_mode.map(paints::blend_to_model);
         let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
         let effects = effects::effects_param(&p.effects)?;
+        layout::check(p.layout.as_ref(), p.item.as_ref())?;
         let kind = p.kind;
         let is_line = kind == CreateKind::Line;
         let box_fields = [("x", p.x), ("y", p.y), ("w", p.w), ("h", p.h)];
@@ -1008,6 +1028,7 @@ impl Ctx<'_> {
             if let Some(r) = inner_ratio {
                 s.ed.set_star_ratio(r);
             }
+            layout::apply(s.ed, id, p.layout.as_ref().map(Some), p.item.as_ref())?;
             let n = s.doc().get(id).expect("just created");
             Ok(Created {
                 id: format_id(id),
@@ -1031,7 +1052,13 @@ impl Ctx<'_> {
         let opacity = paints::opacity_param(p.opacity)?;
         let blend = p.blend_mode.map(paints::blend_to_model);
         let effects = effects::effects_param(&p.effects)?;
+        layout::check(p.layout.as_ref().and_then(Option::as_ref), p.item.as_ref())?;
         let name = p.name.as_deref().map(check_name).transpose()?;
+        if let Some(st) = &p.style {
+            let has_fills = p.fill.is_some() || p.fills.is_some();
+            let has_strokes = p.stroke.is_some() || p.strokes.is_some();
+            self.check_style_conflicts(st, has_fills, has_strokes, p.effects.is_some(), p.text.as_ref())?;
+        }
         let node = self.doc().get(id).expect("checked").clone();
         let text = match (&p.text, &node.props) {
             (Some(t), NodeProps::Text(old)) => Some(merge_text(old, t)?),
@@ -1066,11 +1093,14 @@ impl Ctx<'_> {
             || stroke.is_some()
             || opacity.is_some()
             || blend.is_some()
+            || p.style.is_some()
+            || p.layout.is_some()
+            || p.item.is_some()
             || text.is_some();
         if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() {
             return err(
                 "nothing to update",
-                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text",
+                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item",
             );
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
@@ -1082,6 +1112,9 @@ impl Ctx<'_> {
             let mut notes = Vec::new();
             if p.locked == Some(false) {
                 s.ed.set_locked(id, false);
+            }
+            if let Some(st) = &p.style {
+                s.apply_style_refs(id, st)?;
             }
             s.select(&[id]);
             if let Some(r) = rotation {
@@ -1158,6 +1191,7 @@ impl Ctx<'_> {
             if let Some(n) = name.clone() {
                 s.ed.rename(id, n);
             }
+            layout::apply(s.ed, id, p.layout.as_ref().map(Option::as_ref), p.item.as_ref())?;
             if let Some(v) = p.visible {
                 s.ed.set_visible(id, v);
             }

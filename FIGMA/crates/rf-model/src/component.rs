@@ -12,9 +12,11 @@
 //! Out of scope for the first version: variants and component properties, pushing overrides
 //! to the main, structure edits inside an instance, inner geometry overrides, libraries.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
-use crate::NodeId;
+use crate::{Document, Node, NodeId};
 
 /// What a frame is in the component system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,6 +61,78 @@ pub enum OverrideField {
 /// Overrides are kept sorted with no duplicates.
 pub fn valid_overrides(o: &[OverrideField]) -> bool {
     o.windows(2).all(|w| w[0] < w[1])
+}
+
+/// `id` and its ancestors, nearest first.
+fn self_and_ancestors(doc: &Document, id: NodeId) -> impl Iterator<Item = &Node> {
+    std::iter::successors(doc.get(id), move |n| n.parent.and_then(|p| doc.get(p)))
+}
+
+/// True for an instance root (outer or nested).
+pub fn is_instance(n: &Node) -> bool {
+    matches!(n.link, Some(ComponentLink::Instance { .. }))
+}
+
+/// True when `id` is an instance or inside one: its fields mirror a main component and its
+/// children cannot be added, removed or reordered by hand.
+pub fn in_instance(doc: &Document, id: NodeId) -> bool {
+    self_and_ancestors(doc, id).any(is_instance)
+}
+
+/// The outer instance `id` belongs to: the nearest instance (itself or an ancestor) that
+/// is not itself a copy inside another instance. Sync rebuilds instances from there.
+pub fn outer_instance(doc: &Document, id: NodeId) -> Option<NodeId> {
+    self_and_ancestors(doc, id).find(|n| is_instance(n) && n.origin.is_none()).map(|n| n.id)
+}
+
+/// The node `id` mirrors: an outer instance's main component, else its origin.
+pub fn source_of(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let n = doc.get(id)?;
+    match (n.origin, n.link) {
+        (Some(o), _) => Some(o),
+        (None, Some(ComponentLink::Instance { main })) => Some(main),
+        _ => None,
+    }
+}
+
+/// The main components `id` is in (itself included), nearest first.
+pub fn enclosing_mains(doc: &Document, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    self_and_ancestors(doc, id).filter(|n| n.link == Some(ComponentLink::Main)).map(|n| n.id)
+}
+
+/// The main components whose instances `id`'s subtree holds (`id` itself included).
+pub fn used_mains(doc: &Document, id: NodeId) -> BTreeSet<NodeId> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![id];
+    while let Some(cur) = stack.pop() {
+        let Some(n) = doc.get(cur) else { continue };
+        if let Some(ComponentLink::Instance { main }) = n.link {
+            out.insert(main);
+        }
+        stack.extend(n.children.iter().copied());
+    }
+    out
+}
+
+/// True when main component `from` is `target` or holds (through instances, at any
+/// depth) an instance of `target`.
+pub fn main_reaches(doc: &Document, from: NodeId, target: NodeId) -> bool {
+    let (mut seen, mut stack) = (BTreeSet::new(), vec![from]);
+    while let Some(m) = stack.pop() {
+        if m == target {
+            return true;
+        }
+        if seen.insert(m) {
+            stack.extend(used_mains(doc, m));
+        }
+    }
+    false
+}
+
+/// True when an instance of `main` placed under `parent` would make a component contain
+/// itself (directly or through nested instances).
+pub fn would_cycle(doc: &Document, main: NodeId, parent: NodeId) -> bool {
+    enclosing_mains(doc, parent).any(|e| main_reaches(doc, main, e))
 }
 
 #[cfg(test)]

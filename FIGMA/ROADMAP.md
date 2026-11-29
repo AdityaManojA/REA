@@ -73,10 +73,10 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 
 | Feature | Effort | Status |
 |---|---|---|
-| Auto layout (direction, gap, padding, hug/fill/fixed, wrap, min/max) | L | Planned |
-| Colour, text and effect styles | M | Planned |
-| Components, instances, overrides, variants | L | Planned |
-| Variables with modes | L | Planned |
+| Auto layout (direction, gap, padding, hug/fill/fixed, wrap, min/max) | L | Done (nested, absolute children, text hug, Shift+A wrap, drag to reorder, live resize preview, MCP `layout` / `item`; groups, vectors and rotated layers keep their size; wrap horizontal only) |
+| Colour, text and effect styles | M | Done (paint, text and effect styles in the file; the Local styles list groups by `/` and creates, renames, edits and deletes; a picker beside Fill, Stroke, Text and Effects; editing a style updates every user on every page in one undo step, a manual edit of a linked property detaches it; MCP `list_styles`, `create_style`, `update_style`, `delete_style` and `style` on update) |
+| Components, instances, overrides, variants | L | Done (main components, instances on any page synced in one undo step, overrides, nested instances, detach, swap, reset, Assets list, MCP tools; minimal variants: "Prop=Value" mains in a set frame with a dropdown per property); component properties planned |
+| Variables with modes | L | Done (colour, number, string and boolean variables in collections with modes; bind solid fill and stroke colours, width, height, gap, padding, corner radius, opacity, stroke width, font size, text and visibility; a mode per frame, inherited by what is inside; Variables window; MCP tools; no aliases between variables, no opacity or number units, no variable-driven prototypes) |
 
 ## Wave 5 — developer handoff ("code")
 

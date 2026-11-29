@@ -75,6 +75,7 @@ fn table_covers_every_command() {
     edits.extend(axes.map(EditCmd::Distribute));
     edits.extend(rf_editor::BoolOp::ALL.map(EditCmd::Boolean));
     edits.extend([EditCmd::Mask, EditCmd::Flatten, EditCmd::OutlineStroke]);
+    edits.extend([EditCmd::CreateComponent, EditCmd::Detach, EditCmd::GoToMain, EditCmd::ResetOverrides]);
     // Exhaustive: a new variant of any of these enums must be listed above.
     for t in tools {
         match t {
@@ -90,6 +91,7 @@ fn table_covers_every_command() {
         match e {
             EditCmd::Align(_) | EditCmd::Distribute(_) | EditCmd::Flip(_) | EditCmd::Order(_) | EditCmd::Group | EditCmd::Ungroup | EditCmd::Duplicate | EditCmd::Delete => {}
             EditCmd::Boolean(_) | EditCmd::Mask | EditCmd::Flatten | EditCmd::OutlineStroke => {}
+            EditCmd::CreateComponent | EditCmd::Detach | EditCmd::GoToMain | EditCmd::ResetOverrides => {}
         }
     }
     for v in views {
@@ -121,7 +123,7 @@ fn table_covers_every_command() {
         }
         wanted.push(Action::Io(io));
     }
-    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts] {
+    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts, PanelAction::Variables] {
         wanted.push(Action::Panel(p));
     }
     // Page commands on the current page; the per-page ones (a page row's menu) are not listed.

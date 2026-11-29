@@ -166,7 +166,7 @@ impl Editor {
 
     /// Moves `id` (with its subtree) to child `index` of `parent` with local transform
     /// `local`; applied, returned as a remove and an insert op.
-    fn relocate(&mut self, id: NodeId, parent: NodeId, index: usize, local: Affine) -> Vec<Op> {
+    pub(crate) fn relocate(&mut self, id: NodeId, parent: NodeId, index: usize, local: Affine) -> Vec<Op> {
         let Some(old_parent) = self.doc.get(id).and_then(|n| n.parent) else { return Vec::new() };
         let Some(old_index) = self.doc.children(old_parent).iter().position(|c| *c == id) else { return Vec::new() };
         let Ok(removed) = self.doc.remove(id) else { return Vec::new() };

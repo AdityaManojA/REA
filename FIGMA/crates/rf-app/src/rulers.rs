@@ -10,6 +10,8 @@ use rf_scene::Viewport;
 use crate::input::{Label, LabelKind, ViewOpts, RULER_PX};
 
 const BG: Color32 = Color32::from_rgb(36, 36, 38);
+/// The auto-layout insertion line (the selection blue).
+const DROP: Color32 = Color32::from_rgb(24, 119, 242);
 const TICK: Color32 = Color32::from_rgb(110, 110, 116);
 const NUMBER: Color32 = Color32::from_rgb(160, 160, 166);
 const EXTENT: Color32 = Color32::from_rgba_premultiplied(24, 60, 121, 128);
@@ -29,6 +31,8 @@ pub struct Marks {
     /// World bounds of the selection, highlighted on the rulers.
     pub selection: Option<kurbo::Rect>,
     pub labels: Vec<Label>,
+    /// Where moved layers would go in an auto-layout frame: an insertion line (world).
+    pub drop_hint: Option<kurbo::Rect>,
 }
 
 impl Default for Marks {
@@ -39,6 +43,7 @@ impl Default for Marks {
             origin: Point::ZERO,
             selection: None,
             labels: Vec::new(),
+            drop_hint: None,
         }
     }
 }
@@ -79,6 +84,12 @@ pub fn ticks(lo: f64, hi: f64, step: f64) -> Vec<(f64, bool)> {
 
 /// Paints the labels and, when shown, both rulers inside `canvas`.
 pub fn paint(p: &Painter, canvas: Rect, m: &Marks) {
+    if let Some(r) = m.drop_hint {
+        // At least 2 px thick, whatever the zoom.
+        let s = m.view.to_affine().transform_rect_bbox(r);
+        let (c, half) = (Pos2::new(s.center().x as f32, s.center().y as f32), egui::vec2((s.width() as f32).max(2.0) / 2.0, (s.height() as f32).max(2.0) / 2.0));
+        p.rect_filled(Rect::from_center_size(c, half * 2.0), 1.0, DROP);
+    }
     for l in &m.labels {
         label(p, &m.view, l);
     }

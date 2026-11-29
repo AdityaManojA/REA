@@ -519,6 +519,10 @@ mod stroke_options;
 mod pages;
 mod structure;
 mod effects;
+mod styles;
+mod variables;
+mod components;
+mod layout;
 
 // ---- appearance: fill / stroke lists, layer opacity, blend ----
 

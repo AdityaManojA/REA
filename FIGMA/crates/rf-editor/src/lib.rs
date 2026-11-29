@@ -28,12 +28,19 @@ use rf_scene::{draw_order_in, hit_test_in, is_artboard, is_page_or_root, node_bo
 
 mod arrange;
 mod effects;
+mod layout;
 mod pages;
 mod refs;
 mod restore;
 mod settle;
 mod structure;
+mod styles;
 mod text_edit;
+pub use styles::{check_style_name, value_of, StyleError, StyleSlot};
+mod variables;
+pub use variables::{default_value as default_variable_value, mode_of, VariableError};
+mod components;
+pub use components::ComponentError;
 pub use text_edit::TextSel;
 pub use arrange::{AlignMode, Axis, GroupError, ZOrder};
 mod boolean;
@@ -130,10 +137,13 @@ enum Op {
     SetStructure { node: NodeId, old: structure::Structure, new: structure::Structure },
     /// Every field of a node except its id, parent and children (wave 4: styles, variables,
     /// instance sync and the reference fields).
-    #[cfg_attr(not(test), allow(dead_code, reason = "made by the wave-4 settle stages and commands; remove when the first one lands"))]
     SetNode { old: Box<Node>, new: Box<Node> },
+    /// A node's style references (detaching a style).
+    SetStyleRefs { node: NodeId, old: rf_model::StyleRefs, new: rf_model::StyleRefs },
     /// The document's styles and variable collections as a whole.
     SetDocData { old: Box<rf_model::DocData>, new: Box<rf_model::DocData> },
+    /// A frame's auto layout and a node's layout-item settings (wave 4, part 1).
+    SetLayout { node: NodeId, old: layout::LayoutState, new: layout::LayoutState },
 }
 
 impl Op {
@@ -154,7 +164,9 @@ impl Op {
             Op::SetEffects { node, new, .. } => effects::set(doc, *node, new),
             Op::SetStructure { node, new, .. } => structure::set_structure(doc, *node, *new),
             Op::SetNode { new, .. } => set_node(doc, new),
+            Op::SetStyleRefs { node, new, .. } => set_style_refs(doc, *node, *new),
             Op::SetDocData { new, .. } => *doc.data_mut() = (**new).clone(),
+            Op::SetLayout { node, new, .. } => layout::set_state(doc, *node, *new),
         }
     }
 
@@ -175,7 +187,9 @@ impl Op {
             Op::SetEffects { node, old, .. } => effects::set(doc, *node, old),
             Op::SetStructure { node, old, .. } => structure::set_structure(doc, *node, *old),
             Op::SetNode { old, .. } => set_node(doc, old),
+            Op::SetStyleRefs { node, old, .. } => set_style_refs(doc, *node, *old),
             Op::SetDocData { old, .. } => *doc.data_mut() = (**old).clone(),
+            Op::SetLayout { node, old, .. } => layout::set_state(doc, *node, *old),
         }
     }
 
@@ -189,7 +203,9 @@ impl Op {
             (Op::SetProps { node: n, new: dst, .. }, Op::SetProps { node, new, .. }) if node == n => *dst = new.clone(),
             (Op::SetEffects { node: n, new: dst, .. }, Op::SetEffects { node, new, .. }) if node == n => *dst = new.clone(),
             (Op::SetNode { new: dst, .. }, Op::SetNode { new, .. }) if new.id == dst.id => *dst = new.clone(),
+            (Op::SetStyleRefs { node: n, new: dst, .. }, Op::SetStyleRefs { node, new, .. }) if node == n => *dst = *new,
             (Op::SetDocData { new: dst, .. }, Op::SetDocData { new, .. }) => *dst = new.clone(),
+            (Op::SetLayout { node: n, new: dst, .. }, Op::SetLayout { node, new, .. }) if node == n => *dst = *new,
             _ => return false,
         }
         true
@@ -204,8 +220,32 @@ impl Op {
             Op::SetProps { old, new, .. } => old == new,
             Op::SetEffects { old, new, .. } => old == new,
             Op::SetNode { old, new } => old == new,
+            Op::SetStyleRefs { old, new, .. } => old == new,
             Op::SetDocData { old, new } => old == new,
+            Op::SetLayout { old, new, .. } => old == new,
             _ => false,
+        }
+    }
+
+    /// The node whose fields the op sets; `None` for structure (insert, remove), page
+    /// guides and document data.
+    fn node(&self) -> Option<NodeId> {
+        match self {
+            Op::SetGeometry { node, .. }
+            | Op::SetPaint { node, .. }
+            | Op::SetLayer { node, .. }
+            | Op::SetText { node, .. }
+            | Op::SetProps { node, .. }
+            | Op::SetFlags { node, .. }
+            | Op::SetName { node, .. }
+            | Op::SetExport { node, .. }
+            | Op::SetGrid { node, .. }
+            | Op::SetEffects { node, .. }
+            | Op::SetStructure { node, .. }
+            | Op::SetStyleRefs { node, .. }
+            | Op::SetLayout { node, .. } => Some(*node),
+            Op::SetNode { new, .. } => Some(new.id),
+            Op::Insert { .. } | Op::Remove { .. } | Op::SetGuides { .. } | Op::SetDocData { .. } => None,
         }
     }
 }
@@ -216,6 +256,14 @@ fn set_node(doc: &mut Document, n: &Node) {
         let (parent, children) = (cur.parent, std::mem::take(&mut cur.children));
         *cur = n.clone();
         (cur.parent, cur.children) = (parent, children);
+    } else {
+        debug_assert!(false, "history refers to a missing node");
+    }
+}
+
+fn set_style_refs(doc: &mut Document, id: NodeId, refs: rf_model::StyleRefs) {
+    if let Some(n) = doc.get_mut(id) {
+        n.style_refs = refs;
     } else {
         debug_assert!(false, "history refers to a missing node");
     }
@@ -387,6 +435,8 @@ struct Drag {
     /// Resizing one frame: the frame, its size at drag start and everything inside it as it
     /// was then (children follow by their constraints).
     constrained: Option<(NodeId, Size, Vec<structure::Saved>)>,
+    /// Resizing inside or of auto-layout frames: the live layout preview (`layout::Preview`).
+    layout: Option<layout::Preview>,
 }
 
 /// Modifiers of a resize drag (`Editor::update_drag_with`).
@@ -425,6 +475,9 @@ pub struct Editor {
     /// Text layout for the settle pass; `None` until the caller installs one (then text
     /// boxes are not re-measured).
     text_measure: Option<TextMeasure>,
+    /// Why the last edit was refused (a structure change inside an instance, a component
+    /// containing itself); taken by the caller with `take_refusal`.
+    refusal: Option<String>,
 }
 
 /// An open command group: history as it was at `begin_group`.
@@ -486,7 +539,7 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2, opts: ResizeOpts) -> (Aff
 impl Editor {
     pub fn new(doc: Document) -> Self {
         let page = doc.first_page();
-        Editor { doc, page, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None, text_measure: None }
+        Editor { doc, page, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None, text_measure: None, refusal: None }
     }
 
     /// Swaps in `doc` (a freshly opened or new file): clears selection, history and any drag;
@@ -704,7 +757,9 @@ impl Editor {
         let frame = targets[0].id;
         let constrained = (single && matches!(kind, DragKind::Resize(_)) && self.doc.get(frame).is_some_and(|n| n.kind == NodeKind::Frame))
             .then(|| (frame, targets[0].orig.1, structure::snapshot(&self.doc, frame)));
-        self.drag = Some(Drag { kind, targets, bounds, single, copies: Vec::new(), selection_before: None, constrained });
+        let ids: Vec<NodeId> = targets.iter().map(|t| t.id).collect();
+        let layout = matches!(kind, DragKind::Resize(_)).then(|| layout::Preview::new(&self.doc, &ids)).flatten();
+        self.drag = Some(Drag { kind, targets, bounds, single, copies: Vec::new(), selection_before: None, constrained, layout });
     }
 
     /// `delta` is the total world-space movement since `begin_*`.
@@ -719,6 +774,9 @@ impl Editor {
             return;
         }
         let Some(drag) = self.drag.as_ref() else { return };
+        if let Some(p) = &drag.layout {
+            p.restore(&mut self.doc);
+        }
         let (resize, vertical) = match drag.kind {
             DragKind::Move => (None, false),
             DragKind::Resize(h) => (Some(resize_affine(h, drag.bounds, delta, opts)), !matches!(h, Handle::Left | Handle::Right)),
@@ -788,6 +846,9 @@ impl Editor {
             structure::restore_saved(&mut self.doc, saved);
             structure::follow_resize(&mut self.doc, *frame, *old);
         }
+        if let Some(p) = &drag.layout {
+            p.run(&mut self.doc, self.text_measure.as_ref());
+        }
     }
 
     pub fn end_drag(&mut self) {
@@ -798,10 +859,11 @@ impl Editor {
     /// frame under the pointer, or out of its frame onto the page (keeping its place on
     /// screen), in the same undo step. Artboards stay on the page.
     pub fn end_drag_at(&mut self, world: Point) {
-        self.finish_drag(Some(world));
+        self.finish_drag(Some((world, false)));
     }
 
-    fn finish_drag(&mut self, drop: Option<Point>) {
+    /// `drop`: where a move was released and whether it moves freely (`end_drag_free_at`).
+    fn finish_drag(&mut self, drop: Option<(Point, bool)>) {
         let Some(drag) = self.drag.take() else { return };
         let ids: Vec<NodeId> = drag.targets.iter().map(|t| t.id).collect();
         let mut ops = drag.copies;
@@ -821,8 +883,11 @@ impl Editor {
         if let Some((_, _, saved)) = drag.constrained {
             ops.extend(structure::changed_ops(&self.doc, saved));
         }
-        if let Some(world) = drop.filter(|_| matches!(drag.kind, DragKind::Move) && !ops.is_empty()) {
-            ops.extend(self.drop_ops(&ids, world));
+        if let Some(p) = &drag.layout {
+            ops.extend(p.changed_ops(&self.doc));
+        }
+        if let Some((world, free)) = drop.filter(|_| matches!(drag.kind, DragKind::Move) && !ops.is_empty()) {
+            ops.extend(self.layout_drop_ops(&ids, world, free));
         }
         let sel = self.selection.clone();
         self.commit(ops, drag.selection_before.unwrap_or_else(|| sel.clone()), sel);
@@ -838,6 +903,9 @@ impl Editor {
         }
         if let Some((_, _, saved)) = &drag.constrained {
             structure::restore_saved(&mut self.doc, saved);
+        }
+        if let Some(p) = &drag.layout {
+            p.restore(&mut self.doc);
         }
         for op in drag.copies.iter().rev() {
             op.revert(&mut self.doc);
@@ -943,6 +1011,15 @@ impl Editor {
         if ops.is_empty() {
             return;
         }
+        if let Err(why) = components::check_edit(&self.doc, &ops) {
+            for op in ops.iter().rev() {
+                op.revert(&mut self.doc);
+            }
+            self.show_page(page_before);
+            self.selection = self.live(&selection_before);
+            self.refusal = Some(why.to_string());
+            return;
+        }
         let ops = self.settled(ops);
         self.push_step(ops, selection_before, selection_after, page_before, page_after);
     }
@@ -971,7 +1048,16 @@ impl Editor {
             let len = self.undo.len();
             if let Some(step) = self.undo.get_mut(i).filter(|_| i + 1 == len) {
                 for op in ops {
-                    if !step.ops.iter_mut().any(|old| old.absorb(&op)) {
+                    // Never past a whole-node write (`SetNode`) on the same node: the ops
+                    // must still replay in order.
+                    let mut absorbed = false;
+                    for old in step.ops.iter_mut().rev().filter(|old| old.node().is_some() && old.node() == op.node() || old.node().is_none() && op.node().is_none()) {
+                        absorbed = old.absorb(&op);
+                        if absorbed || matches!(old, Op::SetNode { .. }) || matches!(op, Op::SetNode { .. }) {
+                            break;
+                        }
+                    }
+                    if !absorbed {
                         step.ops.push(op);
                     }
                 }
@@ -1396,6 +1482,7 @@ impl Editor {
         let frame = self.doc.children(root).iter().rev().copied().find(|id| {
             self.doc.get(*id).is_some_and(|n| n.visible)
                 && is_artboard(&self.doc, *id)
+                && !rf_model::in_instance(&self.doc, *id)
                 && world_bounds(&self.doc, *id).is_some_and(|b| b.contains(anchor))
                 && world_transform(&self.doc, *id).is_some_and(invertible)
         });
@@ -1419,6 +1506,7 @@ impl Editor {
         let doc = &self.doc;
         let host = draw_order_in(doc, self.page).into_iter().rev().find(|id| {
             doc.get(*id).is_some_and(|n| n.kind == NodeKind::Frame)
+                && !rf_model::in_instance(doc, *id)
                 && world_bounds(doc, *id).is_some_and(|b| b.contains(anchor))
                 && world_transform(doc, *id).is_some_and(invertible)
         });
@@ -1572,7 +1660,9 @@ impl Editor {
     /// Inserts a copy of each top-level selected subtree just above its original, moved by
     /// `offset` in world space; returns the insert ops and the copies. Selection unchanged.
     fn duplicate_ops(&mut self, offset: Vec2) -> (Vec<Op>, Vec<NodeId>) {
-        let (mut ops, mut copies) = (Vec::new(), Vec::new());
+        let (mut placed, mut copies) = (Vec::new(), Vec::new());
+        // One map for all copies: an instance copied with its main links the copied main.
+        let mut map = arrange::IdMap::new();
         for id in self.top_level_selection() {
             let Some(parent) = self.doc.get(id).and_then(|n| n.parent) else { continue };
             let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else { continue };
@@ -1583,26 +1673,25 @@ impl Editor {
                 let base = n.name.rsplit_once(' ')?.0;
                 numbered_suffix(&n.name, base).map(|_| self.next_default_name(base))
             });
-            let Some(copy) = self.copy_subtree(id, parent, pos + 1, offset) else { continue };
+            let Some(copy) = self.copy_subtree(id, parent, pos + 1, offset, &mut map) else { continue };
             if let (Some(name), Some(c)) = (renamed, self.doc.get_mut(copy)) {
                 c.name = name;
             }
-            ops.push(Op::Insert { nodes: subtree(&self.doc, copy), index: pos + 1 });
+            placed.push(pos + 1);
             copies.push(copy);
         }
+        arrange::retarget(&mut self.doc, &map);
+        let ops = copies.iter().zip(placed).map(|(copy, index)| Op::Insert { nodes: subtree(&self.doc, *copy), index }).collect();
         (ops, copies)
     }
 
     /// Copies `src`'s subtree (every field, fresh ids) as child `index` of `parent`, its root
     /// transform premultiplied by `pre`; references between copied nodes follow the copies
-    /// (`arrange::clone_into`).
-    fn copy_subtree(&mut self, src: NodeId, parent: NodeId, index: usize, pre: Affine) -> Option<NodeId> {
+    /// (`arrange::clone_into`) once the caller retargets with `map`.
+    fn copy_subtree(&mut self, src: NodeId, parent: NodeId, index: usize, pre: Affine, map: &mut arrange::IdMap) -> Option<NodeId> {
         let top = pre * self.doc.get(src)?.transform;
-        let mut map = arrange::IdMap::new();
         let nodes = subtree(&self.doc, src);
-        let id = arrange::clone_tree(&mut self.doc, &nodes, parent, index, top, &mut map)?;
-        arrange::retarget(&mut self.doc, &map);
-        Some(id)
+        arrange::clone_tree(&mut self.doc, &nodes, parent, index, top, map)
     }
 
     pub fn nudge(&mut self, world_delta: Vec2) {
@@ -1766,3 +1855,9 @@ mod guide_tests;
 
 #[cfg(test)]
 mod wave4_tests;
+
+#[cfg(test)]
+mod layout_tests;
+
+#[cfg(test)]
+mod style_tests;

@@ -14,7 +14,7 @@ fn the_session_editor_measures_text_with_rf_render() {
 }
 
 #[test]
-fn the_wave4_tool_groups_are_empty_and_hand_calls_back() {
+fn the_wave4_tool_groups_hand_back_calls_that_are_not_theirs() {
     let mut s = session();
     let mut ctx = s.ctx();
     type Tools = fn(Mode) -> Vec<ToolSpec>;
@@ -27,11 +27,12 @@ fn the_wave4_tool_groups_are_empty_and_hand_calls_back() {
     ];
     let args = json!({"x": 1});
     for (tools, call) in groups {
-        assert!(tools(Mode::Headless).is_empty() && tools(Mode::Live).is_empty());
+        let listed = crate::dispatch::list_tools(Mode::Live);
+        assert!(tools(Mode::Live).iter().all(|t| listed.iter().any(|l| l.name == t.name)), "the group's tools are listed");
         assert_eq!(call(&mut ctx, "doc_summary", args.clone()).err(), Some(args.clone()), "not theirs: the arguments come back");
     }
     // Core tools still run through the dispatcher; unknown ones are still refused.
     assert!(!call_tool(&mut ctx, Mode::Headless, "doc_summary", serde_json::Value::Null).is_error);
-    assert!(call_tool(&mut ctx, Mode::Headless, "list_styles", serde_json::Value::Null).is_error);
-    assert!(!is_read_only("list_styles"));
+    assert!(call_tool(&mut ctx, Mode::Headless, "no_such_tool", serde_json::Value::Null).is_error);
+    assert!(is_read_only("list_styles") && !is_read_only("create_style"));
 }

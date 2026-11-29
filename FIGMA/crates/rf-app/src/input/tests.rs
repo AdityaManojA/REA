@@ -665,3 +665,5 @@ mod shape_tools;
 mod snapping;
 /// Nested frames on the canvas: selection depth, dropping layers into frames, clipping.
 mod structure;
+/// Auto layout on the canvas: Shift+A, drag to reorder, Ctrl-drop.
+mod layout;

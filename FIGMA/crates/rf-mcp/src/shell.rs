@@ -110,7 +110,7 @@ mod tests {
             assert_eq!(s.tools.len(), list_tools(mode).len());
             for t in s.tools.iter() {
                 let d = t.description.as_deref().unwrap_or("");
-                assert!(!d.is_empty() && d.len() < 700, "keep descriptions concise: {d}");
+                assert!(!d.is_empty() && d.len() < 900, "keep descriptions concise: {d}");
                 assert_eq!(t.input_schema.get("type").and_then(Value::as_str), Some("object"), "{}", t.name);
             }
         }

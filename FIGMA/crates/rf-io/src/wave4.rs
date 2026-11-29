@@ -49,7 +49,7 @@ fn validate_layout(nodes: &[&Node]) -> Result<(), IoError> {
 // ---- part 2: styles ----
 
 /// At most `MAX_STYLES` valid styles stored under their own ids; every node style reference
-/// names an existing style of the right kind.
+/// names an existing style of the right kind (a text style only on text nodes).
 fn validate_styles(doc: &Document, nodes: &[&Node]) -> Result<(), IoError> {
     let styles = &doc.data().styles;
     if styles.len() > rf_model::MAX_STYLES {
@@ -68,6 +68,9 @@ fn validate_styles(doc: &Document, nodes: &[&Node]) -> Result<(), IoError> {
         }
     }
     for n in nodes {
+        if n.style_refs.text.is_some() && !matches!(n.props, rf_model::NodeProps::Text(_)) {
+            return Err(bad(format!("node {:?}: only text nodes have a text style", n.id)));
+        }
         for (sid, kind) in n.style_refs.iter() {
             match doc.data().style(sid) {
                 None => return Err(bad(format!("node {:?}: refers to missing style {sid:?}", n.id))),
@@ -116,10 +119,38 @@ fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<()
             if !external && doc.get(o).is_none() {
                 return Err(bad(format!("node {id:?}: origin {o:?} is missing")));
             }
+            if !external {
+                check_origin(doc, n, o)?;
+            }
         }
         if !valid_overrides(&n.overrides) {
             return Err(bad(format!("node {id:?}: overrides must be sorted without duplicates")));
         }
+        if !external && !n.overrides.is_empty() && n.origin.is_none() && !rf_model::is_instance(n) {
+            return Err(bad(format!("node {id:?}: only nodes of an instance have overrides")));
+        }
+        if let (Some(ComponentLink::Instance { main }), None, Some(p)) = (n.link, n.origin, n.parent) {
+            if doc.get(main).is_some() && rf_model::would_cycle(doc, main, p) {
+                return Err(bad(format!("instance {id:?}: its main component {main:?} would contain itself")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A node with an origin sits inside an instance, and the origin is a node inside that
+/// instance's main component. (A clipboard may hold a layer copied out of an instance;
+/// paste drops its origin.)
+fn check_origin(doc: &Document, n: &Node, o: rf_model::NodeId) -> Result<(), IoError> {
+    let id = n.id;
+    let outer = n.parent.and_then(|p| rf_model::outer_instance(doc, p));
+    let Some(main) = outer.and_then(|i| doc.get(i)).and_then(|i| i.link).and_then(ComponentLink::main) else {
+        return Err(bad(format!("node {id:?}: has an origin but is not inside an instance")));
+    };
+    let Some(on) = doc.get(o) else { return Ok(()) };
+    let inside = std::iter::successors(on.parent, |c| doc.get(*c).and_then(|n| n.parent)).any(|c| c == main);
+    if !inside {
+        return Err(bad(format!("node {id:?}: origin {o:?} is not inside main component {main:?}")));
     }
     Ok(())
 }

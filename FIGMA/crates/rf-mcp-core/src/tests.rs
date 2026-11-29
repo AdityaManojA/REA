@@ -875,3 +875,13 @@ mod repeat;
 
 /// Wave 4 preparation: text measuring and the empty tool groups.
 mod wave4;
+mod variables;
+
+/// Wave 4, part 2: style tools and the `style` field of update.
+mod styles;
+
+/// Wave 4, part 3: component tools and `component` / `overrides` in get_nodes.
+mod components;
+
+/// Wave 4, part 1: `layout` and `item` on create, update and get_nodes.
+mod layout;

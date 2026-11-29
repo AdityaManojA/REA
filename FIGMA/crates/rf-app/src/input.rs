@@ -158,6 +158,14 @@ pub enum EditCmd {
     Mask,
     Flatten,
     OutlineStroke,
+    /// The selection becomes a main component (`components_panel`).
+    CreateComponent,
+    /// The selected instances become plain frames.
+    Detach,
+    /// Select the main component of the selected instance (its page shown).
+    GoToMain,
+    /// Clear the overrides of the selected instance nodes.
+    ResetOverrides,
 }
 
 /// Alt+A / D / W / S align left / right / top / bottom, Alt+H / Alt+V horizontal centres /
@@ -191,6 +199,8 @@ pub fn edit_command(key: KeyIn, mods: Mods) -> Option<EditCmd> {
         ('m', true, false, true) => EditCmd::Mask,
         ('e', true, false, false) => EditCmd::Flatten,
         ('o', true, true, false) => EditCmd::OutlineStroke,
+        ('k', true, false, true) => EditCmd::CreateComponent,
+        ('b', true, false, true) => EditCmd::Detach,
         _ => return None,
     })
 }
@@ -862,6 +872,15 @@ impl Input {
         node_bounds(self.editor.doc(), self.scope()?)
     }
 
+    /// While layers are moved over an auto-layout frame (Ctrl not held): the insertion line
+    /// where they would go (`Editor::layout_drop_hint`), world space.
+    pub fn layout_drop_hint(&self) -> Option<Rect> {
+        match self.gesture {
+            Gesture::Left { press: Press::Move { .. }, dragging: true, .. } if !self.mods.ctrl => self.editor.layout_drop_hint(self.world(self.cursor)),
+            _ => None,
+        }
+    }
+
     /// What a click at `world` selects: see `rf_scene::select_target_in` (Ctrl = deepest),
     /// on the current page.
     fn target(&self, world: Point, deep: bool) -> Option<NodeId> {
@@ -1030,6 +1049,8 @@ impl Input {
                 let double = !dragging && self.double_click(screen);
                 match (press, dragging) {
                     // A moved layer goes into the frame under the pointer (or out of its own).
+                    // Ctrl: moved freely, not reordered by auto layout.
+                    (Press::Move { .. }, true) if self.mods.ctrl => self.editor.end_drag_free_at(b),
                     (Press::Move { .. }, true) => self.editor.end_drag_at(b),
                     (Press::Resize(_), true) => self.editor.end_drag(),
                     (Press::Move { reclick: true }, false) => self.select_at(a, mods),
@@ -1186,6 +1207,7 @@ impl Input {
             EditCmd::Mask => self.notice = ed.toggle_mask_selection().err().map(|e| e.to_string()),
             EditCmd::Flatten => self.notice = ed.flatten_selection().err().map(|e| e.to_string()),
             EditCmd::OutlineStroke => self.notice = ed.outline_stroke_selection().err().map(|e| e.to_string()),
+            EditCmd::CreateComponent | EditCmd::Detach | EditCmd::GoToMain | EditCmd::ResetOverrides => self.component_command(cmd),
         }
     }
 
@@ -1232,6 +1254,12 @@ impl Input {
         }
         if let Some(cmd) = edit_command(key, mods) {
             self.run(cmd);
+            return true;
+        }
+        if key == KeyIn::Char('a') && (mods.ctrl, mods.shift, mods.alt) == (false, true, false) {
+            if self.editor.add_layout_selection().is_none() && !self.editor.selection().is_empty() {
+                self.notice = Some("Auto layout: select one frame, or layers in the same parent".into());
+            }
             return true;
         }
         let step = if mods.shift { 10.0 } else { 1.0 };

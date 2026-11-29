@@ -17,11 +17,20 @@ each one undo step per drag or typed value, "Mixed" across a multi-selection, wh
 one item or property keeps the others per node; for one text node: a text field, font size, letter spacing, alignment incl. justify, line
 height (Auto / % / px), paragraph spacing, case, underline, strikethrough, vertical alignment and
 box mode (auto width / auto height / fixed) — while the text is edited on the canvas, font, weight, italic, size, letter spacing,
-underline, strikethrough and a colour row show and change the selection ("Mixed" where it differs), otherwise the whole text; Clip content (frames) and Constraints (layers in a frame); nothing selected: page background, hints, Shortcuts… = F1), **Pages** (click
+underline, strikethrough and a colour row show and change the selection ("Mixed" where it differs), otherwise the whole text; Clip content (frames) and Constraints (layers in a frame); **Auto layout** (+ / −; row or column, wrap, gap, padding as one value or per side, a 3×3 alignment grid, space between; W / H fixed, hug or fill, min / max, absolute position); nothing selected: page background, hints, Shortcuts… = F1), **Pages** (click
 switches, double-click renames, +, right-click: duplicate, delete, move, background) and **Layers** of the page (front-most first; click selects any node, even hidden,
 locked or covered; Shift+click adds/removes; eye and lock icons toggle; double-click renames,
 Enter/click away = rename, Esc = cancel; hidden rows dimmed; drag a row to reorder it or onto a frame / group row to put it inside (blue line or outline; one undo step); the two halves scroll apart, drag the line between). Keys typed into a field stay
 in the field (Ctrl+C/X/V, Tab and Enter too); only Ctrl+S/O/N and Ctrl+Shift+S/E pass through.
+
+Styles: the **Local styles** list (end of the Properties panel; nothing selected shows it too) holds the document's paint, text and effect styles,
+grouped by a `/` in the name ("Brand/Primary"). `+` makes a style from the selected layer's fill, stroke paints, text settings or effects (also in
+Quick actions) and links the layer; each row applies it to the selection (paint styles to Fill or Stroke), Edit renames it, changes its colours or
+text size, redefines it from the selection or deletes it (layers keep their values). A small button beside Fill, Stroke, Text and Effects shows the
+applied style and applies or detaches one. A style's value is copied into each layer; changing the style changes every layer using it, on every page,
+in one undo step. Editing a linked property by hand (a fill colour, a font size, an effect) detaches that link; changing only some characters of a text,
+a stroke's width or options keeps it. Styles travel with copy and paste and are saved in the file. MCP: `list_styles`, `create_style`,
+`update_style`, `delete_style`, and `style` on `update` / `styles` in `get_nodes`.
 
 Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `rf-editor`
 (selection, drags, commands, undo), `rf-render` (document and overlay to vello, GPU),
@@ -57,7 +66,9 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | `P` (Pen): click; click-drag; click the first point; Enter, Esc or double-click | Corner point; smooth point with symmetric handles; close the path (grey fill); finish an open path (2 px black stroke). Live preview of the next segment; Backspace or Ctrl+Z removes the last point. One undo step per path |
 | Double-click a vector, or Enter with one selected | Edit its points: drag points (Shift+click adds to the selection) and handles (Alt-drag breaks the symmetry of a smooth point), click a segment to add a point, double-click a point for corner / smooth, Delete removes points (fewer than 2 left removes the layer); Esc, Enter or a click elsewhere leaves. One undo step per drag |
 | Ctrl+Alt+U / I / X; Subtract (quick actions); Ctrl+E; Ctrl+Shift+O | Union / intersect / exclude / subtract (bottom minus the rest) the selection into one vector painted like the bottom layer (groups count as their contents; text refused); flatten; outline stroke. One undo step |
+| Shift+A; drag a layer inside an auto-layout frame (Ctrl = freely) | Add auto layout to the selected frame (fitted to how its children sit), or wrap the selected layers (same parent) in a new auto-layout frame that hugs them; one undo step. A moved layer is reordered where the blue insertion line shows; with Ctrl held it is dropped as is and becomes absolute. Auto layout places a frame's visible, non-absolute children in layer order (the back-most first) with gap, padding and alignment; hug fits the content, fill shares the free space (min / max respected); every edit lays out again in the same undo step (never on opening a file); resizing a hugging or filling side makes it fixed |
 | Ctrl+Alt+M; right-click a layer row | Use as mask (or stop): the layer is not drawn and clips the layers above it in the same parent (its outline, not its transparency); masks show a ring icon in the Layers list |
+| Ctrl+Alt+K; Ctrl+Alt+B | Create component (one frame becomes a main component, else the selection is wrapped in a new frame "Component N"); detach the selected instances into plain frames. Assets (right panel, once there are components) lists every main component on every page: click places an instance at the view centre. With an instance (or a layer in one) selected, Properties shows its main, Go to main, Detach, Reset overrides and a Swap dropdown. Mains show four diamonds and instances one in the Layers list |
 | Delete / Backspace | Delete selection |
 | Ctrl+A; Ctrl+D | Select all shapes (not artboards); duplicate offset by 10,10 |
 | Ctrl+C / X / V; Ctrl+Shift+V | Copy / cut / paste (centred on the cursor over the canvas, else 10,10 off); paste in place |
@@ -111,12 +122,34 @@ Resizing a group scales its contents (text too).
 Boolean operations are destructive (no live boolean groups) and work on outlines flattened within 0.01 units whose
 smooth runs are refitted with curves; a boolean result sits unrotated in its parent. Masks clip by the mask layer's outline
 (not its transparency; groups, frames, lines and text cannot be masks); a mask's own paint, opacity and effects are not used.
+Components: an instance's layers are real nodes that mirror the main's; editing the main updates every instance on every page in
+the same undo step. Changing an instance layer's fills, strokes, effects, opacity, blend mode, visibility, corner radius, text, auto
+layout or variable bindings (or the instance's size) is an override, kept when the main changes; inner layers' positions follow the
+main (and the instance's size by their constraints). Adding, removing or reordering layers inside an instance, and a component
+containing an instance of itself, are refused with a notice. Deleting a main detaches its instances. Variants: main components named
+"Prop=Value, Prop2=Value2" side by side in one frame (a set) give their instances one dropdown per property (a swap that keeps
+overrides when the variants have the same layers); no component properties yet.
 Guides (per page, in the file) and layout grids (uniform cells, per frame) are never exported;
 grid colour has no control yet, and a rotated frame's grid is drawn over its bounding box.
 Images are kept as their original bytes (base64 in the file, which may be up to 128 MB): at most 32 MB and
 16,384 px a side each, 256 MB decoded per document; drawn at most 4096 px a side. SVG import keeps paths, groups,
 transforms, solid/linear/radial paints, strokes, opacity, blend modes and embedded images, and lists what it skips
 (text, clip paths, masks, filters, patterns; no files or URLs are read). SVG export writes angular gradients as one colour, strokes centred, no fonts.
+
+## Variables
+
+Quick actions → **Variables…** (or, with one layer selected, Properties → Variables → Edit…) opens a floating window of collections, each with modes
+(Light, Dark, …) and variables (colour, number, string, boolean) holding one value per mode: a table of variables × modes with
+type icons and value editors; add, rename and delete collections, modes and variables (names are unique per collection; a
+deleted variable or collection leaves the values it last gave to bound properties). With one layer selected, small **Bind**
+buttons under its Size, Text and Appearance controls (and Gap / Padding of an auto-layout frame) bind a property to a variable
+of the right type: solid fill and stroke colours, width, height, gap, padding sides, corner radius, opacity (0–1), stroke
+width, font size, text content, visibility. The button shows the variable's name; its menu picks another variable or unbinds.
+A bound property always shows the variable's value for the layer's mode; a manual edit of it is replaced again (unbind first).
+Binding a fill or stroke colour detaches its colour style. A frame's **mode dropdown** (one per collection, in Properties →
+Variables) chooses the mode for the frame and everything inside it that does not choose its own; "Inherit" takes the parent's,
+at the top the collection's first mode. Every command is one undo step. Files keep the variables, bindings and modes; files
+from before variables open unchanged. MCP: `list_variables`, `set_variable`, `bind_variable`, `set_mode`.
 
 ## AI assistants (MCP)
 
@@ -153,4 +186,6 @@ The app logs to `%LOCALAPPDATA%\rf\rf.log` (release builds have no console windo
   on Linux. Input, layout, clicks, typing, focus and one off-screen egui-wgpu frame are
   tested without a window. Font discovery on Windows (system sans-serif) is untested. Input
   methods (composition, candidate window placement) and dead keys on a real keyboard are untested.
+- Variables: the window, bind buttons and mode dropdown are tested with simulated input, except dragging inside a colour
+  value's picker (one undo step per drag by construction, never driven in a test).
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.

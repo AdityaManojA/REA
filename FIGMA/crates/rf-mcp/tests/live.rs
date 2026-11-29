@@ -93,7 +93,7 @@ fn edits_through_http_are_live_labelled_and_see_the_users_selection() {
     assert!(init["result"]["instructions"].as_str().unwrap().contains("get_selection"));
     let list = ui.request(&s, rpc(2, "tools/list", json!({})));
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), rf_mcp_core::list_tools(rf_mcp_core::Mode::Live).len());
     assert!(names.contains(&"get_viewport") && names.contains(&"set_viewport") && names.contains(&"batch"));
 
     let made = ui.ok(&s, "create", json!({"kind":"rect","x":10,"y":10,"w":50,"h":20,"fill":"#1E88E5"}));

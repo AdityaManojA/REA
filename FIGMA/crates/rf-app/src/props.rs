@@ -278,6 +278,27 @@ impl Props {
         }
     }
 
+    /// Runs `f`, an edit made with property-edit commands (auto layout), as part of a
+    /// property gesture: one undo step per gesture, `dragging` as in `set_geometry`.
+    pub fn session(&mut self, ed: &mut Editor, dragging: bool, f: impl FnOnce(&mut Editor)) {
+        self.end_geometry(ed);
+        self.end_text(ed);
+        if ed.is_dragging() {
+            return;
+        }
+        if self.paint.as_deref().is_some_and(|sel| sel != ed.selection()) {
+            self.end_paint(ed);
+        }
+        if self.paint.is_none() {
+            ed.begin_paint_edit();
+            self.paint = Some(ed.selection().to_vec());
+        }
+        f(ed);
+        if !dragging {
+            self.end_paint(ed);
+        }
+    }
+
     /// Changes a text style of text node `id`: inside its open text-edit session if there is
     /// one, else as one undo step per gesture. Character styles apply to the selection when
     /// `id` is edited on the canvas (at a caret: to what is typed next), else to the whole

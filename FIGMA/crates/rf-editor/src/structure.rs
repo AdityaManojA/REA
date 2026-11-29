@@ -82,7 +82,12 @@ pub(crate) fn follow_resize(doc: &mut Document, frame: NodeId, old: Size) {
     if new == old {
         return;
     }
+    // An auto-layout frame places the children in its flow itself; only the others follow.
+    let layout = doc.get(frame).is_some_and(|n| n.layout.is_some());
     for c in doc.children(frame).to_vec() {
+        if layout && doc.get(c).is_some_and(|n| n.visible && !n.item.absolute) {
+            continue;
+        }
         follow(doc, c, Affine::IDENTITY, old, new);
     }
 }
@@ -196,7 +201,7 @@ impl Editor {
             .find(|id| {
                 let Some(n) = doc.get(*id).filter(|n| n.kind == NodeKind::Frame) else { return false };
                 let Some(w) = world_transform(doc, *id).filter(|w| invertible(*w)) else { return false };
-                !inside_moving(*id) && local_path(n).contains(w.inverse() * world) && !clipped_out(doc, *id, world)
+                !inside_moving(*id) && !rf_model::in_instance(doc, *id) && local_path(n).contains(w.inverse() * world) && !clipped_out(doc, *id, world)
             })
             .unwrap_or(self.page)
     }

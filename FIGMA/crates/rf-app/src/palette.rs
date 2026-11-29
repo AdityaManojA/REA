@@ -4,12 +4,12 @@
 use std::path::PathBuf;
 
 use egui::{Align2, Key, Modifiers, RichText};
-use rf_editor::{AlignMode, Axis, BoolOp, Editor, ZOrder};
+use rf_editor::{AlignMode, Axis, BoolOp, Editor, StyleSlot, ZOrder};
 use rf_model::NodeId;
 
 use crate::files::IoCmd;
 use crate::input::{AppCommand, EditCmd, FileAction, KeyIn, Mods, Tool, ViewToggle};
-use crate::ui::{Action, PageCmd};
+use crate::ui::{Action, PageCmd, StyleEdit};
 
 /// Commands of the palette, find/replace and version panels, applied by the app.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,6 +24,8 @@ pub enum PanelAction {
     History,
     /// Show (or hide) the keyboard shortcuts window.
     Shortcuts,
+    /// Show (or hide) the Variables window.
+    Variables,
     SelectAll,
     /// Select a match and bring it into view.
     FindGo(NodeId),
@@ -124,6 +126,12 @@ pub fn commands() -> Vec<Command> {
         c("shape.flatten", "Flatten selection", "Ctrl+E", Selection, edit(EditCmd::Flatten)),
         c("shape.outline_stroke", "Outline stroke", "Ctrl+Shift+O", Selection, edit(EditCmd::OutlineStroke)),
         c("shape.mask", "Use as mask (on or off)", "Ctrl+Alt+M", Selection, edit(EditCmd::Mask)),
+        c("layout.add", "Add auto layout", "Shift+A", Selection, A::LayoutEdit(crate::ui::LayoutEdit::Add)),
+        c("layout.remove", "Remove auto layout", "", Selection, A::LayoutEdit(crate::ui::LayoutEdit::Remove)),
+        c("component.create", "Create component", "Ctrl+Alt+K", Selection, edit(EditCmd::CreateComponent)),
+        c("component.detach", "Detach instance", "Ctrl+Alt+B", Selection, edit(EditCmd::Detach)),
+        c("component.go_to_main", "Go to main component", "", Selection, edit(EditCmd::GoToMain)),
+        c("component.reset", "Reset instance overrides", "", Selection, edit(EditCmd::ResetOverrides)),
         c("align.left", "Align left", "Alt+A", Selection, edit(EditCmd::Align(AlignMode::Left))),
         c("align.hcenter", "Align horizontal centres", "Alt+H", Selection, edit(EditCmd::Align(AlignMode::HCenter))),
         c("align.right", "Align right", "Alt+D", Selection, edit(EditCmd::Align(AlignMode::Right))),
@@ -158,7 +166,13 @@ pub fn commands() -> Vec<Command> {
         c("page.next", "Next page", "PageDown", Pages, A::Page(PageCmd::Next)),
         c("page.move_up", "Move page up", "", Pages, A::Page(PageCmd::Move(None, -1))),
         c("page.move_down", "Move page down", "", Pages, A::Page(PageCmd::Move(None, 1))),
+        c("style.create_fill", "Create fill style from selection", "", Selection, A::StyleEdit(StyleEdit::Create { slot: StyleSlot::Fill, name: None })),
+        c("style.create_stroke", "Create stroke style from selection", "", Selection, A::StyleEdit(StyleEdit::Create { slot: StyleSlot::Stroke, name: None })),
+        c("style.create_text", "Create text style from selection", "", Selection, A::StyleEdit(StyleEdit::Create { slot: StyleSlot::Text, name: None })),
+        c("style.create_effect", "Create effect style from selection", "", Selection, A::StyleEdit(StyleEdit::Create { slot: StyleSlot::Effect, name: None })),
+        c("style.detach", "Detach styles from selection", "", Selection, A::StyleEdit(StyleEdit::DetachAll)),
         c("help.shortcuts", "Keyboard shortcuts", "F1", Always, A::Panel(PanelAction::Shortcuts)),
+        c("view.variables", "Variables…", "", Always, A::Panel(PanelAction::Variables)),
         c("view.assistant", "Assistant access on or off", "", Always, A::AssistantAccess),
     ]
 }

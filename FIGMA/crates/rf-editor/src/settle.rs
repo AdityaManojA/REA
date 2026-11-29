@@ -15,8 +15,8 @@ use rf_model::Document;
 
 use crate::{Editor, Op, TextMeasure};
 
-mod instances;
-mod layout;
+pub(crate) mod instances;
+pub(crate) mod layout;
 mod styles;
 mod variables;
 

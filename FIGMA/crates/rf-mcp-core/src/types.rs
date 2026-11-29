@@ -540,6 +540,9 @@ pub struct NodeInfo {
     pub constraints: Option<ConstraintsIo>,
     /// Shadows and blurs, in drawing order.
     pub effects: Vec<EffectIo>,
+    /// The shared styles the node is linked to (absent when none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub styles: Option<crate::StyleRefsOut>,
     /// Polygons only.
     pub sides: Option<u32>,
     /// Stars only.
@@ -550,6 +553,18 @@ pub struct NodeInfo {
     pub line: Option<[f64; 4]>,
     pub visible: bool,
     pub locked: bool,
+    /// Main components, instances and the layers inside instances.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component: Option<crate::components::ComponentOut>,
+    /// Instance nodes: the properties changed on this instance (kept when the main changes).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<String>,
+    /// Frames with auto layout: how they place their children.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<crate::LayoutIo>,
+    /// Sizing in auto layout (auto-layout frames, nodes inside one, nodes with settings).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<crate::ItemIo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -638,6 +653,10 @@ pub struct CreateParams {
     pub inner_ratio: Option<f64>,
     /// Text only (required for text).
     pub text: Option<TextIn>,
+    /// Frame only: auto layout (as in update).
+    pub layout: Option<crate::LayoutIo>,
+    /// How the node sizes itself in its auto-layout parent (as in update).
+    pub item: Option<crate::ItemIo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -688,6 +707,17 @@ pub struct UpdateParams {
     pub visible: Option<bool>,
     pub locked: Option<bool>,
     pub text: Option<TextIn>,
+    /// Link or detach shared styles (`list_styles`): {fill | stroke | text | effect: styleId, or
+    /// null to detach}. Linking writes the style's value into the node.
+    pub style: Option<crate::StyleRefsIn>,
+    /// Frame only: auto layout, placing its children in a row or column in layer order (the
+    /// back-most first). Only the fields given change; null removes it (layers stay where they are).
+    #[serde(default, deserialize_with = "nullable")]
+    #[schemars(with = "Option<crate::LayoutIo>")]
+    pub layout: Option<Option<crate::LayoutIo>>,
+    /// Sizing in auto layout: width / height fixed, hug (auto-layout frames, text) or fill
+    /// (inside an auto-layout frame), min / max sizes, absolute.
+    pub item: Option<crate::ItemIo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]

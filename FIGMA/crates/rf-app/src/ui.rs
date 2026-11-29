@@ -193,16 +193,12 @@ pub enum Action {
     /// Clip content, constraints, or a layer moved in the layers list.
     Structure(StructureEdit),
     /// Auto layout (wave 4, part 1; `layout_panel`).
-    #[allow(dead_code, reason = "its edit type has no variants until wave 4 part 1; remove this then")]
     LayoutEdit(LayoutEdit),
     /// Shared styles (wave 4, part 2; `styles_panel`).
-    #[allow(dead_code, reason = "its edit type has no variants until wave 4 part 2; remove this then")]
     StyleEdit(styles_panel::StyleEdit),
     /// Components and instances (wave 4, part 3; `components_panel`).
-    #[allow(dead_code, reason = "its edit type has no variants until wave 4 part 3; remove this then")]
     ComponentEdit(ComponentEdit),
     /// Variables and modes (wave 4, part 4; `variables_panel`).
-    #[allow(dead_code, reason = "its edit type has no variants until wave 4 part 4; remove this then")]
     VariableEdit(VariableEdit),
 }
 
@@ -245,6 +241,7 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
     crate::find::show(ui.ctx(), m.editor, &mut out);
     crate::snapshots::show(ui.ctx(), &mut out);
     crate::shortcuts::show(ui.ctx(), &mut out);
+    variables_panel::window(ui.ctx(), m.editor, &mut out);
     if !ui.input(|i| i.pointer.any_down()) {
         out.push(Action::EndGesture);
     }
@@ -575,7 +572,7 @@ fn colour(ui: &mut Ui, c: Color, edit: impl FnOnce(Color) -> PaintEdit) -> Optio
     (resp.changed() && c32 != to_c32(c)).then(|| Action::Paint { edit: edit(from_c32(c32)), dragging })
 }
 
-fn properties(ui: &mut Ui, s: &Summary, focus_text: bool, out: &mut Vec<Action>) {
+fn properties(ui: &mut Ui, m: &Model, s: &Summary, focus_text: bool, out: &mut Vec<Action>) {
     if s.count > 1 {
         ui.label(egui::RichText::new(format!("{} selected", s.count)).color(TEXT_WEAK));
     }
@@ -608,11 +605,14 @@ fn properties(ui: &mut Ui, s: &Summary, focus_text: bool, out: &mut Vec<Action>)
         }
     });
     shape_section(ui, s, out);
+    variables_panel::bind_row(ui, m, variables_panel::Group::Size, out);
     if let Some((id, view)) = &s.text {
         text_section(ui, *id, view, focus_text, out);
+        variables_panel::bind_row(ui, m, variables_panel::Group::Text, out);
     }
 
     paint_panel::appearance(ui, &s.appearance, out);
+    variables_panel::bind_row(ui, m, variables_panel::Group::Appearance, out);
     effects_panel::section(ui, &s.effects, out);
 }
 
@@ -686,7 +686,10 @@ fn number_with_rect(ui: &mut Ui, value: f64, mixed: bool, speed: f64, min: f64, 
 fn text_section(ui: &mut Ui, id: NodeId, view: &crate::text::TextView, focus: bool, out: &mut Vec<Action>) {
     let (props, mixed) = (&view.props, &view.mixed);
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(if view.editing { "Text (selection)" } else { "Text" }).strong());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(if view.editing { "Text (selection)" } else { "Text" }).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| styles_panel::style_picker(ui, rf_editor::StyleSlot::Text, out));
+    });
     let mut content = props.content.clone();
     let field = egui::TextEdit::multiline(&mut content).id_salt(("rf-text", id)).desired_rows(3).desired_width(f32::INFINITY);
     let resp = ui.add(field);
@@ -998,8 +1001,10 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
         // A mask: a ring around a dot.
         p.circle_stroke(icon.center(), 5.0, Stroke::new(1.2, weak));
         p.circle_filled(icon.center(), 2.5, weak);
-    } else {
+    } else if !components_panel::paint_link_icon(p, icon, row.link) {
         paint_kind_icon(p, icon, row.kind, weak);
+    } else {
+        test_rect(ui, &format!("component icon {:?}", row.id), icon);
     }
     x = icon.right() + 6.0;
     let text = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(eye.left() - 4.0, rect.bottom()));
@@ -1268,7 +1273,9 @@ mod styles_panel;
 mod variables_panel;
 pub use components_panel::ComponentEdit;
 pub use layout_panel::LayoutEdit;
+pub use styles_panel::StyleEdit;
 pub use variables_panel::VariableEdit;
+pub(crate) use variables_panel::toggle as toggle_variables_window;
 
 #[cfg(test)]
 mod tests;

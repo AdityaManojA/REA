@@ -1,24 +1,353 @@
-//! Auto layout in Properties (wave 4, part 1): direction, gap, padding, alignment, wrap for a
-//! frame; hug / fill / fixed, min / max and absolute position for a layer inside an auto-layout
-//! frame.
-//!
-//! Owned by wave 4, part 1. `layout_section` is already called from the right panel
-//! (`pages_panel::properties_region`) for every selection, right after the main properties
-//! (position, size, appearance); fill it in and add the edits to `LayoutEdit` (`Action::LayoutEdit`
-//! carries them; `main.rs` applies them with `LayoutEdit::apply`).
+//! Auto layout in Properties (wave 4, part 1): direction, wrap, gap, padding (one value or
+//! each side), the 3×3 alignment grid and space between for auto-layout frames; width and
+//! height sizing (fixed / hug / fill), min / max sizes and absolute position for a layer
+//! inside an auto-layout frame (and an auto-layout frame's own hug or fixed sides).
+//! Edits apply to every selected node it concerns, keeping each one's other settings.
 
-use super::{Action, Editor, Model, Ui};
+use egui::{RichText, Sense, Stroke};
+use rf_model::{AutoLayout, CrossAlign, LayoutDirection, LayoutItem, MainAlign, NodeId, NodeProps, SizeMode, MAX_LAYOUT_LENGTH};
 
-/// A change made in this section. No variants yet: part 1 adds them.
+use super::paint_panel::field;
+use super::{test_rect, Action, Editor, Model, Ui, ACCENT, TEXT_WEAK};
+use crate::props::{common, Value};
+
+/// A change made in this section, applied with one undo step per gesture (`dragging`: more
+/// values of the same gesture follow; the app folds them, see `Props::session`).
 #[derive(Debug, Clone, PartialEq)]
-pub enum LayoutEdit {}
+pub enum LayoutEdit {
+    /// Shift+A: auto layout for the selected frame, or a new auto-layout frame around the selection.
+    Add,
+    /// Removes auto layout from the selected frames; positions stay.
+    Remove,
+    /// New auto layout for each frame.
+    Layout { changes: Vec<(NodeId, Option<AutoLayout>)>, dragging: bool },
+    /// New layout-item settings for each node (sizing as `Editor::layout_modes` reports it).
+    Item { changes: Vec<(NodeId, LayoutItem)>, dragging: bool },
+}
 
 impl LayoutEdit {
     /// Runs the edit on the editor: one undo step; false when nothing changed.
-    pub fn apply(self, _ed: &mut Editor) -> bool {
-        match self {}
+    pub fn apply(self, ed: &mut Editor) -> bool {
+        match self {
+            LayoutEdit::Add => ed.add_layout_selection().is_some(),
+            LayoutEdit::Remove => ed.remove_layout_selection(),
+            LayoutEdit::Layout { changes, .. } => ed.set_layouts(&changes),
+            LayoutEdit::Item { changes, .. } => ed.set_items(&changes),
+        }
+    }
+
+    /// More values of this gesture follow.
+    pub fn dragging(&self) -> bool {
+        matches!(self, LayoutEdit::Layout { dragging: true, .. } | LayoutEdit::Item { dragging: true, .. })
     }
 }
 
-/// Draws the section and pushes `Action::LayoutEdit` for what the user changes. Empty until part 1.
-pub(super) fn layout_section(_ui: &mut Ui, _m: &Model, _out: &mut Vec<Action>) {}
+const SIDES: [&str; 4] = ["left", "top", "right", "bottom"];
+const MODES: [(SizeMode, &str); 3] = [(SizeMode::Fixed, "Fixed"), (SizeMode::Hug, "Hug"), (SizeMode::Fill, "Fill")];
+const ALIGNS: [&str; 3] = ["start", "center", "end"];
+
+/// Memory key: padding shown per side.
+fn sides_key() -> egui::Id {
+    egui::Id::unique("rf-layout-padding-sides")
+}
+
+/// Draws the section and pushes `Action::LayoutEdit` for what the user changes.
+pub(super) fn layout_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
+    let ed = m.editor;
+    let doc = ed.doc();
+    let sel = ed.selection();
+    if sel.is_empty() {
+        return;
+    }
+    let frames: Vec<(NodeId, AutoLayout)> = sel.iter().filter_map(|id| Some((*id, doc.get(*id)?.layout?))).collect();
+    // Nodes whose sizing auto layout uses: inside one, or auto-layout frames themselves.
+    let items: Vec<NodeId> = sel.iter().copied().filter(|id| ed.in_auto_layout(*id) || frames.iter().any(|f| f.0 == *id)).collect();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Auto layout").strong());
+        if let Some((_, first)) = frames.first() {
+            for (dir, name) in [(LayoutDirection::Horizontal, "Row"), (LayoutDirection::Vertical, "Column")] {
+                let r = ui.selectable_label(first.direction == dir, name).on_hover_text("Children side by side, or one below the other");
+                test_rect(ui, &format!("layout {}", name.to_lowercase()), r.rect);
+                if r.clicked() && first.direction != dir {
+                    out.push(layouts(&frames, false, |l| l.direction = dir));
+                }
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if frames.is_empty() {
+                let r = ui.small_button("+").on_hover_text("Add auto layout: to the frame, or around the selection (Shift+A)");
+                test_rect(ui, "layout add", r.rect);
+                if r.clicked() {
+                    out.push(Action::LayoutEdit(LayoutEdit::Add));
+                }
+            } else {
+                let r = ui.small_button("−").on_hover_text("Remove auto layout (layers stay where they are)");
+                test_rect(ui, "layout remove", r.rect);
+                if r.clicked() {
+                    out.push(Action::LayoutEdit(LayoutEdit::Remove));
+                }
+            }
+        });
+    });
+    if !frames.is_empty() {
+        frame_controls(ui, &frames, out);
+    }
+    if !items.is_empty() {
+        item_controls(ui, ed, &items, out);
+    }
+}
+
+/// `f` applied to every selected frame's layout.
+fn layouts(frames: &[(NodeId, AutoLayout)], dragging: bool, f: impl Fn(&mut AutoLayout)) -> Action {
+    let changes = frames
+        .iter()
+        .map(|(id, l)| {
+            let mut l = *l;
+            f(&mut l);
+            (*id, Some(l))
+        })
+        .collect();
+    Action::LayoutEdit(LayoutEdit::Layout { changes, dragging })
+}
+
+/// The alignment grid, and beside it gap, padding, wrap and space between.
+fn frame_controls(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Action>) {
+    let first = frames[0].1;
+    let all = |f: fn(&AutoLayout) -> f64| common(frames.iter().map(|(_, l)| f(l)));
+    let horizontal = first.direction == LayoutDirection::Horizontal;
+    let range = 0.0..=MAX_LAYOUT_LENGTH;
+    let per_side = ui.data(|d| d.get_temp::<bool>(sides_key())).unwrap_or(false);
+    ui.horizontal(|ui| {
+        align_grid(ui, frames, out);
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Gap").color(TEXT_WEAK));
+                if let Some((v, d)) = field(ui, "layout gap", all(|l| l.gap), 0.0, range.clone(), 1.0, "", 44.0) {
+                    out.push(layouts(frames, d, |l| l.gap = v));
+                }
+                if horizontal && first.wrap {
+                    ui.label(RichText::new("Rows").color(TEXT_WEAK));
+                    if let Some((v, d)) = field(ui, "layout cross gap", all(|l| l.cross_gap), 0.0, range.clone(), 1.0, "", 44.0) {
+                        out.push(layouts(frames, d, |l| l.cross_gap = v));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Pad").color(TEXT_WEAK)).on_hover_text("Padding: space inside the frame's edges");
+                if !per_side {
+                    let same = |l: &AutoLayout| l.padding.iter().all(|p| *p == l.padding[0]).then_some(l.padding[0]);
+                    let v = match common(frames.iter().map(|(_, l)| same(l))) {
+                        Value::Same(Some(p)) => Value::Same(p),
+                        _ => Value::Mixed,
+                    };
+                    if let Some((v, d)) = field(ui, "layout padding", v, 0.0, range.clone(), 1.0, "", 44.0) {
+                        out.push(layouts(frames, d, |l| l.padding = [v; 4]));
+                    }
+                }
+                let r = ui.selectable_label(per_side, "Sides").on_hover_text("Set the padding of each side");
+                test_rect(ui, "layout padding sides", r.rect);
+                if r.clicked() {
+                    ui.data_mut(|d| d.insert_temp(sides_key(), !per_side));
+                }
+            });
+            ui.horizontal(|ui| {
+                if horizontal {
+                    let mut wrap = first.wrap;
+                    let r = ui.checkbox(&mut wrap, "Wrap").on_hover_text("Children flow onto further rows when a row is full");
+                    test_rect(ui, "layout wrap", r.rect);
+                    if r.changed() {
+                        out.push(layouts(frames, false, |l| l.wrap = wrap));
+                    }
+                }
+                let mut between = first.main_align == MainAlign::SpaceBetween;
+                let r = ui.checkbox(&mut between, "Space between").on_hover_text("Spread the children out: first and last at the padding");
+                test_rect(ui, "layout space between", r.rect);
+                if r.changed() {
+                    out.push(layouts(frames, false, |l| l.main_align = if between { MainAlign::SpaceBetween } else { MainAlign::Start }));
+                }
+            });
+        });
+    });
+    if per_side {
+        ui.horizontal(|ui| {
+            for (i, side) in SIDES.iter().enumerate() {
+                let v = common(frames.iter().map(|(_, l)| l.padding[i]));
+                let r = ui.label(RichText::new(side[..1].to_uppercase()).color(TEXT_WEAK));
+                r.on_hover_text(format!("Padding {side}"));
+                if let Some((v, d)) = field(ui, &format!("layout padding {side}"), v, 0.0, range.clone(), 1.0, "", 36.0) {
+                    out.push(layouts(frames, d, |l| l.padding[i] = v));
+                }
+            }
+        });
+    }
+}
+
+/// Nine cells: columns left to right, rows top to bottom. In a row layout columns set the
+/// main alignment and rows the cross one; in a column layout the other way round. With space
+/// between only the cross alignment changes.
+fn align_grid(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Action>) {
+    let l = frames[0].1;
+    let horizontal = l.direction == LayoutDirection::Horizontal;
+    let main = match l.main_align {
+        MainAlign::Start | MainAlign::SpaceBetween => 0,
+        MainAlign::Center => 1,
+        MainAlign::End => 2,
+    };
+    let cross = match l.cross_align {
+        CrossAlign::Start => 0,
+        CrossAlign::Center => 1,
+        CrossAlign::End => 2,
+    };
+    let (cur_col, cur_row) = if horizontal { (main, cross) } else { (cross, main) };
+    let cell = 14.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(cell * 3.0, cell * 3.0), Sense::hover());
+    ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, TEXT_WEAK.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+    for (row, row_name) in ALIGNS.iter().enumerate() {
+        for (col, col_name) in ALIGNS.iter().enumerate() {
+            let r = egui::Rect::from_min_size(rect.min + egui::vec2(col as f32 * cell, row as f32 * cell), egui::vec2(cell, cell));
+            let key = format!("layout align {row_name} {col_name}");
+            test_rect(ui, &key, r);
+            let resp = ui.interact(r, ui.scope_id().with(&key), Sense::click()).on_hover_text("Align the children");
+            let on = (col, row) == (cur_col, cur_row) || (l.main_align == MainAlign::SpaceBetween && if horizontal { row == cur_row } else { col == cur_col });
+            let colour = if on { ACCENT } else if resp.hovered() { TEXT_WEAK } else { TEXT_WEAK.gamma_multiply(0.4) };
+            ui.painter().circle_filled(r.center(), if on { 3.0 } else { 1.5 }, colour);
+            if resp.clicked() {
+                let (m, c) = if horizontal { (col, row) } else { (row, col) };
+                let mains = [MainAlign::Start, MainAlign::Center, MainAlign::End];
+                let crosses = [CrossAlign::Start, CrossAlign::Center, CrossAlign::End];
+                out.push(layouts(frames, false, |x| {
+                    if x.main_align != MainAlign::SpaceBetween {
+                        x.main_align = mains[m];
+                    }
+                    x.cross_align = crosses[c];
+                }));
+            }
+        }
+    }
+}
+
+/// `items` with sizing as layout sees it (what `Editor::set_items` takes), each changed by `f`.
+fn items_edit(ed: &Editor, items: &[NodeId], dragging: bool, f: impl Fn(&mut LayoutItem)) -> Action {
+    let changes = items
+        .iter()
+        .filter_map(|id| {
+            let mut it = ed.doc().get(*id)?.item;
+            (it.size_h, it.size_v) = ed.layout_modes(*id)?;
+            f(&mut it);
+            Some((*id, it))
+        })
+        .collect();
+    Action::LayoutEdit(LayoutEdit::Item { changes, dragging })
+}
+
+fn item_controls(ui: &mut Ui, ed: &Editor, items: &[NodeId], out: &mut Vec<Action>) {
+    let doc = ed.doc();
+    let Some(n) = doc.get(items[0]) else { return };
+    let Some((mw, mh)) = ed.layout_modes(items[0]) else { return };
+    // Hug: an auto-layout frame or a text; Fill: inside an auto-layout frame.
+    let can_hug = items.iter().all(|id| doc.get(*id).is_some_and(|n| n.layout.is_some() || matches!(n.props, NodeProps::Text(_))));
+    let can_fill = items.iter().all(|id| ed.in_auto_layout(*id));
+    let any_limit = items.iter().filter_map(|id| doc.get(*id)).any(|n| [n.item.min_w, n.item.max_w, n.item.min_h, n.item.max_h].iter().any(Option::is_some));
+    let limits = any_limit || ui.data(|d| d.get_temp::<bool>(limits_key())).unwrap_or(false);
+    ui.horizontal(|ui| {
+        for (axis, name, current) in [("w", "W", mw), ("h", "H", mh)] {
+            ui.label(RichText::new(name).color(TEXT_WEAK)).on_hover_text(if axis == "w" { "Width" } else { "Height" });
+            let key = format!("layout {axis} mode");
+            let label = MODES.iter().find(|m| m.0 == current).map_or("Fixed", |m| m.1);
+            let combo = egui::ComboBox::from_id_salt(("rf-layout-mode", axis)).width(52.0).selected_text(label).show_ui(ui, |ui| {
+                for (mode, text) in MODES {
+                    let allowed = match mode {
+                        SizeMode::Fixed => true,
+                        SizeMode::Hug => can_hug,
+                        SizeMode::Fill => can_fill,
+                    };
+                    let r = ui.add_enabled(allowed, egui::Button::selectable(mode == current, text));
+                    test_rect(ui, &format!("{key} {text}"), r.rect);
+                    if r.clicked() && mode != current {
+                        out.push(items_edit(ed, items, false, |it| if axis == "w" { it.size_h = mode } else { it.size_v = mode }));
+                    }
+                }
+            });
+            test_rect(ui, &key, combo.response.rect);
+        }
+        let r = ui.selectable_label(limits, "Min/max").on_hover_text("Smallest and largest sizes");
+        test_rect(ui, "layout limits", r.rect);
+        if r.clicked() && !any_limit {
+            ui.data_mut(|d| d.insert_temp(limits_key(), !limits));
+        }
+    });
+    if limits {
+        for axis in ["w", "h"] {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(axis.to_uppercase()).color(TEXT_WEAK));
+                limit(ui, ed, items, axis, true, out);
+                limit(ui, ed, items, axis, false, out);
+            });
+        }
+    }
+    if can_fill {
+        let mut absolute = n.item.absolute;
+        let r = ui.checkbox(&mut absolute, "Absolute position").on_hover_text("Ignore auto layout: placed freely, following its constraints");
+        test_rect(ui, "layout absolute", r.rect);
+        if r.changed() {
+            out.push(items_edit(ed, items, false, |it| it.absolute = absolute));
+        }
+    }
+}
+
+/// Memory key: the min / max rows shown though no limit is set.
+fn limits_key() -> egui::Id {
+    egui::Id::unique("rf-layout-limits")
+}
+
+/// A min or max checkbox with its value: checking it starts at the first node's size.
+fn limit(ui: &mut Ui, ed: &Editor, items: &[NodeId], axis: &str, min: bool, out: &mut Vec<Action>) {
+    let get = |it: &LayoutItem| match (axis, min) {
+        ("w", true) => it.min_w,
+        ("w", false) => it.max_w,
+        (_, true) => it.min_h,
+        (_, false) => it.max_h,
+    };
+    let set = move |it: &mut LayoutItem, v: Option<f64>| match (axis == "w", min) {
+        (true, true) => it.min_w = v,
+        (true, false) => it.max_w = v,
+        (false, true) => it.min_h = v,
+        (false, false) => it.max_h = v,
+    };
+    let doc = ed.doc();
+    let Some(first) = doc.get(items[0]) else { return };
+    let value = common(items.iter().filter_map(|id| doc.get(*id).map(|n| get(&n.item))));
+    let which = if min { "min" } else { "max" };
+    let key = format!("layout {which} {axis}");
+    let mut on = matches!(value, Value::Same(Some(_)) | Value::Mixed);
+    let r = ui.checkbox(&mut on, which).on_hover_text(if min { "Never smaller than this" } else { "Never larger than this" });
+    test_rect(ui, &key, r.rect);
+    if r.changed() {
+        let start = if axis == "w" { first.size.width } else { first.size.height };
+        let v = on.then_some(start.clamp(0.0, MAX_LAYOUT_LENGTH));
+        out.push(items_edit(ed, items, false, |it| {
+            set(it, v);
+            // Keep min <= max.
+            let (lo, hi) = if axis == "w" { (it.min_w, it.max_w) } else { (it.min_h, it.max_h) };
+            if let (Some(lo), Some(hi)) = (lo, hi) {
+                if lo > hi {
+                    set(it, Some(if min { hi } else { lo }));
+                }
+            }
+        }));
+    }
+    let shown = match value {
+        Value::Same(Some(v)) => Value::Same(v),
+        Value::Mixed => Value::Mixed,
+        _ => return,
+    };
+    if let Some((v, d)) = field(ui, &format!("{key} value"), shown, 0.0, 0.0..=MAX_LAYOUT_LENGTH, 1.0, "", 44.0) {
+        out.push(items_edit(ed, items, d, |it| {
+            let (lo, hi) = if axis == "w" { (it.min_w, it.max_w) } else { (it.min_h, it.max_h) };
+            // Kept within the other limit.
+            let v = if min { hi.map_or(v, |h| v.min(h)) } else { lo.map_or(v, |l| v.max(l)) };
+            set(it, Some(v));
+        }));
+    }
+}

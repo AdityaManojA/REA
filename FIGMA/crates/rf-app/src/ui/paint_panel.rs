@@ -6,6 +6,7 @@ use rf_model::{BlendMode, Color, GradientStop, PaintKind, MAX_GRADIENT_STOPS, MA
 
 use super::{colour, paint_eye, test_rect, to_c32, Action, HOVER, TEXT, TEXT_WEAK};
 use crate::appearance::{Appearance, AppearanceEdit, Item, ItemEdit, List, ListKind};
+use rf_editor::StyleSlot;
 use crate::input::PALETTE;
 use crate::props::{PaintEdit, Value};
 
@@ -122,6 +123,7 @@ fn list(ui: &mut Ui, kind: ListKind, list: &List, shape: super::stroke_panel::Sh
             if button(ui, &format!("{k} add"), "+", &tip, list.len() < MAX_PAINTS) {
                 out.push(act(AppearanceEdit::Add(kind), false));
             }
+            super::styles_panel::style_picker(ui, if kind == ListKind::Fill { StyleSlot::Fill } else { StyleSlot::Stroke }, out);
         });
     });
     match list {

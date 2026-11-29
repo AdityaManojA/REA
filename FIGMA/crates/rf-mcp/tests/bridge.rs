@@ -64,7 +64,7 @@ fn bridge_relays_stdio_to_the_live_server() {
     let init = request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}));
     assert_eq!(init["result"]["serverInfo"]["name"], "rf-live");
     let tools = request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), rf_mcp_core::list_tools(rf_mcp_core::Mode::Live).len());
     let made = request("tools/call", json!({"name":"create","arguments":{"kind":"rect","x":0,"y":0,"w":100,"h":50,"fill":"#FF0000"}}));
     assert_eq!(made["result"]["isError"], false, "{made}");
     let r = request("tools/call", json!({"name":"render","arguments":{}}));

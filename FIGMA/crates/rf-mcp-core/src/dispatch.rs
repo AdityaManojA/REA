@@ -104,7 +104,7 @@ pub const GET_TREE: &str = concat!(
 pub const GET_NODES: &str = concat!(
     "Full properties of up to 50 nodes: bounds, local size, rotation (degrees), fills and strokes ",
     "(bottom to top; hex, or a paint object for gradients / paint opacity), opacity, blend_mode, ",
-    "corner radii, clips_content (frames), mask (when used as one), constraints, text properties, line end points, children, flags.",
+    "corner radii, clips_content (frames), mask (when used as one), constraints, text properties, line end points, children, flags, styles (linked shared styles).",
     coords!()
 );
 pub const GET_SELECTION: &str = concat!("Ids and union bounds of the current selection (in the app: what the user has selected now).", coords!());
@@ -125,7 +125,8 @@ pub const UPDATE: &str = concat!(
     "rotation (degrees), corner_radius, clips_content, mask, constraints, fill(s), stroke(s), opacity, ",
     "blend_mode (as in create), name, visible, locked, text {content, ",
     "font_size, family, weight, italic, align, line_height (\"auto\"/\"120%\"/\"28px\"), letter_spacing, ",
-    "paragraph_spacing, case, underline, strikethrough, vertical_align, auto_resize}. Text: w = wrap ",
+    "paragraph_spacing, case, underline, strikethrough, vertical_align, auto_resize}, style (link shared ",
+    "styles: see list_styles). Text: w = wrap ",
     "width, h needs fixed. Locked nodes need ",
     "locked:false in the same call. One undo step; repeating the same call changes nothing.",
     coords!()

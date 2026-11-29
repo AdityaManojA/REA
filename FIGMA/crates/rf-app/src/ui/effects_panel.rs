@@ -33,6 +33,7 @@ pub(super) fn section(ui: &mut Ui, effects: &Effects, out: &mut Vec<Action>) {
             });
             let r = menu.inner.response.on_hover_text(tip);
             test_rect(ui, "effect add", r.rect);
+            super::styles_panel::style_picker(ui, rf_editor::StyleSlot::Effect, out);
         });
     });
     match effects {

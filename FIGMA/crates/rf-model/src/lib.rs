@@ -77,7 +77,9 @@ mod layout;
 mod pairs;
 mod style;
 mod variable;
-pub use component::{valid_overrides, ComponentLink, OverrideField};
+pub use component::{
+    enclosing_mains, in_instance, is_instance, main_reaches, outer_instance, source_of, used_mains, valid_overrides, would_cycle, ComponentLink, OverrideField,
+};
 pub use layout::{AutoLayout, CrossAlign, LayoutDirection, LayoutItem, MainAlign, SizeMode, MAX_LAYOUT_LENGTH};
 pub use style::{Style, StyleId, StyleKind, StyleRefs, StyleValue, TextStyleValue, MAX_STYLES, MAX_STYLE_NAME_CHARS};
 pub use variable::{

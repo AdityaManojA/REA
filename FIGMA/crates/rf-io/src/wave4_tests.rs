@@ -118,6 +118,34 @@ fn part1_layout_checks() {
 }
 
 #[test]
+fn part1_more_layout_rejects_and_no_layout_on_load() {
+    let too_big = rf_model::MAX_LAYOUT_LENGTH + 1.0;
+    let mut x = fx();
+    x.doc.get_mut(x.f).unwrap().layout = Some(AutoLayout { gap: too_big, ..Default::default() });
+    invalid(&x.doc, "gap out of range");
+    let mut x = fx();
+    x.doc.get_mut(x.f).unwrap().layout = Some(AutoLayout { cross_gap: -0.5, ..Default::default() });
+    invalid(&x.doc, "negative cross gap");
+    let mut x = fx();
+    x.doc.get_mut(x.r).unwrap().item = LayoutItem { min_w: Some(-1.0), ..Default::default() };
+    invalid(&x.doc, "negative min width");
+    let mut x = fx();
+    x.doc.get_mut(x.r).unwrap().item = LayoutItem { max_w: Some(too_big), ..Default::default() };
+    invalid(&x.doc, "max width out of range");
+    // Lenient: Fill outside auto layout and Hug on a rectangle are kept, not errors.
+    let mut x = fx();
+    let r = x.doc.get_mut(x.r).unwrap();
+    (r.item.size_h, r.item.size_v) = (rf_model::SizeMode::Fill, rf_model::SizeMode::Hug);
+    r.transform = kurbo::Affine::translate((33.0, 44.0));
+    // A layout frame whose child is not where layout would put it: loading does not move it.
+    x.doc.get_mut(x.f).unwrap().layout = Some(AutoLayout { gap: 8.0, padding: [5.0; 4], ..Default::default() });
+    let text = document_to_string(&x.doc).unwrap();
+    let back = document_from_str(&text).unwrap();
+    assert_eq!(back, x.doc);
+    assert_eq!(back.get(x.r).unwrap().transform, kurbo::Affine::translate((33.0, 44.0)));
+}
+
+#[test]
 fn part2_style_checks() {
     let mut x = fx();
     x.doc.get_mut(x.r).unwrap().style_refs.fill = Some(StyleId(NodeId { session: 1, seq: 999 }));
@@ -184,6 +212,43 @@ fn part4_variable_checks() {
 }
 
 #[test]
+fn part4_variable_limits_and_values_are_checked() {
+    let mut x = fx();
+    x.doc.data_mut().variables[0].variables[0].values.insert(x.modes[1], VarValue::Number(1.0));
+    invalid(&x.doc, "a number in a colour variable");
+    let mut x = fx();
+    x.doc.data_mut().variables[0].variables[0].values.insert(x.modes[1], VarValue::Color(Color { r: 2.0, g: 0.0, b: 0.0, a: 1.0 }));
+    invalid(&x.doc, "a colour channel out of range");
+    let mut x = fx();
+    x.doc.data_mut().variables[0].variables[0].kind = VarKind::Number;
+    invalid(&x.doc, "values that do not match the variable's type");
+    let mut x = fx();
+    let c = &mut x.doc.data_mut().variables[0];
+    c.modes.clear();
+    c.variables.clear();
+    invalid(&x.doc, "a collection without modes");
+    let mut x = fx();
+    x.doc.data_mut().variables[0].name = String::new();
+    invalid(&x.doc, "an empty collection name");
+    let mut x = fx();
+    x.doc.data_mut().variables[0].variables[0].name = "n".repeat(rf_model::MAX_VARIABLE_NAME_CHARS + 1);
+    invalid(&x.doc, "a long variable name");
+    let mut x = fx();
+    x.doc.get_mut(x.f).unwrap().var_modes.insert(CollectionId(NodeId { session: 1, seq: 999 }), x.modes[0]);
+    invalid(&x.doc, "a mode of a missing collection");
+    let mut x = fx();
+    let r = x.doc.get_mut(x.r).unwrap();
+    r.bindings.insert(BindField::TextContent, x.var);
+    invalid(&x.doc, "a colour bound to text");
+    // The valid document still loads: bindings of every field kind check against their types.
+    let mut x = fx();
+    let r = x.doc.get_mut(x.r).unwrap();
+    r.bindings.insert(BindField::Fill(0), x.var);
+    r.bindings.insert(BindField::Stroke(1), x.var);
+    check(&x.doc).expect("colour fields take a colour variable");
+}
+
+#[test]
 fn clipboard_carries_styles_and_variables_and_may_point_outside() {
     let x = fx();
     let mut clip = Document::new(0);
@@ -217,4 +282,48 @@ fn clipboard_carries_styles_and_variables_and_may_point_outside() {
     let styles = dup["styles"].as_array_mut().unwrap();
     styles.push(styles[0].clone());
     assert!(matches!(clipboard_from_str(&dup.to_string()), Err(IoError::Invalid(_))), "duplicate style id");
+}
+
+/// Main "f" (holding "r") and an instance of it holding a copy of "r" with an override.
+fn with_instance() -> (Fx, NodeId, NodeId) {
+    let mut x = fx();
+    x.doc.get_mut(x.f).unwrap().link = Some(ComponentLink::Main);
+    let page = x.doc.first_page();
+    let inst = x.doc.insert(page, 1, NewNode::new(NodeKind::Frame, "i", Size::new(100.0, 100.0))).unwrap();
+    x.doc.get_mut(inst).unwrap().link = Some(ComponentLink::Instance { main: x.f });
+    let copy = x.doc.insert(inst, 0, NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(10.0, 10.0))).unwrap();
+    let c = x.doc.get_mut(copy).unwrap();
+    c.origin = Some(x.r);
+    c.overrides = vec![OverrideField::Fills, OverrideField::Opacity];
+    (x, inst, copy)
+}
+
+#[test]
+fn part3_instances_round_trip_and_bad_links_are_refused() {
+    let (x, _, _) = with_instance();
+    let text = document_to_string(&x.doc).unwrap();
+    assert_eq!(document_from_str(&text).unwrap(), x.doc);
+    // Overrides only on instance nodes.
+    let mut y = with_instance().0;
+    y.doc.get_mut(y.r).unwrap().overrides = vec![OverrideField::Fills];
+    invalid(&y.doc, "overrides on a main's node");
+    // An origin only inside an instance, pointing into that instance's main.
+    let (mut y, inst, copy) = with_instance();
+    let page = y.doc.first_page();
+    y.doc.reparent(copy, page, 0).unwrap();
+    invalid(&y.doc, "origin outside an instance");
+    let (mut y, _, copy) = with_instance();
+    y.doc.get_mut(copy).unwrap().origin = Some(inst);
+    invalid(&y.doc, "origin outside the main");
+    // A cycle through nesting: f holds an instance of g, g holds an instance of f.
+    let (mut y, _, _) = with_instance();
+    let page = y.doc.first_page();
+    let g = y.doc.insert(page, 0, NewNode::new(NodeKind::Frame, "g", Size::new(10.0, 10.0))).unwrap();
+    y.doc.get_mut(g).unwrap().link = Some(ComponentLink::Main);
+    let ig = y.doc.insert(y.f, 0, NewNode::new(NodeKind::Frame, "ig", Size::new(10.0, 10.0))).unwrap();
+    y.doc.get_mut(ig).unwrap().link = Some(ComponentLink::Instance { main: g });
+    assert!(check(&y.doc).is_ok(), "f holding an instance of g is fine");
+    let fi = y.doc.insert(g, 0, NewNode::new(NodeKind::Frame, "fi", Size::new(10.0, 10.0))).unwrap();
+    y.doc.get_mut(fi).unwrap().link = Some(ComponentLink::Instance { main: y.f });
+    invalid(&y.doc, "f and g containing each other");
 }

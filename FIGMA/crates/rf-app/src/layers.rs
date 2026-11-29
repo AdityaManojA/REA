@@ -14,6 +14,8 @@ pub struct Row {
     pub locked: bool,
     /// Used as a mask (clips the layers above it).
     pub mask: bool,
+    /// A main component or an instance (its own icon).
+    pub link: Option<rf_model::ComponentLink>,
 }
 
 /// Every node of page `page` (the page itself excluded), depth-first, top-most (front)
@@ -23,7 +25,7 @@ pub fn rows(doc: &Document, page: NodeId) -> Vec<Row> {
     let mut stack: Vec<(NodeId, usize)> = doc.children(page).iter().map(|id| (*id, 0)).collect();
     while let Some((id, depth)) = stack.pop() {
         let Some(n) = doc.get(id) else { continue };
-        out.push(Row { id, depth, kind: n.kind, name: n.name.clone(), visible: n.visible, locked: n.locked, mask: n.is_mask });
+        out.push(Row { id, depth, kind: n.kind, name: n.name.clone(), visible: n.visible, locked: n.locked, mask: n.is_mask, link: n.link });
         stack.extend(n.children.iter().map(|c| (*c, depth + 1)));
     }
     out

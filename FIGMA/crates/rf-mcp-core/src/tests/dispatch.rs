@@ -35,14 +35,19 @@ fn json_of(out: &ToolOutput) -> serde_json::Value {
 fn list_tools_names_schemas_and_modes() {
     let headless: Vec<&str> = list_tools(Mode::Headless).iter().map(|t| t.name).collect();
     let live: Vec<&str> = list_tools(Mode::Live).iter().map(|t| t.name).collect();
-    assert_eq!(headless.len(), 22);
-    assert_eq!(live.len(), 24);
+    // 22 core tools (24 live) plus whatever the wave-4 tool groups offer.
+    let grouped: usize = [crate::layout::tools, crate::styles::tools, crate::components::tools, crate::variables::tools]
+        .iter()
+        .map(|tools| tools(Mode::Headless).len())
+        .sum();
+    assert_eq!(headless.len(), 22 + grouped);
+    assert_eq!(live.len(), 24 + grouped);
     assert!(live.ends_with(&["get_viewport", "set_viewport"]) && !headless.contains(&"get_viewport"));
     for t in list_tools(Mode::Live) {
         assert_eq!(t.input_schema["type"], "object", "{}", t.name);
         assert!(t.input_schema.get("title").is_none());
         assert_eq!(t.annotations.read_only_hint, is_read_only(t.name), "{}", t.name);
-        assert!(t.description.len() < 700, "{}: {} chars", t.name, t.description.len());
+        assert!(t.description.len() < 900, "{}: {} chars", t.name, t.description.len());
     }
     let create = list_tools(Mode::Headless).into_iter().find(|t| t.name == "create").unwrap();
     assert_eq!(create.input_schema["properties"]["kind"]["$ref"], "#/$defs/CreateKind");

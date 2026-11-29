@@ -615,3 +615,5 @@ mod mask_tests;
 mod stroke_tests;
 #[cfg(test)]
 mod wave4_tests;
+#[cfg(test)]
+mod style_tests;
