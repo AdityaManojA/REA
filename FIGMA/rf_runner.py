@@ -1,0 +1,256 @@
+"""rf remote runner.
+
+Run this once on the Windows machine (python rf_runner.py) and leave it running.
+It watches the .runner folder next to this file for a request.json and carries out
+one of a fixed list of actions on this project: build, run, stop, test, release,
+screenshot, status. It cannot run arbitrary commands: anything not in ACTIONS is
+refused, and file arguments must stay inside this folder.
+
+Request (written by whoever drives it):   .runner/request.json
+    {"id": "any-string", "action": "build_run", "file": "optional.rf", "backend": "auto"}
+Results:  .runner/status.json, .runner/alive.txt (heartbeat), .runner/log-<action>.txt,
+          .runner/run-log.txt (the app's own output), .runner/screenshot.png
+
+Only the standard library is needed. The screenshot action also needs Pillow
+(pip install pillow) and captures only the rectangle of the rf window.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+RUN = ROOT / ".runner"
+REQUEST = RUN / "request.json"
+STATUS = RUN / "status.json"
+ALIVE = RUN / "alive.txt"
+EXE = ROOT / "target" / "release" / ("rf.exe" if os.name == "nt" else "rf")
+BACKENDS = {"auto", "dx12", "vulkan", "gl"}
+POLL_SECONDS = 1.0
+JOB_TIMEOUT_SECONDS = 60 * 60
+
+CARGO_BUILD = ["cargo", "build", "-p", "rf-app", "--release"]
+CARGO_TEST = ["cargo", "test", "--workspace"]
+
+
+def env():
+    e = dict(os.environ)
+    cargo_bin = str(Path.home() / ".cargo" / "bin")
+    e["PATH"] = cargo_bin + os.pathsep + e.get("PATH", "")
+    e.pop("RUSTFLAGS", None)
+    return e
+
+
+def write_json(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class Runner:
+    def __init__(self):
+        self.job = None        # (Popen, request, log file handle, started, follow-up)
+        self.app = None        # Popen of the running app
+        self.app_log = None
+        self.last = {"state": "idle"}
+
+    # ---- status -----------------------------------------------------------
+    def report(self, req, state, **extra):
+        self.last = {
+            "id": req.get("id"),
+            "action": req.get("action"),
+            "state": state,
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "app_running": self.app_running(),
+            "exe_exists": EXE.exists(),
+            **extra,
+        }
+        write_json(STATUS, self.last)
+
+    def app_running(self):
+        return self.app is not None and self.app.poll() is None
+
+    # ---- jobs (build / test / release) ------------------------------------
+    def start_job(self, req, command, then=None):
+        if self.job is not None:
+            return self.report(req, "refused", reason="another job is still running")
+        log = open(RUN / f"log-{req['action']}.txt", "w", encoding="utf-8", errors="replace")
+        try:
+            proc = subprocess.Popen(command, cwd=ROOT, env=env(), stdout=log,
+                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        except OSError as e:
+            log.close()
+            return self.report(req, "failed", reason=f"could not start {command[0]}: {e}")
+        self.job = (proc, req, log, time.time(), then)
+        self.report(req, "running", log=log.name)
+
+    def poll_job(self):
+        if self.job is None:
+            return
+        proc, req, log, started, then = self.job
+        code = proc.poll()
+        if code is None:
+            if time.time() - started > JOB_TIMEOUT_SECONDS:
+                proc.kill()
+                code = proc.wait()
+            else:
+                return
+        log.close()
+        self.job = None
+        seconds = round(time.time() - started)
+        if code == 0 and then is not None:
+            then(req, seconds)
+        else:
+            self.report(req, "done" if code == 0 else "failed", exit_code=code, seconds=seconds)
+
+    # ---- the app ----------------------------------------------------------
+    def stop_app(self):
+        if not self.app_running():
+            return False
+        self.app.terminate()
+        try:
+            self.app.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.app.kill()
+            self.app.wait()
+        return True
+
+    def start_app(self, req, build_seconds=None):
+        if not EXE.exists():
+            return self.report(req, "failed", reason="rf has not been built yet; send build first")
+        args = [str(EXE)]
+        backend = req.get("backend", "auto")
+        if backend not in BACKENDS:
+            return self.report(req, "refused", reason=f"backend must be one of {sorted(BACKENDS)}")
+        if backend != "auto":
+            args += ["--backend", backend]
+        name = req.get("file")
+        if name:
+            doc = (ROOT / name).resolve()
+            inside = ROOT == doc.parent or ROOT in doc.parents
+            if not inside or doc.suffix.lower() != ".rf" or not doc.is_file():
+                return self.report(req, "refused", reason="file must be an existing .rf file inside this folder")
+            args.append(str(doc))
+        self.stop_app()
+        if self.app_log:
+            self.app_log.close()
+        self.app_log = open(RUN / "run-log.txt", "w", encoding="utf-8", errors="replace")
+        try:
+            self.app = subprocess.Popen(args, cwd=ROOT, stdout=self.app_log,
+                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        except OSError as e:
+            return self.report(req, "failed", reason=f"could not start rf: {e}")
+        time.sleep(3)  # long enough to catch a crash at startup
+        code = self.app.poll()
+        extra = {} if build_seconds is None else {"build_seconds": build_seconds}
+        if code is None:
+            self.report(req, "done", pid=self.app.pid, **extra)
+        else:
+            self.report(req, "failed", reason="rf exited straight away", exit_code=code, **extra)
+
+    def screenshot(self, req):
+        if os.name != "nt":
+            return self.report(req, "failed", reason="screenshots are only supported on Windows")
+        if not self.app_running():
+            return self.report(req, "failed", reason="rf is not running (it must be started by this runner)")
+        try:
+            from PIL import ImageGrab
+        except ImportError:
+            return self.report(req, "failed", reason="Pillow is not installed: pip install pillow")
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        try:
+            user32.SetProcessDPIAware()
+        except OSError:
+            pass
+        found = []
+        pid = self.app.pid
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(hwnd, _):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid and user32.IsWindowVisible(hwnd):
+                found.append(hwnd)
+            return True
+
+        user32.EnumWindows(each, 0)
+        if not found:
+            return self.report(req, "failed", reason="could not find the rf window")
+        hwnd = found[0]
+        user32.ShowWindow(hwnd, 9)  # restore if minimised
+        user32.SetForegroundWindow(hwnd)
+        time.sleep(0.6)
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        box = (max(rect.left, 0), max(rect.top, 0), rect.right, rect.bottom)
+        if box[2] - box[0] < 50 or box[3] - box[1] < 50:
+            return self.report(req, "failed", reason="the rf window is too small or off screen")
+        out = RUN / "screenshot.png"
+        ImageGrab.grab(bbox=box).save(out)
+        self.report(req, "done", image=str(out), size=[box[2] - box[0], box[3] - box[1]])
+
+    # ---- dispatch ---------------------------------------------------------
+    def handle(self, req):
+        action = req.get("action")
+        if action == "status":
+            self.report(req, "done", job_running=self.job is not None)
+        elif action == "build":
+            self.start_job(req, CARGO_BUILD)
+        elif action == "build_run":
+            self.stop_app()  # the exe cannot be replaced while it runs
+            self.start_job(req, CARGO_BUILD, then=self.start_app)
+        elif action == "run":
+            self.start_app(req)
+        elif action == "stop":
+            self.report(req, "done", stopped=self.stop_app())
+        elif action == "test":
+            self.start_job(req, CARGO_TEST)
+        elif action == "release":
+            script = ROOT / "build-release.cmd"
+            if os.name != "nt" or not script.exists():
+                return self.report(req, "failed", reason="build-release.cmd is only available on Windows")
+            self.start_job(req, ["cmd", "/c", str(script)])
+        elif action == "screenshot":
+            self.screenshot(req)
+        else:
+            self.report(req, "refused", reason=f"unknown action; allowed: {sorted(ACTIONS)}")
+
+    def loop(self):
+        RUN.mkdir(exist_ok=True)
+        print(f"rf runner watching {RUN}  (Ctrl+C to stop)")
+        self.report({"action": "startup"}, "idle")
+        while True:
+            ALIVE.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+            self.poll_job()
+            if REQUEST.exists():
+                try:
+                    req = json.loads(REQUEST.read_text(encoding="utf-8-sig"))
+                    if not isinstance(req, dict):
+                        raise ValueError("request must be a JSON object")
+                except (OSError, ValueError) as e:
+                    req = {"action": "invalid"}
+                    self.report(req, "refused", reason=f"unreadable request: {e}")
+                else:
+                    print(time.strftime("%H:%M:%S"), "request:", req.get("action"))
+                    self.handle(req)
+                try:
+                    os.replace(REQUEST, RUN / "last-request.json")
+                except OSError:
+                    pass
+            time.sleep(POLL_SECONDS)
+
+
+ACTIONS = {"status", "build", "build_run", "run", "stop", "test", "release", "screenshot"}
+
+if __name__ == "__main__":
+    runner = Runner()
+    try:
+        runner.loop()
+    except KeyboardInterrupt:
+        runner.stop_app()
+        sys.exit(0)
