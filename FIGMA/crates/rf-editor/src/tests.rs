@@ -554,7 +554,7 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
     let mut steps = 0usize;
     for i in 0..200 {
         let recorded_before = e.undo.len();
-        match rng.next() % 19 {
+        match rng.next() % 28 {
             0 | 1 => {
                 let (p, add) = (rng.pt(), rng.next().is_multiple_of(2));
                 e.click(p, 3.0, add);
@@ -631,6 +631,39 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
                 let kind = [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Line][(rng.next() % 3) as usize];
                 let (a, b) = (rng.pt(), rng.pt());
                 e.add_shape(kind, Rect::from_points(a, b));
+            }
+            19 => {
+                let modes = [AlignMode::Left, AlignMode::HCenter, AlignMode::Right, AlignMode::Top, AlignMode::VMiddle, AlignMode::Bottom];
+                e.align(modes[(rng.next() % 6) as usize]);
+            }
+            20 => _ = e.distribute(if rng.next().is_multiple_of(2) { Axis::Horizontal } else { Axis::Vertical }),
+            21 => _ = e.flip(if rng.next().is_multiple_of(2) { Axis::Horizontal } else { Axis::Vertical }),
+            22 => _ = e.reorder([ZOrder::Forward, ZOrder::Backward, ZOrder::Front, ZOrder::Back][(rng.next() % 4) as usize]),
+            23 => _ = e.group_selection(),
+            24 => {
+                let root = e.doc().root();
+                let groups: Vec<NodeId> = snapshot(e.doc()).iter().filter(|n| n.kind == NodeKind::Group && n.id != root).map(|n| n.id).collect();
+                if let Some(g) = groups.get((rng.next() as usize) % groups.len().max(1)) {
+                    e.select_ids(&[*g], rng.next().is_multiple_of(2));
+                }
+                e.ungroup_selection();
+            }
+            25 => {
+                if let Some(clip) = e.copy_selection() {
+                    e.paste(&clip, Vec2::new(rng.f(-50.0, 50.0), rng.f(-50.0, 50.0)));
+                }
+            }
+            26 => {
+                // Alt-drag: duplicate + move is one step; a cancelled one leaves nothing.
+                let snap = snapshot(e.doc());
+                e.begin_move_duplicate();
+                e.update_drag(Vec2::new(rng.f(-40.0, 40.0), rng.f(-40.0, 40.0)));
+                if rng.next().is_multiple_of(3) {
+                    e.cancel_drag();
+                    assert_eq!(snapshot(e.doc()), snap, "cancelled Alt-drag at step {i}");
+                } else {
+                    e.end_drag();
+                }
             }
             _ => {
                 let d = Vec2::new(rng.f(-5.0, 5.0), rng.f(-5.0, 5.0));

@@ -30,6 +30,7 @@ STATUS = RUN / "status.json"
 ALIVE = RUN / "alive.txt"
 EXE = ROOT / "target" / "release" / ("rf.exe" if os.name == "nt" else "rf")
 BACKENDS = {"auto", "dx12", "vulkan", "gl"}
+RUNNER_VERSION = 2
 POLL_SECONDS = 1.0
 JOB_TIMEOUT_SECONDS = 60 * 60
 
@@ -64,6 +65,7 @@ class Runner:
             "id": req.get("id"),
             "action": req.get("action"),
             "state": state,
+            "runner_version": RUNNER_VERSION,
             "time": time.strftime("%Y-%m-%d %H:%M:%S"),
             "app_running": self.app_running(),
             "exe_exists": EXE.exists(),

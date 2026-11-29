@@ -284,5 +284,101 @@ pub fn export_bounds(doc: &Document) -> Option<Rect> {
         .reduce(|a, b| a.union(b))
 }
 
+// ---- clipboard ----
+
+const CLIPBOARD_TAG: &str = "rf-clipboard";
+/// Clipboard text above this size is refused (it is untrusted input).
+pub const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
+/// At most this many nodes are pasted at once.
+pub const MAX_CLIPBOARD_NODES: usize = 10_000;
+
+#[derive(Serialize)]
+struct ClipboardRef<'a> {
+    format: &'static str,
+    version: u32,
+    nodes: &'a [Node],
+}
+
+/// Clipboard text for the subtrees under `clip`'s root (top nodes in world space, as
+/// `rf_editor::Editor::copy_selection` builds them):
+/// `{"format":"rf-clipboard","version":1,"nodes":[...]}`, nodes depth-first, the top ones
+/// with `"parent": null`.
+pub fn clipboard_to_string(clip: &Document) -> Result<String, IoError> {
+    validate(clip)?;
+    let root = clip.root();
+    let mut nodes = Vec::new();
+    let mut stack: Vec<NodeId> = clip.children(root).iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        let mut n = clip.get(id).ok_or_else(|| bad("dangling node"))?.clone();
+        stack.extend(n.children.iter().rev());
+        if n.parent == Some(root) {
+            n.parent = None;
+        }
+        nodes.push(n);
+    }
+    serde_json::to_string(&ClipboardRef { format: CLIPBOARD_TAG, version: VERSION, nodes: &nodes })
+        .map_err(|e| IoError::Encode(e.to_string()))
+}
+
+/// Reads clipboard text written by `clipboard_to_string`, with the same checks as loading a
+/// file plus the size and node caps. `Ok(None)` when the text is not rf clipboard data at
+/// all (plain text, other JSON); `Err` when it is but is invalid. The subtrees come back
+/// under the returned document's root, top nodes in world space.
+pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
+    let ours = |s: &str| s.trim_start().starts_with(&format!("{{\"format\":\"{CLIPBOARD_TAG}\""));
+    if s.len() > MAX_CLIPBOARD_BYTES {
+        return if ours(s) { Err(bad(format!("clipboard data larger than {MAX_CLIPBOARD_BYTES} bytes"))) } else { Ok(None) };
+    }
+    let value: serde_json::Value = match serde_json::from_str(s) {
+        Ok(v) => v,
+        Err(e) if ours(s) => return Err(IoError::Parse(e.to_string())),
+        Err(_) => return Ok(None),
+    };
+    if value.get("format").and_then(serde_json::Value::as_str) != Some(CLIPBOARD_TAG) {
+        return Ok(None);
+    }
+    let header = Header::deserialize(&value).map_err(|e| IoError::Parse(e.to_string()))?;
+    if header.version != VERSION {
+        return Err(IoError::UnsupportedVersion(header.version));
+    }
+    let raw = value.get("nodes").cloned().ok_or_else(|| bad("no nodes"))?;
+    let mut nodes: Vec<Node> = serde_json::from_value(raw).map_err(|e| IoError::Parse(e.to_string()))?;
+    if nodes.is_empty() || nodes.len() > MAX_CLIPBOARD_NODES {
+        return Err(bad(format!("clipboard needs 1 to {MAX_CLIPBOARD_NODES} nodes, has {}", nodes.len())));
+    }
+    let mut seen = HashSet::new();
+    if let Some(n) = nodes.iter().find(|n| !seen.insert(n.id)) {
+        return Err(bad(format!("duplicate node id {:?}", n.id)));
+    }
+    let root = NodeId { session: u32::MAX, seq: u32::MAX };
+    if seen.contains(&root) {
+        return Err(bad("reserved node id"));
+    }
+    let mut children = Vec::new();
+    for n in nodes.iter_mut().filter(|n| n.parent.is_none()) {
+        n.parent = Some(root);
+        children.push(n.id);
+    }
+    let root_node = Node {
+        id: root,
+        kind: rf_model::NodeKind::Group,
+        name: "clipboard".into(),
+        parent: None,
+        children,
+        transform: kurbo::Affine::IDENTITY,
+        size: kurbo::Size::ZERO,
+        props: NodeProps::None,
+        fills: Vec::new(),
+        strokes: Vec::new(),
+        visible: true,
+        locked: true,
+    };
+    nodes.push(root_node);
+    let repr = serde_json::json!({ "root": root, "nodes": nodes, "next_seq": 0, "session": root.session });
+    let doc: Document = serde_json::from_value(repr).map_err(|e| IoError::Parse(e.to_string()))?;
+    validate(&doc)?;
+    Ok(Some(doc))
+}
+
 #[cfg(test)]
 mod tests;

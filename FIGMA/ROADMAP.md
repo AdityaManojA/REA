@@ -26,14 +26,14 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 
 | Feature | Effort | Status |
 |---|---|---|
-| Copy, cut, paste, paste in place | S | In progress |
-| Alt-drag duplicate | S | In progress |
-| Deep select, enter and exit groups, Tab between siblings | S | In progress |
-| Align and distribute | S | In progress |
-| Flip, aspect-ratio lock while resizing | S | In progress |
-| Bring forward, send backward, group, ungroup | S | In progress |
-| Zoom shortcuts | S | In progress |
-| Headless MCP server (`rf-mcp`) for AI assistants | M | In progress |
+| Copy, cut, paste, paste in place | S | Done |
+| Alt-drag duplicate | S | Done |
+| Deep select, enter and exit groups, Tab between siblings | S | Done |
+| Align and distribute | S | Done |
+| Flip, aspect-ratio lock while resizing | S | Done |
+| Bring forward, send backward, group, ungroup | S | Done |
+| Zoom shortcuts | S | Done |
+| Headless MCP server (`rf-mcp`) for AI assistants | M | Done |
 | Gradients (linear, radial, angular), layer opacity, blend modes | M | Planned |
 | Multiple fills and strokes per node | S | Planned |
 | Text: line height, letter and paragraph spacing, case, underline, auto-resize modes | S | Planned |

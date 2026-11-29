@@ -3,9 +3,9 @@ use kurbo::{Affine, Size};
 use rf_model::{Document, NewNode, NodeId, NodeKind, Paint};
 use rf_scene::world_bounds;
 
-const NONE: Mods = Mods { shift: false, ctrl: false };
-const SHIFT: Mods = Mods { shift: true, ctrl: false };
-const CTRL: Mods = Mods { shift: false, ctrl: true };
+const NONE: Mods = Mods { shift: false, ctrl: false, alt: false };
+const SHIFT: Mods = Mods { shift: true, ctrl: false, alt: false };
+const CTRL: Mods = Mods { shift: false, ctrl: true, alt: false };
 
 /// Two filled 50x50 squares at (100,100) and (300,100); screen == world.
 fn setup() -> (Input, NodeId, NodeId) {
@@ -54,7 +54,7 @@ fn drag_moves_with_one_undo_step() {
     i.key(KeyIn::Char('z'), CTRL);
     assert_eq!(origin(&i, a), Point::new(100.0, 100.0));
     assert!(!i.editor.can_undo(), "the whole drag was one undo step");
-    i.key(KeyIn::Char('z'), Mods { shift: true, ctrl: true });
+    i.key(KeyIn::Char('z'), Mods { shift: true, ctrl: true, alt: false });
     assert_eq!(origin(&i, a), Point::new(130.0, 120.0));
 }
 
@@ -300,7 +300,7 @@ fn escape_clears_selection_select_all_duplicate_and_title_zoom() {
 
 #[test]
 fn file_shortcuts_map_to_actions() {
-    let both = Mods { shift: true, ctrl: true };
+    let both = Mods { shift: true, ctrl: true, alt: false };
     let c = KeyIn::Char;
     assert_eq!(file_action(c('s'), CTRL), Some(FileAction::Save));
     assert_eq!(file_action(c('s'), both), Some(FileAction::SaveAs));
@@ -430,4 +430,234 @@ fn status_shows_cursor_and_size_while_dragging() {
     assert_eq!(i.status().as_deref(), Some("X 40  Y 60   30 × 40"));
     i.pointer_up((40.0, 60.0).into(), Button::Left);
     assert_eq!(i.status(), None);
+}
+
+// ---- daily-use basics: depth, Alt-drag, keys ----
+
+const ALT: Mods = Mods { shift: false, ctrl: false, alt: true };
+
+/// `setup`'s squares a and b grouped as G, plus a loose square c at (100,300). Nothing
+/// selected; no undo history.
+fn grouped() -> (Input, NodeId, NodeId, NodeId, NodeId) {
+    let (mut i, a, b) = setup();
+    i.editor.select_ids(&[a, b], false);
+    let g = i.editor.group_selection().unwrap();
+    let mut doc = i.editor.doc().clone();
+    let root = doc.root();
+    let mut n = NewNode::new(NodeKind::RoundedRectangle, "c", Size::new(50.0, 50.0));
+    n.transform = Affine::translate((100.0, 300.0));
+    n.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }));
+    let c = doc.insert(root, 1, n).unwrap();
+    (Input::new(Editor::new(doc), i.view), g, a, b, c)
+}
+
+fn click_at(i: &mut Input, at: (f64, f64), mods: Mods) {
+    drag(i, at, at, mods);
+}
+
+#[test]
+fn click_selects_the_group_double_click_enters_ctrl_click_goes_deep() {
+    let (mut i, g, a, b, c) = grouped();
+    click_at(&mut i, (120.0, 120.0), NONE);
+    assert_eq!(i.editor.selection(), &[g], "a group is selected as a whole");
+    assert_eq!(i.scope(), None);
+    click_at(&mut i, (120.0, 120.0), NONE); // second click of a double-click
+    assert_eq!(i.editor.selection(), &[a], "double-click steps in");
+    assert_eq!(i.scope(), Some(g));
+    assert_eq!(i.scope_bounds(), Some(Rect::new(100.0, 100.0, 350.0, 150.0)), "outline of the entered group");
+    i.last_click = None;
+    click_at(&mut i, (320.0, 120.0), NONE);
+    assert_eq!(i.editor.selection(), &[b], "inside the entered group: its children");
+    click_at(&mut i, (120.0, 320.0), NONE);
+    assert_eq!(i.editor.selection(), &[c], "outside it: back to the top level");
+    assert_eq!(i.scope(), None);
+    click_at(&mut i, (320.0, 120.0), CTRL);
+    assert_eq!(i.editor.selection(), &[b], "Ctrl+click: the deepest layer");
+    // Esc steps out to the group, then deselects.
+    i.key(KeyIn::Escape, NONE);
+    assert_eq!(i.editor.selection(), &[g]);
+    i.key(KeyIn::Escape, NONE);
+    assert!(i.editor.selection().is_empty());
+    assert!(!i.editor.can_undo(), "selection only");
+}
+
+#[test]
+fn enter_steps_in_and_shift_enter_steps_out() {
+    let (mut i, g, a, b, _) = grouped();
+    click_at(&mut i, (120.0, 120.0), NONE);
+    i.pointer_move((10.0, 10.0).into()); // cursor over nothing: Enter takes all children
+    i.key(KeyIn::Enter, NONE);
+    assert_eq!(i.editor.selection(), &[a, b]);
+    i.key(KeyIn::Enter, Mods { shift: true, ..NONE });
+    assert_eq!(i.editor.selection(), &[g]);
+    i.pointer_move((320.0, 120.0).into());
+    i.key(KeyIn::Enter, NONE);
+    assert_eq!(i.editor.selection(), &[b], "the child under the cursor");
+    // On a text node Enter asks for the text field.
+    i.key(KeyIn::Char('t'), NONE);
+    click_at(&mut i, (500.0, 500.0), NONE);
+    i.end_text_edit();
+    i.focus_text = false;
+    i.key(KeyIn::Enter, NONE);
+    assert!(i.focus_text);
+}
+
+#[test]
+fn marquee_takes_the_entered_level_and_ctrl_marquee_any_depth() {
+    let (mut i, g, a, b, _) = grouped();
+    drag(&mut i, (50.0, 50.0), (200.0, 200.0), NONE);
+    assert_eq!(i.editor.selection(), &[g], "top level: the group as a whole");
+    drag(&mut i, (50.0, 50.0), (200.0, 200.0), CTRL);
+    assert_eq!(i.editor.selection(), &[a], "Ctrl: the touched layer itself");
+    // a is selected, so G is entered: the marquee picks G's children only.
+    drag(&mut i, (250.0, 50.0), (400.0, 400.0), NONE);
+    assert_eq!(i.editor.selection(), &[b], "c is outside the entered group");
+}
+
+#[test]
+fn tab_cycles_siblings_in_layers_list_order() {
+    let (mut i, g, a, b, c) = grouped();
+    click_at(&mut i, (120.0, 320.0), NONE); // c: front-most root child
+    i.key(KeyIn::Tab, NONE);
+    assert_eq!(i.editor.selection(), &[g], "down the list");
+    i.key(KeyIn::Tab, NONE);
+    assert_eq!(i.editor.selection(), &[c], "wraps around");
+    i.key(KeyIn::Tab, SHIFT);
+    assert_eq!(i.editor.selection(), &[g]);
+    i.editor.select_ids(&[a], false);
+    i.key(KeyIn::Tab, NONE);
+    assert_eq!(i.editor.selection(), &[b], "siblings inside a group");
+}
+
+#[test]
+fn alt_drag_duplicates_and_is_one_undo_step() {
+    let (mut i, a, _) = setup();
+    let before = i.editor.doc().len();
+    drag(&mut i, (120.0, 120.0), (150.0, 140.0), ALT);
+    assert_eq!(i.editor.doc().len(), before + 1);
+    assert_eq!(origin(&i, a), Point::new(100.0, 100.0), "the original stays");
+    let copy = i.editor.selection()[0];
+    assert_ne!(copy, a);
+    assert_eq!(origin(&i, copy), Point::new(130.0, 120.0));
+    i.key(KeyIn::Char('z'), CTRL);
+    assert_eq!(i.editor.doc().len(), before);
+    assert!(!i.editor.can_undo(), "copy and move were one step");
+    // Esc mid-drag drops the copy.
+    i.pointer_down((120.0, 120.0).into(), Button::Left, ALT);
+    i.pointer_move((180.0, 160.0).into());
+    assert_eq!(i.editor.doc().len(), before + 1);
+    i.key(KeyIn::Escape, NONE);
+    i.pointer_up((180.0, 160.0).into(), Button::Left);
+    assert_eq!(i.editor.doc().len(), before);
+    assert!(!i.editor.can_undo());
+    // A plain Alt-click only selects.
+    click_at(&mut i, (320.0, 120.0), ALT);
+    assert_eq!(i.editor.doc().len(), before);
+}
+
+#[test]
+fn shift_resize_keeps_the_ratio_alt_from_the_centre() {
+    let (mut i, a, _) = setup();
+    click_at(&mut i, (120.0, 120.0), NONE);
+    drag(&mut i, (151.0, 151.0), (171.0, 201.0), SHIFT);
+    assert_eq!(world_bounds(i.editor.doc(), a).unwrap(), Rect::new(100.0, 100.0, 200.0, 200.0));
+    // Alt pressed mid-drag re-applies the resize about the centre.
+    i.pointer_down((201.0, 150.0).into(), Button::Left, NONE);
+    i.pointer_move((211.0, 150.0).into());
+    i.set_mods(ALT);
+    i.pointer_up((211.0, 150.0).into(), Button::Left);
+    assert_eq!(world_bounds(i.editor.doc(), a).unwrap(), Rect::new(90.0, 100.0, 210.0, 200.0));
+}
+
+#[test]
+fn arrange_keys_align_flip_restack_and_group() {
+    let (mut i, a, b) = setup();
+    let n = |i: &Input| i.editor.doc().children(i.editor.doc().root()).to_vec();
+    // b is 20 lower, then align tops.
+    i.editor.select_ids(&[b], false);
+    i.key(KeyIn::Down, Mods { shift: true, ..NONE });
+    i.key(KeyIn::Down, Mods { shift: true, ..NONE });
+    i.editor.select_ids(&[a, b], false);
+    i.key(KeyIn::Char('w'), ALT);
+    assert_eq!(origin(&i, b).y, 100.0);
+    i.key(KeyIn::Char('d'), ALT);
+    assert_eq!(origin(&i, a).x, 300.0, "right edges");
+    // Flip, restack, group, ungroup: one undo step each.
+    let mut steps = 0;
+    let undo_count = |i: &mut Input| {
+        let mut k = 0;
+        while i.editor.undo() {
+            k += 1;
+        }
+        for _ in 0..k {
+            i.editor.redo();
+        }
+        k
+    };
+    let base = undo_count(&mut i);
+    i.editor.select_ids(&[a], false);
+    i.key(KeyIn::Char('h'), SHIFT);
+    steps += 1;
+    i.key(KeyIn::Char('['), NONE); // already at the back: nothing
+    i.key(KeyIn::Char(']'), NONE);
+    steps += 1;
+    assert_eq!(n(&i), vec![b, a]);
+    i.key(KeyIn::Char('['), CTRL);
+    steps += 1;
+    assert_eq!(n(&i), vec![a, b]);
+    i.editor.select_ids(&[a, b], false);
+    i.key(KeyIn::Char('g'), CTRL);
+    steps += 1;
+    let g = i.editor.selection()[0];
+    assert_eq!(i.editor.doc().children(g), &[a, b]);
+    i.key(KeyIn::Char('g'), Mods { shift: true, ..CTRL });
+    steps += 1;
+    assert_eq!(n(&i), vec![a, b]);
+    assert_eq!(undo_count(&mut i), base + steps);
+    assert_eq!(i.tool, Tool::Select, "Shift+H, Shift+V are not tool keys");
+}
+
+#[test]
+fn group_across_parents_is_refused_with_a_notice() {
+    let (mut i, _, a) = artboard();
+    let b = i.editor.doc().children(i.editor.doc().root())[1];
+    i.editor.select_ids(&[a, b], false);
+    let doc = i.editor.doc().clone();
+    i.key(KeyIn::Char('g'), CTRL);
+    assert_eq!(i.editor.doc(), &doc);
+    assert_eq!(i.status().as_deref(), Some("Can only group layers that share a parent"));
+    click_at(&mut i, (10.0, 10.0), NONE);
+    assert_eq!(i.status(), None, "the next input clears it");
+}
+
+#[test]
+fn command_keys_map_without_collisions() {
+    let m = |ctrl, shift, alt| Mods { shift, ctrl, alt };
+    let c = KeyIn::Char;
+    assert_eq!(app_command(c('c'), CTRL), Some(AppCommand::Copy));
+    assert_eq!(app_command(c('x'), CTRL), Some(AppCommand::Cut));
+    assert_eq!(app_command(c('v'), CTRL), Some(AppCommand::Paste));
+    assert_eq!(app_command(c('v'), m(true, true, false)), Some(AppCommand::PasteInPlace));
+    assert_eq!(app_command(c('0'), CTRL), Some(AppCommand::Zoom100));
+    assert_eq!(app_command(c('1'), CTRL), Some(AppCommand::ZoomFit));
+    assert_eq!(app_command(c('='), CTRL), Some(AppCommand::ZoomIn));
+    assert_eq!(app_command(c('+'), m(true, true, false)), Some(AppCommand::ZoomIn));
+    assert_eq!(app_command(c('-'), CTRL), Some(AppCommand::ZoomOut));
+    assert_eq!(app_command(c('v'), NONE), None);
+    assert_eq!(app_command(c('1'), NONE), None, "1-6 stay fill colours");
+    assert_eq!(edit_command(c('a'), ALT), Some(EditCmd::Align(rf_editor::AlignMode::Left)));
+    assert_eq!(edit_command(c('h'), m(false, true, true)), Some(EditCmd::Distribute(rf_editor::Axis::Horizontal)));
+    // Old keys keep their meaning.
+    for (k, mods) in [(c('a'), CTRL), (c('v'), NONE), (c('h'), NONE), (c('s'), CTRL), (c('z'), CTRL), (c('d'), NONE)] {
+        assert_eq!(edit_command(k, mods), None, "{k:?} {mods:?}");
+    }
+    // Every key maps to at most one of: file action, app command, edit command.
+    let keys = "acdghsvwxz01=-[]".chars().map(c);
+    for k in keys {
+        for bits in 0..8 {
+            let mods = m(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+            let n = [file_action(k, mods).is_some(), app_command(k, mods).is_some(), edit_command(k, mods).is_some()];
+            assert!(n.iter().filter(|x| **x).count() <= 1, "{k:?} {mods:?}");
+        }
+    }
 }

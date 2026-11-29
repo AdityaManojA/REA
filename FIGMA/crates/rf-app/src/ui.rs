@@ -8,13 +8,13 @@ use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
 };
 use kurbo::Point;
-use rf_editor::Editor;
+use rf_editor::{AlignMode, Axis, Editor, ZOrder};
 use rf_model::{Color, NodeId, TextAlign, TextProps};
 use vello::wgpu;
 use winit::window::Window;
 
 use crate::canvas::UiWants;
-use crate::input::{FileAction, Tool};
+use crate::input::{AppCommand, EditCmd, FileAction, Tool};
 use crate::layers::{rows, Row};
 use rf_model::NodeKind;
 use crate::props::{summarize, Field, PaintEdit, Summary, TextEdit, Value};
@@ -129,6 +129,10 @@ pub enum Action {
     Fit,
     /// From the layers list; `add` = Shift held.
     Select { id: NodeId, add: bool },
+    /// An editing command (Edit menu, align buttons).
+    Edit(EditCmd),
+    /// A clipboard or zoom command (Edit menu).
+    Command(AppCommand),
     SetVisible { id: NodeId, visible: bool },
     SetLocked { id: NodeId, locked: bool },
     Rename { id: NodeId, name: String },
@@ -155,8 +159,10 @@ pub struct Model<'a> {
     pub dirty: bool,
     /// Give the text field the keyboard this frame (with its content selected).
     pub focus_text: bool,
-    /// Cursor position and dragged size while a canvas drag is in progress.
+    /// Cursor position and dragged size while a canvas drag is in progress, else a notice.
     pub status: Option<String>,
+    /// Screen bounds (logical pixels) of the entered group or frame, outlined on the canvas.
+    pub entered: Option<kurbo::Rect>,
 }
 
 pub struct FrameOut {
@@ -179,6 +185,10 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         out.push(Action::EndGesture);
     }
     let r = ui.available_rect_before_wrap();
+    if let Some(e) = m.entered {
+        let e = Rect::from_min_max(Pos2::new(e.x0 as f32, e.y0 as f32), Pos2::new(e.x1 as f32, e.y1 as f32));
+        ui.painter_at(r).rect_stroke(e.expand(2.0), 2.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.5)), StrokeKind::Outside);
+    }
     let canvas = kurbo::Rect::new(r.min.x.into(), r.min.y.into(), r.max.x.into(), r.max.y.into());
     FrameOut { actions: out, canvas }
 }
@@ -209,28 +219,64 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         if ui.add_enabled(m.editor.can_redo(), redo).on_hover_text("Ctrl+Shift+Z / Ctrl+Y").clicked() {
             out.push(Action::Redo);
         }
+        edit_menu(ui, m, out);
         if let Some(status) = &m.status {
             ui.separator();
             ui.label(egui::RichText::new(status).color(TEXT_WEAK).monospace());
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Right to left: last item first.
-            if ui.button("Fit").on_hover_text("Fit the document in view").clicked() {
+            if ui.button("Fit").on_hover_text("Fit the document in view (Ctrl+1)").clicked() {
                 out.push(Action::Fit);
             }
-            if ui.button("Reset").on_hover_text("Zoom to 100%").clicked() {
+            if ui.button("Reset").on_hover_text("Zoom to 100% (Ctrl+0)").clicked() {
                 out.push(Action::Zoom100);
             }
-            if ui.button("+").on_hover_text("Zoom in (Ctrl + wheel)").clicked() {
+            if ui.button("+").on_hover_text("Zoom in (Ctrl+=, Ctrl + wheel)").clicked() {
                 out.push(Action::ZoomIn);
             }
             ui.add_sized([44.0, 20.0], egui::Label::new(format!("{:.0}%", m.zoom * 100.0)));
-            if ui.button("−").on_hover_text("Zoom out (Ctrl + wheel)").clicked() {
+            if ui.button("−").on_hover_text("Zoom out (Ctrl+-, Ctrl + wheel)").clicked() {
                 out.push(Action::ZoomOut);
             }
         });
     });
     ui.add_space(2.0);
+}
+
+/// The Edit menu: clipboard, duplicate and delete, grouping, stacking and flips.
+fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
+    let any = !m.editor.selection().is_empty();
+    let items: [(&str, &str, Action, bool); 14] = [
+        ("Cut", "Ctrl+X", Action::Command(AppCommand::Cut), any),
+        ("Copy", "Ctrl+C", Action::Command(AppCommand::Copy), any),
+        ("Paste", "Ctrl+V", Action::Command(AppCommand::Paste), true),
+        ("Paste in place", "Ctrl+Shift+V", Action::Command(AppCommand::PasteInPlace), true),
+        ("Duplicate", "Ctrl+D", Action::Edit(EditCmd::Duplicate), any),
+        ("Delete", "Del", Action::Edit(EditCmd::Delete), any),
+        ("Group", "Ctrl+G", Action::Edit(EditCmd::Group), any),
+        ("Ungroup", "Ctrl+Shift+G", Action::Edit(EditCmd::Ungroup), any),
+        ("Bring to front", "]", Action::Edit(EditCmd::Order(ZOrder::Front)), any),
+        ("Bring forward", "Ctrl+]", Action::Edit(EditCmd::Order(ZOrder::Forward)), any),
+        ("Send backward", "Ctrl+[", Action::Edit(EditCmd::Order(ZOrder::Backward)), any),
+        ("Send to back", "[", Action::Edit(EditCmd::Order(ZOrder::Back)), any),
+        ("Flip horizontal", "Shift+H", Action::Edit(EditCmd::Flip(Axis::Horizontal)), any),
+        ("Flip vertical", "Shift+V", Action::Edit(EditCmd::Flip(Axis::Vertical)), any),
+    ];
+    let menu = ui.menu_button("Edit", |ui| {
+        for (i, (label, keys, action, enabled)) in items.into_iter().enumerate() {
+            if matches!(i, 4 | 6 | 8 | 12) {
+                ui.separator();
+            }
+            let r = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys));
+            test_rect(ui, &format!("edit {label}"), r.rect);
+            if r.clicked() {
+                out.push(action);
+                ui.close();
+            }
+        }
+    });
+    test_rect(ui, "edit", menu.response.rect);
 }
 
 fn toolbar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
@@ -264,7 +310,10 @@ fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             ui.label(egui::RichText::new("Nothing selected").color(TEXT_WEAK));
             ui.label(egui::RichText::new(HINT).color(TEXT_WEAK).small());
         }
-        Some(s) => properties(ui, &s, m.focus_text, out),
+        Some(s) => {
+            align_row(ui, m.editor, out);
+            properties(ui, &s, m.focus_text, out);
+        }
     }
     ui.add_space(6.0);
     ui.separator();
@@ -274,11 +323,91 @@ fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
 
 /// Shown in the properties panel when nothing is selected.
 const HINT: &str = "V select · R rectangle · O ellipse · L line · T text\n\
-Click selects, Shift+click adds, drag on empty canvas = marquee\n\
-Double-click a text to edit it here\n\
+Click selects (a group as a whole), Shift+click adds,\n\
+Ctrl+click the deepest layer, drag on empty canvas = marquee\n\
+Double-click or Enter steps into a group; Esc / Shift+Enter out\n\
+Tab / Shift+Tab next / previous layer · double-click text to edit\n\
+Alt+drag copies · Shift resize keeps ratio · Alt from centre\n\
+Ctrl+C / X / V copy, cut, paste · Ctrl+Shift+V in place\n\
 Del delete · arrows nudge · Ctrl+D duplicate · Ctrl+A all\n\
+Ctrl+G group · Ctrl+Shift+G ungroup · ] [ front / back\n\
+Ctrl+] / Ctrl+[ forward / backward · Shift+H / V flip\n\
+Alt+A D W S align left right top bottom · Alt+H / V centres\n\
 Ctrl+Z / Ctrl+Y undo / redo · 1–6 fill colour\n\
-Space+drag or middle drag pan · Ctrl+wheel zoom";
+Space+drag or middle drag pan · Ctrl+wheel zoom\n\
+Ctrl+0 100% · Ctrl+1 fit · Ctrl+= / Ctrl+- zoom";
+
+/// The align and distribute buttons: (command, tooltip).
+const ALIGN_BUTTONS: [(EditCmd, &str); 8] = [
+    (EditCmd::Align(AlignMode::Left), "Align left (Alt+A)"),
+    (EditCmd::Align(AlignMode::HCenter), "Align horizontal centres (Alt+H)"),
+    (EditCmd::Align(AlignMode::Right), "Align right (Alt+D)"),
+    (EditCmd::Align(AlignMode::Top), "Align top (Alt+W)"),
+    (EditCmd::Align(AlignMode::VMiddle), "Align vertical middles (Alt+V)"),
+    (EditCmd::Align(AlignMode::Bottom), "Align bottom (Alt+S)"),
+    (EditCmd::Distribute(Axis::Horizontal), "Distribute horizontal spacing (Alt+Shift+H)"),
+    (EditCmd::Distribute(Axis::Vertical), "Distribute vertical spacing (Alt+Shift+V)"),
+];
+
+/// Align (one layer: to its container) and distribute (three or more) buttons; each is
+/// enabled only when it can do something.
+fn align_row(ui: &mut Ui, ed: &Editor, out: &mut Vec<Action>) {
+    let (align, distribute) = (ed.can_align(), ed.can_distribute());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (i, (cmd, tip)) in ALIGN_BUTTONS.into_iter().enumerate() {
+            if i == 6 {
+                ui.add_space(6.0);
+            }
+            let enabled = if matches!(cmd, EditCmd::Distribute(_)) { distribute } else { align };
+            let sense = if enabled { Sense::click() } else { Sense::hover() };
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), sense);
+            test_rect(ui, &format!("align {i}"), rect);
+            if enabled && resp.hovered() {
+                ui.painter().rect_filled(rect, 3.0, HOVER);
+            }
+            paint_align_icon(ui.painter(), rect, cmd, if enabled { TEXT } else { TEXT_WEAK.gamma_multiply(0.5) });
+            let tip = if i < 6 { format!("{tip}\nOne layer aligns to its container") } else { format!("{tip}\nNeeds three or more layers") };
+            if resp.on_hover_text(tip).clicked() && enabled {
+                out.push(Action::Edit(cmd));
+            }
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// A small glyph per align / distribute command: the reference line and two bars.
+fn paint_align_icon(p: &egui::Painter, r: Rect, cmd: EditCmd, color: Color32) {
+    let r = r.shrink(5.0);
+    let s = Stroke::new(1.0, color);
+    // Drawn for the horizontal family (x in 0..1 across, y down); vertical ones transposed.
+    let (vertical, line, bars): (bool, Option<f32>, [(f32, f32, f32); 2]) = match cmd {
+        EditCmd::Align(AlignMode::Left) => (false, Some(0.0), [(0.0, 0.9, 0.25), (0.0, 0.55, 0.7)]),
+        EditCmd::Align(AlignMode::HCenter) => (false, Some(0.5), [(0.05, 0.95, 0.25), (0.25, 0.75, 0.7)]),
+        EditCmd::Align(AlignMode::Right) => (false, Some(1.0), [(0.1, 1.0, 0.25), (0.45, 1.0, 0.7)]),
+        EditCmd::Align(AlignMode::Top) => (true, Some(0.0), [(0.0, 0.9, 0.25), (0.0, 0.55, 0.7)]),
+        EditCmd::Align(AlignMode::VMiddle) => (true, Some(0.5), [(0.05, 0.95, 0.25), (0.25, 0.75, 0.7)]),
+        EditCmd::Align(AlignMode::Bottom) => (true, Some(1.0), [(0.1, 1.0, 0.25), (0.45, 1.0, 0.7)]),
+        EditCmd::Distribute(Axis::Horizontal) => (true, None, [(0.1, 0.9, 0.2), (0.1, 0.9, 0.8)]),
+        _ => (false, None, [(0.1, 0.9, 0.2), (0.1, 0.9, 0.8)]),
+    };
+    let at = |a: f32, b: f32| {
+        let (x, y) = if vertical { (b, a) } else { (a, b) };
+        Pos2::new(r.left() + x * r.width(), r.top() + y * r.height())
+    };
+    match line {
+        Some(l) => _ = p.line_segment([at(l, -0.1), at(l, 1.1)], s),
+        // Distribute: the two outer edges.
+        None => {
+            p.line_segment([at(-0.1, 0.0), at(1.1, 0.0)], s);
+            p.line_segment([at(-0.1, 1.0), at(1.1, 1.0)], s);
+        }
+    }
+    for (a0, a1, b) in bars {
+        let (q0, q1) = (at(a0, b - 0.12), at(a1, b + 0.12));
+        p.rect_filled(Rect::from_two_pos(q0, q1), 1.0, color);
+    }
+}
 
 fn to_c32(c: Color) -> Color32 {
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -671,6 +800,14 @@ fn release_button_focus(ctx: &egui::Context) {
     }
 }
 
+/// Tab outside a text field cycles layers on the canvas; egui would otherwise give the
+/// keyboard to the first button, and every later key would go to the UI.
+fn keep_tab_for_the_canvas(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if !ctx.text_edit_focused() {
+        raw.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
+    }
+}
+
 struct Painted {
     jobs: Vec<egui::ClippedPrimitive>,
     textures: egui::TexturesDelta,
@@ -790,7 +927,8 @@ impl Gui {
     /// Runs one UI frame. Returns the frame's output and when egui wants the next frame
     /// (`None` = only on input).
     pub fn run(&mut self, window: &Window, model: &Model) -> (FrameOut, Option<Duration>) {
-        let raw = self.state.take_egui_input(window);
+        let mut raw = self.state.take_egui_input(window);
+        keep_tab_for_the_canvas(&self.ctx, &mut raw);
         let mut frame = None;
         let mut full = self.ctx.run_ui(raw, |ui| frame = Some(panels(ui, model)));
         release_button_focus(&self.ctx);

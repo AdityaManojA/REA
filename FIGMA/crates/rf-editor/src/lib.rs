@@ -12,7 +12,10 @@
 
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use rf_model::{Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextProps};
-use rf_scene::{draw_order, hit_test, is_top_level_frame, world_bounds, world_transform};
+use rf_scene::{draw_order, hit_test, is_top_level_frame, node_bounds, world_bounds, world_transform};
+
+mod arrange;
+pub use arrange::{AlignMode, Axis, GroupError, ZOrder};
 
 const MIN_SIZE: f64 = 1.0;
 const EPS: f64 = 1e-9;
@@ -203,6 +206,18 @@ fn valid_text(props: &TextProps, size: Size) -> bool {
     props.is_valid() && size.width.is_finite() && size.height.is_finite() && size.width >= 0.0 && size.height >= 0.0
 }
 
+/// `id`'s subtree, root first, as `Document::remove` returns it.
+fn subtree(doc: &Document, id: NodeId) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    let mut stack = vec![id];
+    while let Some(cur) = stack.pop() {
+        let Some(n) = doc.get(cur) else { continue };
+        stack.extend(n.children.iter().rev());
+        nodes.push(n.clone());
+    }
+    nodes
+}
+
 fn restore(doc: &mut Document, nodes: &[Node], index: usize) {
     let r = doc.restore(nodes.to_vec(), index);
     debug_assert!(r.is_ok(), "history restore failed: {r:?}");
@@ -217,6 +232,8 @@ struct Step {
     ops: Vec<Op>,
     selection_before: Vec<NodeId>,
     selection_after: Vec<NodeId>,
+    /// Set only on a step made by `end_group`.
+    label: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -239,6 +256,19 @@ struct Drag {
     bounds: Rect,
     /// Exactly one node is selected, so resizing may change its size instead of its transform.
     single: bool,
+    /// Alt-drag: the copies made at drag start, committed with the move as one step and
+    /// removed again by `cancel_drag`; with the selection before the copy.
+    copies: Vec<Op>,
+    selection_before: Option<Vec<NodeId>>,
+}
+
+/// Modifiers of a resize drag (`Editor::update_drag_with`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ResizeOpts {
+    /// Corner handles keep the starting aspect ratio of the selection box (Shift).
+    pub keep_aspect: bool,
+    /// The box grows or shrinks about its centre instead of the opposite handle (Alt).
+    pub from_centre: bool,
 }
 
 struct TextEdit {
@@ -259,6 +289,17 @@ pub struct Editor {
     /// Undo-stack length at the last save/load; `None` once a new edit has discarded that
     /// state from history (it can no longer be reached by undo/redo).
     saved: Option<usize>,
+    /// `Some` while a labelled command group is open (`begin_group`).
+    group: Option<Group>,
+}
+
+/// An open command group: history as it was at `begin_group`.
+struct Group {
+    label: String,
+    start: usize,
+    redo: Vec<Step>,
+    saved: Option<usize>,
+    selection: Vec<NodeId>,
 }
 
 fn invertible(a: Affine) -> bool {
@@ -268,17 +309,23 @@ fn invertible(a: Affine) -> bool {
 
 /// Scale factor and fixed anchor coordinate for one axis of a resize.
 /// `dir` is -1 when the low edge moves, 1 when the high edge moves, 0 when the axis is untouched.
-fn axis_scale(dir: i8, lo: f64, hi: f64, delta: f64) -> (f64, f64) {
+/// With `centre`, the opposite edge moves too (the anchor is the middle).
+fn axis_scale(dir: i8, lo: f64, hi: f64, delta: f64, centre: bool) -> (f64, f64) {
     let len = hi - lo;
     if dir == 0 || len < EPS {
-        return (1.0, lo);
+        return (1.0, if centre { (lo + hi) / 2.0 } else { lo });
     }
-    let (new_len, anchor) = if dir > 0 { (len + delta, lo) } else { (len - delta, hi) };
+    let (new_len, anchor) = match (dir > 0, centre) {
+        (true, false) => (len + delta, lo),
+        (false, false) => (len - delta, hi),
+        (true, true) => (len + 2.0 * delta, (lo + hi) / 2.0),
+        (false, true) => (len - 2.0 * delta, (lo + hi) / 2.0),
+    };
     (new_len.max(MIN_SIZE) / len, anchor)
 }
 
 /// The scale-about-anchor affine for dragging `handle` by `delta`, with its x/y factors.
-fn resize_affine(handle: Handle, b: Rect, delta: Vec2) -> (Affine, f64, f64) {
+fn resize_affine(handle: Handle, b: Rect, delta: Vec2, opts: ResizeOpts) -> (Affine, f64, f64) {
     let (hx, hy) = match handle {
         Handle::TopLeft => (-1, -1),
         Handle::Top => (0, -1),
@@ -289,8 +336,14 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2) -> (Affine, f64, f64) {
         Handle::BottomLeft => (-1, 1),
         Handle::Left => (-1, 0),
     };
-    let (sx, ax) = axis_scale(hx, b.x0, b.x1, delta.x);
-    let (sy, ay) = axis_scale(hy, b.y0, b.y1, delta.y);
+    let (mut sx, ax) = axis_scale(hx, b.x0, b.x1, delta.x, opts.from_centre);
+    let (mut sy, ay) = axis_scale(hy, b.y0, b.y1, delta.y, opts.from_centre);
+    if opts.keep_aspect && hx != 0 && hy != 0 && b.width() >= EPS && b.height() >= EPS {
+        // The axis pulled further sets the factor for both; neither side goes below MIN_SIZE.
+        let s = if (sx - 1.0).abs() >= (sy - 1.0).abs() { sx } else { sy };
+        let s = s.max(MIN_SIZE / b.width()).max(MIN_SIZE / b.height());
+        (sx, sy) = (s, s);
+    }
     let anchor = Vec2::new(ax, ay);
     let s = Affine::translate(anchor) * Affine::scale_non_uniform(sx, sy) * Affine::translate(-anchor);
     (s, sx, sy)
@@ -298,7 +351,7 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2) -> (Affine, f64, f64) {
 
 impl Editor {
     pub fn new(doc: Document) -> Self {
-        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0) }
+        Editor { doc, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None }
     }
 
     /// Swaps in `doc` (a freshly opened or new file): clears selection, history and any drag;
@@ -331,11 +384,11 @@ impl Editor {
         &self.selection
     }
 
-    /// Union of the world bounds of the selected nodes.
+    /// Union of the world bounds of the selected nodes (a group's: of its children).
     pub fn selection_bounds(&self) -> Option<Rect> {
         self.selection
             .iter()
-            .filter_map(|id| world_bounds(&self.doc, *id))
+            .filter_map(|id| node_bounds(&self.doc, *id))
             .reduce(|a, b| a.union(b))
     }
 
@@ -360,17 +413,29 @@ impl Editor {
     }
 
     /// Selects every visible, unlocked node whose world bounds touch `world`; a top-level
-    /// frame (artboard) only when `world` fully contains it.
+    /// frame (artboard) only when `world` fully contains it. Groups are skipped (their
+    /// children are taken); see `select_in_rect_scoped` for whole groups.
     pub fn select_in_rect(&mut self, world: Rect, additive: bool) {
+        self.select_in_rect_where(world, additive, |doc, id| doc.get(id).is_some_and(|n| n.kind != NodeKind::Group));
+    }
+
+    /// `select_in_rect` limited to the nodes at the selection level of `scope` (see
+    /// `rf_scene::in_scope`): the entered container's direct children, or with `None` the
+    /// top level (a group is taken as a whole).
+    pub fn select_in_rect_scoped(&mut self, world: Rect, additive: bool, scope: Option<NodeId>) {
+        self.select_in_rect_where(world, additive, |doc, id| rf_scene::in_scope(doc, id, scope));
+    }
+
+    fn select_in_rect_where(&mut self, world: Rect, additive: bool, keep: impl Fn(&Document, NodeId) -> bool) {
         if self.busy() {
             return;
         }
         let r = world.abs();
         let hits: Vec<NodeId> = draw_order(&self.doc)
             .into_iter()
-            .filter(|id| self.doc.get(*id).is_some_and(|n| !n.locked))
+            .filter(|id| self.doc.get(*id).is_some_and(|n| !n.locked) && keep(&self.doc, *id))
             .filter(|id| {
-                world_bounds(&self.doc, *id).is_some_and(|b| {
+                node_bounds(&self.doc, *id).is_some_and(|b| {
                     if is_top_level_frame(&self.doc, *id) {
                         r.x0 <= b.x0 && b.x1 <= r.x1 && r.y0 <= b.y0 && b.y1 <= r.y1
                     } else {
@@ -485,11 +550,16 @@ impl Editor {
             return;
         }
         let single = self.selection.len() == 1 && targets.len() == 1;
-        self.drag = Some(Drag { kind, targets, bounds, single });
+        self.drag = Some(Drag { kind, targets, bounds, single, copies: Vec::new(), selection_before: None });
     }
 
     /// `delta` is the total world-space movement since `begin_*`.
     pub fn update_drag(&mut self, world_delta_from_start: Vec2) {
+        self.update_drag_with(world_delta_from_start, ResizeOpts::default());
+    }
+
+    /// `update_drag` with resize modifiers (ignored by a move).
+    pub fn update_drag_with(&mut self, world_delta_from_start: Vec2, opts: ResizeOpts) {
         let delta = world_delta_from_start;
         if !delta.x.is_finite() || !delta.y.is_finite() {
             return;
@@ -498,9 +568,9 @@ impl Editor {
         let (resize, text_resize) = match drag.kind {
             DragKind::Move => (None, None),
             DragKind::Resize(h) => {
-                let full = resize_affine(h, drag.bounds, delta);
+                let full = resize_affine(h, drag.bounds, delta, opts);
                 // A lone text node resizes horizontally only: its height follows its text.
-                let text = if drag.single { resize_affine(h, drag.bounds, Vec2::new(delta.x, 0.0)) } else { full };
+                let text = if drag.single { resize_affine(h, drag.bounds, Vec2::new(delta.x, 0.0), opts) } else { full };
                 (Some(full), Some(text))
             }
         };
@@ -530,8 +600,9 @@ impl Editor {
                     (to_local * w, Size::new(size.width * sx, size.height))
                 }
                 Some((s, sx, sy)) => {
+                    // A group's own box is not drawn: scale its transform so its children follow.
                     let single_node = drag.single
-                        && self.doc.get(t.id).is_some_and(|n| n.kind != NodeKind::Vector);
+                        && self.doc.get(t.id).is_some_and(|n| !matches!(n.kind, NodeKind::Vector | NodeKind::Group));
                     if single_node && axis_aligned {
                         // Keep the linear part (so strokes and radii are not scaled); scale
                         // the size and move the origin to where the scaled world puts it.
@@ -549,7 +620,7 @@ impl Editor {
 
     pub fn end_drag(&mut self) {
         let Some(drag) = self.drag.take() else { return };
-        let mut ops = Vec::new();
+        let mut ops = drag.copies;
         for t in drag.targets {
             if let Some(n) = self.doc.get(t.id) {
                 let new = (n.transform, n.size);
@@ -559,13 +630,19 @@ impl Editor {
             }
         }
         let sel = self.selection.clone();
-        self.commit(ops, sel.clone(), sel);
+        self.commit(ops, drag.selection_before.unwrap_or_else(|| sel.clone()), sel);
     }
 
     pub fn cancel_drag(&mut self) {
         let Some(drag) = self.drag.take() else { return };
         for t in drag.targets {
             set_geometry(&mut self.doc, t.id, t.orig);
+        }
+        for op in drag.copies.iter().rev() {
+            op.revert(&mut self.doc);
+        }
+        if let Some(sel) = drag.selection_before {
+            self.selection = self.live(&sel);
         }
     }
 
@@ -600,7 +677,7 @@ impl Editor {
         if self.saved.is_some_and(|n| n > self.undo.len()) {
             self.saved = None;
         }
-        self.undo.push(Step { ops, selection_before, selection_after });
+        self.undo.push(Step { ops, selection_before, selection_after, label: None });
         self.redo.clear();
         // Another command's step: later session edits must not fold into it.
         if let Some(own) = &mut self.paint_edit {
@@ -883,14 +960,7 @@ impl Editor {
     /// Inserts `new` (transform given in world space) on top of the top-most top-level
     /// frame whose bounds contain `anchor`, else on top of the root; one undo step.
     fn insert_new(&mut self, anchor: Point, mut new: NewNode) -> Option<NodeId> {
-        let root = self.doc.root();
-        let frame = self.doc.children(root).iter().rev().copied().find(|id| {
-            self.doc.get(*id).is_some_and(|n| n.visible)
-                && is_top_level_frame(&self.doc, *id)
-                && world_bounds(&self.doc, *id).is_some_and(|b| b.contains(anchor))
-                && world_transform(&self.doc, *id).is_some_and(invertible)
-        });
-        let parent = frame.unwrap_or(root);
+        let parent = self.drop_target(anchor);
         let parent_world = world_transform(&self.doc, parent)?;
         new.transform = parent_world.inverse() * new.transform;
         let index = self.doc.children(parent).len();
@@ -899,6 +969,18 @@ impl Editor {
         let before = std::mem::replace(&mut self.selection, vec![id]);
         self.commit(vec![Op::Insert { nodes: vec![node], index }], before, vec![id]);
         Some(id)
+    }
+
+    /// The top-most visible artboard whose bounds contain `anchor`, else the root.
+    fn drop_target(&self, anchor: Point) -> NodeId {
+        let root = self.doc.root();
+        let frame = self.doc.children(root).iter().rev().copied().find(|id| {
+            self.doc.get(*id).is_some_and(|n| n.visible)
+                && is_top_level_frame(&self.doc, *id)
+                && world_bounds(&self.doc, *id).is_some_and(|b| b.contains(anchor))
+                && world_transform(&self.doc, *id).is_some_and(invertible)
+        });
+        frame.unwrap_or(root)
     }
 
     /// Adds a text node with its top-left at `world_origin` (unrotated) and box `size`
@@ -1000,12 +1082,47 @@ impl Editor {
         if self.busy() {
             return;
         }
+        let (ops, copies) = self.duplicate_ops(Vec2::new(10.0, 10.0));
+        if copies.is_empty() {
+            return;
+        }
+        let before = std::mem::replace(&mut self.selection, copies.clone());
+        self.commit(ops, before, copies);
+    }
+
+    /// Alt-drag: copies the selection in place (as `duplicate_selection`, no offset), selects
+    /// the copies and starts moving them. `end_drag` records copy and move as ONE step;
+    /// `cancel_drag` removes the copies and restores the selection.
+    pub fn begin_move_duplicate(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let (ops, copies) = self.duplicate_ops(Vec2::ZERO);
+        if copies.is_empty() {
+            return;
+        }
+        let before = std::mem::replace(&mut self.selection, copies);
+        self.begin_move();
+        match &mut self.drag {
+            Some(d) => (d.copies, d.selection_before) = (ops, Some(before)),
+            None => {
+                for op in ops.iter().rev() {
+                    op.revert(&mut self.doc);
+                }
+                self.selection = before;
+            }
+        }
+    }
+
+    /// Inserts a copy of each top-level selected subtree just above its original, moved by
+    /// `offset` in world space; returns the insert ops and the copies. Selection unchanged.
+    fn duplicate_ops(&mut self, offset: Vec2) -> (Vec<Op>, Vec<NodeId>) {
         let (mut ops, mut copies) = (Vec::new(), Vec::new());
         for id in self.top_level_selection() {
             let Some(parent) = self.doc.get(id).and_then(|n| n.parent) else { continue };
             let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else { continue };
             let Some(pos) = self.doc.children(parent).iter().position(|c| *c == id) else { continue };
-            let offset = pw.inverse() * Affine::translate((10.0, 10.0)) * pw;
+            let offset = pw.inverse() * Affine::translate(offset) * pw;
             // A default-numbered name ("Line 3") gets the next free number; others stay.
             let renamed = self.doc.get(id).and_then(|n| {
                 let base = n.name.rsplit_once(' ')?.0;
@@ -1015,21 +1132,10 @@ impl Editor {
             if let (Some(name), Some(c)) = (renamed, self.doc.get_mut(copy)) {
                 c.name = name;
             }
-            let mut nodes = Vec::new();
-            let mut stack = vec![copy];
-            while let Some(cur) = stack.pop() {
-                let Some(n) = self.doc.get(cur) else { continue };
-                stack.extend(n.children.iter().rev());
-                nodes.push(n.clone());
-            }
-            ops.push(Op::Insert { nodes, index: pos + 1 });
+            ops.push(Op::Insert { nodes: subtree(&self.doc, copy), index: pos + 1 });
             copies.push(copy);
         }
-        if copies.is_empty() {
-            return;
-        }
-        let before = std::mem::replace(&mut self.selection, copies.clone());
-        self.commit(ops, before, copies);
+        (ops, copies)
     }
 
     fn copy_subtree(&mut self, src: NodeId, parent: NodeId, index: usize, pre: Affine) -> Option<NodeId> {
@@ -1100,3 +1206,113 @@ impl Editor {
 
 #[cfg(test)]
 mod tests;
+
+// ---- labelled command groups and node moves (used by the MCP tool layer) ----
+
+impl Editor {
+    /// Opens a labelled group: until `end_group`, every undo step committed is merged into
+    /// ONE step labelled `label`. False (nothing opened) while busy or if a group is open.
+    /// Do not undo or redo while a group is open.
+    pub fn begin_group(&mut self, label: &str) -> bool {
+        if self.busy() || self.group.is_some() {
+            return false;
+        }
+        self.end_paint_edit();
+        let redo = std::mem::take(&mut self.redo);
+        let (start, saved, selection) = (self.undo.len(), self.saved, self.selection.clone());
+        self.group = Some(Group { label: label.to_string(), start, redo, saved, selection });
+        true
+    }
+
+    /// Closes the open group. True when it made a step (something was committed).
+    pub fn end_group(&mut self) -> bool {
+        let Some(g) = self.group.take() else { return false };
+        let start = g.start.min(self.undo.len());
+        if start == self.undo.len() {
+            self.redo = g.redo;
+            return false;
+        }
+        let len = self.undo.len();
+        if let Some(n) = self.saved.filter(|n| *n > start) {
+            self.saved = (n == len).then_some(start + 1);
+        }
+        let steps: Vec<Step> = self.undo.drain(start..).collect();
+        let selection_before = steps[0].selection_before.clone();
+        let selection_after = steps[steps.len() - 1].selection_after.clone();
+        let ops = steps.into_iter().flat_map(|s| s.ops).collect();
+        self.undo.push(Step { ops, selection_before, selection_after, label: Some(g.label) });
+        true
+    }
+
+    /// Reverts and discards everything committed since `begin_group`; the document,
+    /// selection, redo history and saved state are as they were then. False when no group
+    /// is open.
+    pub fn cancel_group(&mut self) -> bool {
+        let Some(g) = self.group.take() else { return false };
+        while self.undo.len() > g.start {
+            let Some(step) = self.undo.pop() else { break };
+            for op in step.ops.iter().rev() {
+                op.revert(&mut self.doc);
+            }
+        }
+        self.redo = g.redo;
+        self.saved = g.saved;
+        self.selection = self.live(&g.selection);
+        self.paint_edit = self.paint_edit.map(|_| None);
+        true
+    }
+
+    /// Label of the step `undo` would revert, if it was made by a group.
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().and_then(|s| s.label.as_deref())
+    }
+
+    /// Label of the step `redo` would re-apply, if it was made by a group.
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().and_then(|s| s.label.as_deref())
+    }
+
+    /// Moves `id` (with its subtree) to child `index` of `parent`, keeping its world
+    /// position; `index` counts the parent's children after `id` is detached (0 = back).
+    /// One undo step. False (no step) when unchanged, `id` is the root or unknown, `parent`
+    /// is unknown, inside `id`, or has a non-invertible transform, `index` is out of range,
+    /// or while busy.
+    pub fn move_node(&mut self, id: NodeId, parent: NodeId, index: usize) -> bool {
+        if self.busy() || id == self.doc.root() || self.doc.get(parent).is_none() {
+            return false;
+        }
+        let Some(old_parent) = self.doc.get(id).and_then(|n| n.parent) else { return false };
+        let mut cur = Some(parent);
+        while let Some(c) = cur {
+            if c == id {
+                return false;
+            }
+            cur = self.doc.get(c).and_then(|n| n.parent);
+        }
+        let Some(old_index) = self.doc.children(old_parent).iter().position(|c| *c == id) else {
+            return false;
+        };
+        let len = self.doc.children(parent).len() - usize::from(parent == old_parent);
+        if index > len || (parent == old_parent && index == old_index) {
+            return false;
+        }
+        let world = world_transform(&self.doc, id);
+        let parent_world = world_transform(&self.doc, parent).filter(|a| invertible(*a));
+        let (Some(world), Some(parent_world)) = (world, parent_world) else { return false };
+        let Ok(removed) = self.doc.remove(id) else { return false };
+        let mut moved = removed.clone();
+        moved[0].parent = Some(parent);
+        moved[0].transform = parent_world.inverse() * world;
+        if self.doc.restore(moved.clone(), index).is_err() {
+            restore(&mut self.doc, &removed, old_index);
+            return false;
+        }
+        let sel = self.selection.clone();
+        let ops = vec![Op::Remove { nodes: removed, index: old_index }, Op::Insert { nodes: moved, index }];
+        self.commit(ops, sel.clone(), sel);
+        true
+    }
+}
+
+#[cfg(test)]
+mod group_tests;

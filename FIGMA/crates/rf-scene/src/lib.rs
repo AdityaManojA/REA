@@ -88,6 +88,58 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
     None
 }
 
+/// World bounds as seen on the canvas: for a group, the union of its visible children's
+/// (a group's own box is not drawn); for any other node, its own outline (`world_bounds`).
+/// An empty group falls back to its own box.
+pub fn node_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
+    let n = doc.get(id)?;
+    if n.kind == NodeKind::Group && id != doc.root() {
+        let kids = n.children.iter().filter(|c| doc.get(**c).is_some_and(|c| c.visible));
+        if let Some(b) = kids.filter_map(|c| node_bounds(doc, *c)).reduce(|a, b| a.union(b)) {
+            return Some(b);
+        }
+    }
+    world_bounds(doc, id)
+}
+
+/// A node whose children are selected by stepping into it: a group or a frame that is not an
+/// artboard (the children of artboards are selectable directly).
+pub fn is_container(doc: &Document, id: NodeId) -> bool {
+    id != doc.root()
+        && !is_top_level_frame(doc, id)
+        && doc.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Group | NodeKind::Frame))
+}
+
+/// True when `id` sits at the selection level of `scope`: a direct child of the entered
+/// container `scope`, or with `None` a direct child of the root or of an artboard, or an
+/// artboard itself.
+pub fn in_scope(doc: &Document, id: NodeId, scope: Option<NodeId>) -> bool {
+    let Some(parent) = doc.get(id).and_then(|n| n.parent) else { return false };
+    match scope {
+        Some(s) => parent == s,
+        None => parent == doc.root() || is_top_level_frame(doc, parent),
+    }
+}
+
+/// The node a click at `world_point` selects. `deep` (Ctrl+click): the front-most node hit
+/// (`hit_test`). Otherwise the hit node's ancestor at the selection level of `scope` (see
+/// `in_scope`), so a group is selected as a whole; when the hit lies outside `scope`, the
+/// top level is used; a hit on `scope`'s own fill selects `scope`. A locked node on the way is skipped in favour of the next one down.
+pub fn select_target(doc: &Document, world_point: Point, tolerance: f64, scope: Option<NodeId>, deep: bool) -> Option<NodeId> {
+    let hit = hit_test(doc, world_point, tolerance)?;
+    if deep || scope == Some(hit) {
+        return Some(hit);
+    }
+    // Path from the hit up to (not including) the root.
+    let mut chain = vec![hit];
+    while let Some(p) = doc.get(*chain.last()?).and_then(|n| n.parent).filter(|p| *p != doc.root()) {
+        chain.push(p);
+    }
+    let inside = scope.filter(|s| chain[1..].contains(s));
+    let level = chain.iter().position(|id| in_scope(doc, *id, inside)).unwrap_or(chain.len() - 1);
+    chain[..=level].iter().rev().copied().find(|id| doc.get(*id).is_some_and(|n| !n.locked))
+}
+
 /// screen = world * zoom + pan
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
@@ -277,6 +329,88 @@ mod tests {
         assert_eq!(draw_order(&d), vec![a, a1, b, b1]);
         d.get_mut(a).unwrap().visible = false;
         assert_eq!(draw_order(&d), vec![b, b1]);
+    }
+
+    /// Artboard A (0,0 200x200) > group G (two rects, one inside nested group N) and a loose
+    /// rect R; plus a frame F (nested, filled) inside A holding rect FR.
+    fn grouped() -> (Document, [NodeId; 8]) {
+        let mut d = Document::new(1);
+        let mut a = NewNode::new(NodeKind::Frame, "A", kurbo::Size::new(200.0, 200.0));
+        a.fills.push(fill());
+        let a = d.insert(d.root(), 0, a).unwrap();
+        let g = d.insert(a, 0, NewNode::new(NodeKind::Group, "G", kurbo::Size::ZERO)).unwrap();
+        let g1 = d.insert(g, 0, rect("g1", 10.0, 10.0)).unwrap();
+        let n = d.insert(g, 1, NewNode::new(NodeKind::Group, "N", kurbo::Size::ZERO)).unwrap();
+        let mut n1 = rect("n1", 10.0, 10.0);
+        n1.transform = Affine::translate((20.0, 0.0));
+        let n1 = d.insert(n, 0, n1).unwrap();
+        let mut r = rect("R", 10.0, 10.0);
+        r.transform = Affine::translate((50.0, 0.0));
+        let r = d.insert(a, 1, r).unwrap();
+        let mut f = NewNode::new(NodeKind::Frame, "F", kurbo::Size::new(50.0, 50.0));
+        f.transform = Affine::translate((100.0, 100.0));
+        f.fills.push(fill());
+        let f = d.insert(a, 2, f).unwrap();
+        let mut fr = rect("FR", 10.0, 10.0);
+        fr.transform = Affine::translate((5.0, 5.0));
+        let fr = d.insert(f, 0, fr).unwrap();
+        (d, [a, g, g1, n, n1, r, f, fr])
+    }
+
+    #[test]
+    fn click_selects_groups_as_a_whole_and_steps_in_with_a_scope() {
+        let (mut d, [a, g, g1, n, n1, r, f, fr]) = grouped();
+        let at = |x: f64, y: f64| Point::new(x, y);
+        // Top level: the outermost non-artboard ancestor.
+        assert_eq!(select_target(&d, at(5.0, 5.0), 0.0, None, false), Some(g));
+        assert_eq!(select_target(&d, at(25.0, 5.0), 0.0, None, false), Some(g));
+        assert_eq!(select_target(&d, at(55.0, 5.0), 0.0, None, false), Some(r));
+        assert_eq!(select_target(&d, at(110.0, 110.0), 0.0, None, false), Some(f));
+        assert_eq!(select_target(&d, at(130.0, 130.0), 0.0, None, false), Some(f), "nested frame fill");
+        assert_eq!(select_target(&d, at(100.0, 1.0), 1.0, None, false), Some(a), "artboard edge");
+        assert_eq!(select_target(&d, at(100.0, 50.0), 0.0, None, false), None, "empty artboard area");
+        // Entered G: its direct children; entered N: the deepest.
+        assert_eq!(select_target(&d, at(5.0, 5.0), 0.0, Some(g), false), Some(g1));
+        assert_eq!(select_target(&d, at(25.0, 5.0), 0.0, Some(g), false), Some(n));
+        assert_eq!(select_target(&d, at(25.0, 5.0), 0.0, Some(n), false), Some(n1));
+        assert_eq!(select_target(&d, at(110.0, 110.0), 0.0, Some(f), false), Some(fr));
+        assert_eq!(select_target(&d, at(130.0, 130.0), 0.0, Some(f), false), Some(f), "the entered frame's own fill");
+        // A hit outside the entered container falls back to the top level.
+        assert_eq!(select_target(&d, at(55.0, 5.0), 0.0, Some(g), false), Some(r));
+        assert_eq!(select_target(&d, at(110.0, 110.0), 0.0, Some(g), false), Some(f));
+        // Ctrl: the deepest node, whatever the scope.
+        assert_eq!(select_target(&d, at(25.0, 5.0), 0.0, None, true), Some(n1));
+        assert_eq!(select_target(&d, at(110.0, 110.0), 0.0, Some(g), true), Some(fr));
+        // A locked group is skipped for the next level down.
+        d.get_mut(g).unwrap().locked = true;
+        assert_eq!(select_target(&d, at(25.0, 5.0), 0.0, None, false), Some(n));
+    }
+
+    #[test]
+    fn scope_levels_and_containers() {
+        let (d, [a, g, g1, n, n1, r, f, fr]) = grouped();
+        for id in [a, g, r, f] {
+            assert!(in_scope(&d, id, None), "{id:?}");
+        }
+        for id in [g1, n, n1, fr] {
+            assert!(!in_scope(&d, id, None), "{id:?}");
+        }
+        assert!(in_scope(&d, g1, Some(g)) && in_scope(&d, n, Some(g)) && !in_scope(&d, n1, Some(g)));
+        assert!(!in_scope(&d, d.root(), None));
+        assert!(is_container(&d, g) && is_container(&d, n) && is_container(&d, f));
+        assert!(!is_container(&d, a) && !is_container(&d, r) && !is_container(&d, d.root()));
+    }
+
+    #[test]
+    fn group_bounds_are_the_union_of_visible_children() {
+        let (mut d, [a, g, g1, n, n1, ..]) = grouped();
+        assert_eq!(node_bounds(&d, g), Some(Rect::new(0.0, 0.0, 30.0, 10.0)));
+        assert_eq!(node_bounds(&d, n), Some(Rect::new(20.0, 0.0, 30.0, 10.0)));
+        assert_eq!(node_bounds(&d, g1), world_bounds(&d, g1));
+        assert_eq!(node_bounds(&d, a), world_bounds(&d, a), "frames keep their own box");
+        d.get_mut(n1).unwrap().visible = false;
+        assert_eq!(node_bounds(&d, g), Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
+        assert_eq!(node_bounds(&d, n), world_bounds(&d, n), "no visible child: own box");
     }
 
     #[test]

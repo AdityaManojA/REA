@@ -1,0 +1,21 @@
+[package]
+name = "rf-mcp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Stdio MCP server that lets an MCP client read and edit rf documents"
+
+[[bin]]
+name = "rf-mcp"
+path = "src/main.rs"
+
+[dependencies]
+rf-mcp-core = { path = "../rf-mcp-core" }
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+tokio = { version = "1", features = ["rt", "macros", "io-std", "signal"] }
+serde.workspace = true
+serde_json = "1"
+schemars = "1"
+
+[dev-dependencies]
+serde_json = "1"

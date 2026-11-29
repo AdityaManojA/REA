@@ -1,0 +1,19 @@
+[package]
+name = "rf-mcp-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Synchronous tool layer for editing rf documents from an MCP client"
+
+[dependencies]
+rf-model = { path = "../rf-model" }
+rf-scene = { path = "../rf-scene" }
+rf-editor = { path = "../rf-editor" }
+rf-render = { path = "../rf-render" }
+rf-io = { path = "../rf-io" }
+kurbo.workspace = true
+vello.workspace = true
+serde.workspace = true
+serde_json = "1"
+schemars = "1"
+png = "0.18"

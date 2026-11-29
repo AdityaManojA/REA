@@ -84,7 +84,7 @@ pub enum Routed {
 
 /// True when `event` should go to the canvas (tools, shortcuts) rather than only to the UI.
 /// With a focused field, only file commands (Ctrl+S/O/N, Ctrl+Shift+S/E) still reach the
-/// app; everything else, Ctrl+A/C/V/X/Z included, belongs to the field.
+/// app; everything else, Ctrl+A/C/V/X/Z, Tab, Enter and Alt keys included, belongs to the field.
 pub fn canvas_gets(event: Routed, wants: UiWants) -> bool {
     match event {
         Routed::PointerDown | Routed::Wheel => !wants.pointer,
@@ -181,8 +181,8 @@ mod tests {
         let field = UiWants { pointer: false, keyboard: true };
         let panel = UiWants { pointer: true, keyboard: false };
         let plain = Mods::default();
-        let ctrl = Mods { ctrl: true, shift: false };
-        let ctrl_shift = Mods { ctrl: true, shift: true };
+        let ctrl = Mods { ctrl: true, shift: false, alt: false };
+        let ctrl_shift = Mods { ctrl: true, shift: true, alt: false };
         let key = |c| Routed::Key(KeyIn::Char(c), plain);
 
         // Nothing focused, pointer on the canvas: everything reaches the canvas.
@@ -207,7 +207,7 @@ mod tests {
             Routed::Key(KeyIn::Char('d'), ctrl),
             key('t'),
             key('v'),
-            Routed::Key(KeyIn::Up, Mods { ctrl: false, shift: true }),
+            Routed::Key(KeyIn::Up, Mods { ctrl: false, shift: true, alt: false }),
         ] {
             assert!(!canvas_gets(e, field), "{e:?}");
         }
@@ -220,5 +220,51 @@ mod tests {
         assert!(!canvas_gets(Routed::Wheel, panel));
         assert!(canvas_gets(key('r'), panel));
         assert!(canvas_gets(Routed::Key(KeyIn::Char('z'), ctrl), panel));
+    }
+
+    #[test]
+    fn new_shortcuts_reach_the_canvas_unless_a_field_has_focus() {
+        use crate::input::{app_command, edit_command};
+        let field = UiWants { pointer: false, keyboard: true };
+        let panel = UiWants { pointer: true, keyboard: false };
+        let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+        let c = KeyIn::Char;
+        let keys = [
+            (c('c'), m(true, false, false)),
+            (c('x'), m(true, false, false)),
+            (c('v'), m(true, false, false)),
+            (c('v'), m(true, true, false)),
+            (c('0'), m(true, false, false)),
+            (c('1'), m(true, false, false)),
+            (c('='), m(true, false, false)),
+            (c('-'), m(true, false, false)),
+            (c('g'), m(true, false, false)),
+            (c('g'), m(true, true, false)),
+            (c(']'), m(true, false, false)),
+            (c('['), m(true, false, false)),
+            (c(']'), m(false, false, false)),
+            (c('['), m(false, false, false)),
+            (c('h'), m(false, true, false)),
+            (c('v'), m(false, true, false)),
+            (c('a'), m(false, false, true)),
+            (c('d'), m(false, false, true)),
+            (c('w'), m(false, false, true)),
+            (c('s'), m(false, false, true)),
+            (c('h'), m(false, false, true)),
+            (c('v'), m(false, false, true)),
+            (c('h'), m(false, true, true)),
+            (c('v'), m(false, true, true)),
+            (KeyIn::Tab, m(false, false, false)),
+            (KeyIn::Tab, m(false, true, false)),
+            (KeyIn::Enter, m(false, false, false)),
+            (KeyIn::Enter, m(false, true, false)),
+        ];
+        for (k, mods) in keys {
+            let e = Routed::Key(k, mods);
+            assert!(canvas_gets(e, UiWants::default()) && canvas_gets(e, panel), "{e:?}");
+            assert!(!canvas_gets(e, field), "a focused field keeps {e:?}");
+            let handled = app_command(k, mods).is_some() || edit_command(k, mods).is_some() || matches!(k, KeyIn::Tab | KeyIn::Enter);
+            assert!(handled, "{e:?} does nothing");
+        }
     }
 }

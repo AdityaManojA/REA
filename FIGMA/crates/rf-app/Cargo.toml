@@ -22,6 +22,9 @@ rf-io = { path = "../rf-io" }
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 egui-winit = { version = "0.37", default-features = false, features = ["clipboard", "wayland", "x11"] }
 egui-wgpu = { version = "0.37", default-features = false }
+# System clipboard for copy/paste of layers between windows (already in the tree through
+# egui-winit; default features off: text only, no image support of our own).
+arboard = { version = "3.7", default-features = false }
 
 # Native file dialogs. Windows needs no backend feature, so default features are off there
 # (`common-controls-v6`, custom button text, needs a manifest: off, stock Yes/No/Cancel used).

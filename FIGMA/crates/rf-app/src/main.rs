@@ -10,6 +10,7 @@
 mod logging;
 
 mod canvas;
+mod clip;
 mod export;
 mod files;
 mod input;
@@ -25,7 +26,7 @@ use std::time::Instant;
 
 use canvas::{canvas_gets, Routed};
 use files::Unsaved;
-use input::{file_action, Button, FileAction, Input, KeyIn, Mods};
+use input::{app_command, file_action, AppCommand, Button, FileAction, Input, KeyIn, Mods};
 use kurbo::{Point, Rect, Vec2};
 use props::Props;
 use rf_editor::Editor;
@@ -70,6 +71,7 @@ struct App {
     path: Option<PathBuf>,
     /// Set when a blocking dialog ran during this event; see `after_dialogs`.
     dialog_shown: bool,
+    clipboard: clip::Clipboard,
 }
 
 impl App {
@@ -91,6 +93,7 @@ impl App {
             title: String::new(),
             path: None,
             dialog_shown: false,
+            clipboard: clip::Clipboard::new(),
         }
     }
 
@@ -107,7 +110,7 @@ impl App {
     }
 
     fn mods(&self) -> Mods {
-        Mods { shift: self.modifiers.shift_key(), ctrl: self.modifiers.control_key() }
+        Mods { shift: self.modifiers.shift_key(), ctrl: self.modifiers.control_key(), alt: self.modifiers.alt_key() }
     }
 
     /// The window as a dialog parent. Every dialog goes through here so `after_dialogs` knows.
@@ -255,6 +258,8 @@ impl App {
                 }
             }
             Action::Select { id, add } => ed.select_ids(&[id], add),
+            Action::Edit(cmd) => self.input.run(cmd),
+            Action::Command(c) => return self.command(c),
             Action::SetVisible { id, visible } => _ = ed.set_visible(id, visible),
             Action::SetLocked { id, locked } => _ = ed.set_locked(id, locked),
             Action::Rename { id, name } => _ = ed.rename(id, name),
@@ -287,6 +292,28 @@ impl App {
         true
     }
 
+    /// Runs a clipboard or zoom command; true when something visible changed.
+    fn command(&mut self, c: AppCommand) -> bool {
+        let view = self.input.view;
+        let cursor = self.input.cursor();
+        let over_canvas = self.canvas.contains(cursor) && !self.ui_wants().pointer;
+        let place = clip::Place {
+            pointer: over_canvas.then(|| view.screen_to_world(cursor)),
+            centre: view.screen_to_world(self.canvas.center()),
+        };
+        match c {
+            AppCommand::Copy => _ = clip::copy(&mut self.input, &mut self.clipboard, false),
+            AppCommand::Cut => return clip::copy(&mut self.input, &mut self.clipboard, true),
+            AppCommand::Paste => return clip::paste(&mut self.input, &mut self.clipboard, false, place),
+            AppCommand::PasteInPlace => return clip::paste(&mut self.input, &mut self.clipboard, true, place),
+            AppCommand::ZoomIn => return self.apply(Action::ZoomIn),
+            AppCommand::ZoomOut => return self.apply(Action::ZoomOut),
+            AppCommand::Zoom100 => return self.apply(Action::Zoom100),
+            AppCommand::ZoomFit => return self.apply(Action::Fit),
+        }
+        false
+    }
+
     fn render(&mut self, event_loop: &ActiveEventLoop) {
         let (Some(renderer), Some(gui), Some(window)) = (&mut self.renderer, &mut self.gui, &self.window) else {
             return;
@@ -301,6 +328,7 @@ impl App {
             dirty: self.input.editor.is_dirty(),
             focus_text,
             status: self.input.status(),
+            entered: self.input.scope_bounds().map(|b| self.input.view.to_affine().transform_rect_bbox(b)),
         };
         let (frame, repaint) = gui.run(window, &model);
         if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
@@ -376,6 +404,8 @@ fn key_in(key: &Key) -> Option<KeyIn> {
         Key::Named(NamedKey::ArrowRight) => KeyIn::Right,
         Key::Named(NamedKey::ArrowUp) => KeyIn::Up,
         Key::Named(NamedKey::ArrowDown) => KeyIn::Down,
+        Key::Named(NamedKey::Tab) => KeyIn::Tab,
+        Key::Named(NamedKey::Enter) => KeyIn::Enter,
         Key::Character(s) => KeyIn::Char(s.chars().next()?.to_ascii_lowercase()),
         _ => return None,
     })
@@ -475,14 +505,15 @@ impl ApplicationHandler for App {
                 } else {
                     match key_in(&event.logical_key) {
                         Some(k) if pressed && !self.route(Routed::Key(k, self.mods())) => false,
-                        Some(k) if pressed => match file_action(k, self.mods()) {
+                        Some(k) if pressed => match (file_action(k, self.mods()), app_command(k, self.mods())) {
                             // Held keys repeat; one press must open one dialog.
-                            Some(_) if event.repeat => false,
-                            Some(a) => {
+                            (Some(_), _) if event.repeat => false,
+                            (Some(a), _) => {
                                 self.run_file_action(a);
                                 true
                             }
-                            None => self.input.key(k, self.mods()),
+                            (None, Some(c)) => self.apply(Action::Command(c)),
+                            (None, None) => self.input.key(k, self.mods()),
                         },
                         _ => false,
                     }
@@ -660,6 +691,33 @@ mod tests {
         app.apply(Action::Tool(input::Tool::Rectangle));
         assert!(app.input.editor.doc().get(t).is_none());
         assert_eq!(app.input.tool, input::Tool::Rectangle);
+    }
+
+    #[test]
+    fn zoom_and_clipboard_commands_run_through_the_app() {
+        let mut app = App::new(BackendChoice::Auto);
+        app.input.view.zoom_about(Point::new(100.0, 100.0), 3.0);
+        assert!(app.apply(Action::Command(AppCommand::Zoom100)));
+        assert!((app.input.view.zoom - 1.0).abs() < 1e-12, "Ctrl+0");
+        assert!(app.apply(Action::Command(AppCommand::ZoomFit)));
+        let want = canvas::fit(canvas::document_bounds(app.input.editor.doc()).unwrap(), app.canvas).unwrap();
+        assert_eq!(app.input.view, want, "Ctrl+1");
+        app.apply(Action::Command(AppCommand::ZoomIn));
+        assert!((app.input.view.zoom - want.zoom * canvas::ZOOM_STEP).abs() < 1e-9);
+        app.apply(Action::Command(AppCommand::ZoomOut));
+        assert!((app.input.view.zoom - want.zoom).abs() < 1e-9);
+        // Copy + paste (the in-process clipboard in tests): one new layer, one undo step.
+        let id = layers::rows(app.input.editor.doc())[0].id;
+        app.apply(Action::Select { id, add: false });
+        let n = app.input.editor.doc().len();
+        app.apply(Action::Command(AppCommand::Copy));
+        assert!(app.apply(Action::Command(AppCommand::PasteInPlace)));
+        assert!(app.input.editor.doc().len() > n);
+        assert!(app.input.editor.undo());
+        assert_eq!(app.input.editor.doc().len(), n);
+        // Edit commands from the menu go through `Input::run`.
+        app.apply(Action::Edit(input::EditCmd::Delete));
+        assert!(app.input.editor.doc().get(id).is_none());
     }
 
     #[test]

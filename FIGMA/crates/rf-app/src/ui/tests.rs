@@ -16,7 +16,7 @@ fn raw(size: Vec2, events: Vec<Event>) -> RawInput {
 }
 
 fn model(ed: &Editor) -> Model<'_> {
-    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None }
+    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None, entered: None }
 }
 
 fn frame_full(ctx: &egui::Context, m: &Model, size: Vec2, events: Vec<Event>) -> (FrameOut, egui::FullOutput) {
@@ -444,4 +444,98 @@ fn single_weight_family_hides_the_weight_picker_and_disables_italic() {
     frame(&ctx, &m, egui::vec2(W, H), vec![]);
     assert!(rect_of(&ctx, "weight").is_none(), "one weight: no picker");
     assert!(click_widget(&ctx, &m, "italic").is_empty(), "no italic face: toggle disabled");
+}
+
+// ---- align buttons, Edit menu, Tab ----
+
+/// Clicks every align / distribute button and returns their actions.
+fn align_clicks(ed: &Editor) -> Vec<Action> {
+    let ctx = ctx();
+    let m = model(ed);
+    frame(&ctx, &m, egui::vec2(W, H), vec![]);
+    (0..8).flat_map(|i| click_widget(&ctx, &m, &format!("align {i}"))).filter(|a| matches!(a, Action::Edit(_))).collect()
+}
+
+#[test]
+fn align_buttons_are_enabled_only_when_applicable() {
+    use rf_editor::{AlignMode, Axis};
+    let mut ed = Editor::new(demo_document());
+    let rows = rows(ed.doc());
+    let root = ed.doc().root();
+    // One layer at the document root: nothing to align to.
+    let top = rows.iter().find(|r| ed.doc().get(r.id).unwrap().parent == Some(root)).unwrap().id;
+    ed.select_ids(&[top], false);
+    assert!(!ed.can_align());
+    assert_eq!(align_clicks(&ed), vec![]);
+    // One layer inside an artboard: align (to the artboard), no distribute.
+    let inner = rows.iter().find(|r| ed.doc().get(r.id).unwrap().parent.is_some_and(|p| p != root)).unwrap().id;
+    ed.select_ids(&[inner], false);
+    let acts = align_clicks(&ed);
+    assert_eq!(acts.len(), 6, "{acts:?}");
+    assert_eq!(acts[0], Action::Edit(EditCmd::Align(AlignMode::Left)));
+    assert_eq!(acts[5], Action::Edit(EditCmd::Align(AlignMode::Bottom)));
+    // Three layers: all eight.
+    let three: Vec<NodeId> = rows.iter().filter(|r| ed.doc().get(r.id).unwrap().parent == ed.doc().get(inner).unwrap().parent).map(|r| r.id).take(3).collect();
+    assert_eq!(three.len(), 3);
+    ed.select_ids(&three, false);
+    let acts = align_clicks(&ed);
+    assert_eq!(acts.len(), 8, "{acts:?}");
+    assert_eq!(acts[6], Action::Edit(EditCmd::Distribute(Axis::Horizontal)));
+    assert_eq!(acts[7], Action::Edit(EditCmd::Distribute(Axis::Vertical)));
+}
+
+#[test]
+fn edit_menu_items_send_their_commands() {
+    let mut ed = Editor::new(demo_document());
+    let ctx = ctx();
+    let m = model(&ed);
+    // Nothing selected: Copy is disabled, Paste is not.
+    click_widget(&ctx, &m, "edit");
+    assert_eq!(click_widget(&ctx, &m, "edit Copy"), vec![]);
+    click_widget(&ctx, &m, "edit");
+    assert_eq!(click_widget(&ctx, &m, "edit Paste"), vec![Action::Command(AppCommand::Paste)]);
+    ed.select_ids(&[rows(ed.doc())[1].id], false);
+    let m = model(&ed);
+    for (item, want) in [
+        ("Copy", Action::Command(AppCommand::Copy)),
+        ("Group", Action::Edit(EditCmd::Group)),
+        ("Bring to front", Action::Edit(EditCmd::Order(ZOrder::Front))),
+        ("Flip vertical", Action::Edit(EditCmd::Flip(Axis::Vertical))),
+    ] {
+        click_widget(&ctx, &m, "edit");
+        assert_eq!(click_widget(&ctx, &m, &format!("edit {item}")), vec![want], "{item}");
+    }
+}
+
+#[test]
+fn tab_never_moves_the_keyboard_into_the_panels() {
+    let ed = Editor::new(demo_document());
+    let ctx = ctx();
+    let m = model(&ed);
+    frame(&ctx, &m, egui::vec2(W, H), vec![]);
+    for _ in 0..3 {
+        let mut raw = raw(egui::vec2(W, H), vec![key(egui::Key::Tab)]);
+        keep_tab_for_the_canvas(&ctx, &mut raw);
+        ctx.run_ui(raw, |ui| _ = panels(ui, &m)).textures_delta.clear();
+    }
+    assert!(!ctx.egui_wants_keyboard_input(), "a button took the keyboard");
+    // Without the filter egui would focus the first button.
+    ctx.run_ui(raw(egui::vec2(W, H), vec![key(egui::Key::Tab)]), |ui| _ = panels(ui, &m)).textures_delta.clear();
+    ctx.run_ui(raw(egui::vec2(W, H), vec![]), |ui| _ = panels(ui, &m)).textures_delta.clear();
+    assert!(ctx.egui_wants_keyboard_input(), "the filter is what keeps it");
+}
+
+#[test]
+fn entered_group_is_outlined_on_the_canvas() {
+    let ed = Editor::new(demo_document());
+    let ctx = ctx();
+    let mut m = model(&ed);
+    m.entered = Some(kurbo::Rect::new(400.0, 300.0, 500.0, 400.0));
+    let (_, mut full) = frame_full(&ctx, &m, egui::vec2(W, H), vec![]);
+    full.textures_delta.clear();
+    let outlined = full.shapes.iter().any(|s| match &s.shape {
+        Shape::Rect(r) => r.rect.min.x <= 398.5 && r.rect.max.x >= 501.5 && r.stroke.width > 0.0 && r.fill == Color32::TRANSPARENT,
+        _ => false,
+    });
+    assert!(outlined);
 }

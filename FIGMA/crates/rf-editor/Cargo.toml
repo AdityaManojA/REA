@@ -8,3 +8,7 @@ license.workspace = true
 kurbo.workspace = true
 rf-model = { path = "../rf-model" }
 rf-scene = { path = "../rf-scene" }
+
+[dev-dependencies]
+# Clipboard round trips through the real (validated) JSON format.
+rf-io = { path = "../rf-io" }

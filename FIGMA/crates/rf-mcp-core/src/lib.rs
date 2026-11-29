@@ -1,0 +1,1127 @@
+//! Synchronous tool layer for editing an rf document from an MCP client: one [`Session`]
+//! (editor + file path), one method per tool, typed parameters and results.
+//!
+//! Every input is untrusted: ids, colours, numbers, strings and paths are validated before
+//! use. Every mutating tool runs as ONE labelled undo step and is rolled back completely if
+//! any part fails or the result would not pass `rf-io` validation.
+//!
+//! Coordinates: world units (pixels at 100% zoom), origin at the canvas top-left, y grows
+//! downward. `x, y, w, h` are a node's world-space bounding box.
+
+mod render;
+mod types;
+
+use std::path::{Path, PathBuf};
+
+use kurbo::{Affine, Point, Rect, Size, Vec2};
+use rf_editor::{Editor, Handle, ShapeKind};
+use rf_model::{
+    Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextAlign, TextProps,
+    MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_TEXT_CHARS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
+};
+use rf_render::measure_text;
+use rf_scene::{is_top_level_frame, world_bounds, world_transform};
+use serde::Serialize;
+
+pub use types::*;
+
+/// Largest accepted coordinate magnitude.
+pub const MAX_COORD: f64 = 1e7;
+/// Largest accepted size.
+pub const MAX_SIZE: f64 = 1e6;
+pub const MAX_STROKE_WIDTH: f64 = 10_000.0;
+pub const MAX_NAME_CHARS: usize = 200;
+pub const MAX_LABEL_CHARS: usize = 100;
+pub const MAX_IDS: usize = 50;
+pub const MAX_SELECT_IDS: usize = 500;
+pub const MAX_BATCH_OPS: usize = 200;
+/// Creating or duplicating is refused beyond this many nodes.
+pub const MAX_NODES: usize = 100_000;
+pub const MAX_TREE_DEPTH: u32 = 6;
+pub const MAX_TREE_LIMIT: u32 = 500;
+const NEW_FONT_SIZE: f64 = 24.0;
+const DUPLICATE_OFFSET: f64 = 10.0;
+/// The editor's own duplicate offset.
+const EDITOR_DUPLICATE_OFFSET: f64 = 10.0;
+/// A text box this close to its unwrapped width grows with its content (as in the app).
+const AUTO_WIDTH_TOL: f64 = 0.5;
+
+/// A failed tool call: what went wrong and how to fix the call.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolError {
+    pub message: String,
+    pub hint: String,
+}
+
+impl ToolError {
+    pub fn new(message: impl Into<String>, hint: impl Into<String>) -> Self {
+        ToolError { message: message.into(), hint: hint.into() }
+    }
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (hint: {})", self.message, self.hint)
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+pub type ToolResult<T> = Result<T, ToolError>;
+
+fn err<T>(message: impl Into<String>, hint: impl Into<String>) -> ToolResult<T> {
+    Err(ToolError::new(message, hint))
+}
+
+// ---- parsing and validation of untrusted input ----
+
+pub fn format_id(id: NodeId) -> String {
+    format!("{}:{}", id.session, id.seq)
+}
+
+/// Parses `"<session>:<seq>"` (two unsigned decimal integers, nothing else).
+pub fn parse_id(s: &str) -> ToolResult<NodeId> {
+    let bad = || {
+        ToolError::new(
+            format!("malformed id {:?}", truncate(s, 40)),
+            "ids look like \"1:23\" (two numbers joined by a colon); call get_tree to list ids",
+        )
+    };
+    let (a, b) = s.split_once(':').ok_or_else(bad)?;
+    let num = |t: &str| {
+        if t.is_empty() || t.len() > 10 || !t.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        t.parse::<u32>().ok()
+    };
+    match (num(a), num(b)) {
+        (Some(session), Some(seq)) => Ok(NodeId { session, seq }),
+        _ => Err(bad()),
+    }
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
+}
+
+/// Strict `#RRGGBB` / `#RRGGBBAA` (hex digits, either case).
+pub fn parse_color(s: &str) -> ToolResult<Color> {
+    let hex = s.strip_prefix('#').filter(|h| (h.len() == 6 || h.len() == 8) && h.bytes().all(|c| c.is_ascii_hexdigit()));
+    let Some(hex) = hex else {
+        return err(
+            format!("invalid colour {:?}", truncate(s, 20)),
+            "use \"#RRGGBB\" or \"#RRGGBBAA\", e.g. \"#1E88E5\"; use null for none",
+        );
+    };
+    let ch = |i: usize| f32::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0)) / 255.0;
+    let a = if hex.len() == 8 { ch(6) } else { 1.0 };
+    Ok(Color { r: ch(0), g: ch(2), b: ch(4), a })
+}
+
+pub fn format_color(c: Color) -> String {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if b(c.a) == 255 {
+        format!("#{:02X}{:02X}{:02X}", b(c.r), b(c.g), b(c.b))
+    } else {
+        format!("#{:02X}{:02X}{:02X}{:02X}", b(c.r), b(c.g), b(c.b), b(c.a))
+    }
+}
+
+fn check_range(name: &str, v: f64, lo: f64, hi: f64) -> ToolResult<f64> {
+    if !v.is_finite() || v < lo || v > hi {
+        return err(format!("{name} = {v} is out of range"), format!("{name} must be a finite number in {lo}..={hi}"));
+    }
+    Ok(v)
+}
+
+fn coord(name: &str, v: f64) -> ToolResult<f64> {
+    check_range(name, v, -MAX_COORD, MAX_COORD)
+}
+
+fn size_value(name: &str, v: f64) -> ToolResult<f64> {
+    check_range(name, v, 0.0, MAX_SIZE)
+}
+
+fn opt<T>(v: Option<f64>, f: impl FnOnce(f64) -> ToolResult<T>) -> ToolResult<Option<T>> {
+    v.map(f).transpose()
+}
+
+fn check_name(name: &str) -> ToolResult<String> {
+    let t = name.trim();
+    if t.is_empty() || t.chars().count() > MAX_NAME_CHARS || t.chars().any(char::is_control) {
+        return err(
+            "invalid name",
+            format!("names must be 1..={MAX_NAME_CHARS} characters with no control characters"),
+        );
+    }
+    Ok(t.to_string())
+}
+
+fn check_count(what: &str, n: usize, max: usize) -> ToolResult<()> {
+    if n == 0 || n > max {
+        return err(format!("{what} has {n} entries"), format!("pass 1..={max} entries; split larger requests"));
+    }
+    Ok(())
+}
+
+fn stroke_from(s: &StrokeIn) -> ToolResult<Stroke> {
+    let color = parse_color(&s.color)?;
+    let width = check_range("stroke.width", s.width, 0.0, MAX_STROKE_WIDTH)?;
+    Ok(Stroke { paint: Paint::Solid(color), width })
+}
+
+fn align_to_model(a: Align) -> TextAlign {
+    match a {
+        Align::Left => TextAlign::Left,
+        Align::Center => TextAlign::Center,
+        Align::Right => TextAlign::Right,
+    }
+}
+
+fn align_from_model(a: TextAlign) -> Align {
+    match a {
+        TextAlign::Left => Align::Left,
+        TextAlign::Center => Align::Center,
+        TextAlign::Right => Align::Right,
+    }
+}
+
+/// `base` with the given fields of `t` applied, validated.
+fn merge_text(base: &TextProps, t: &TextIn) -> ToolResult<TextProps> {
+    let mut p = base.clone();
+    if let Some(c) = &t.content {
+        if c.is_empty() || c.chars().count() > MAX_TEXT_CHARS {
+            return err(
+                "text.content must not be empty and at most 100000 characters",
+                "to remove a text node use delete",
+            );
+        }
+        p.content = c.clone();
+    }
+    if let Some(fs) = t.font_size {
+        p.font_size = check_range("text.font_size", fs, MIN_FONT_SIZE, MAX_FONT_SIZE)?;
+    }
+    if let Some(f) = &t.family {
+        if f.chars().count() > MAX_FAMILY_CHARS || f.chars().any(char::is_control) {
+            return err("text.family is too long or has control characters", "at most 100 characters; \"\" = default family");
+        }
+        p.family = f.trim().to_string();
+    }
+    if let Some(w) = t.weight {
+        if !(MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT).contains(&w) {
+            return err(format!("text.weight = {w} is out of range"), "use 100..=900 (400 regular, 700 bold)");
+        }
+        p.weight = w;
+    }
+    if let Some(i) = t.italic {
+        p.italic = i;
+    }
+    if let Some(a) = t.align {
+        p.align = align_to_model(a);
+    }
+    debug_assert!(p.is_valid());
+    Ok(p)
+}
+
+fn round3(v: f64) -> f64 {
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+fn to_bounds(r: Rect) -> Bounds {
+    Bounds { x: round3(r.x0), y: round3(r.y0), w: round3(r.width()), h: round3(r.height()) }
+}
+
+pub fn kind_name(k: NodeKind) -> &'static str {
+    match k {
+        NodeKind::Frame => "frame",
+        NodeKind::Image => "image",
+        NodeKind::Text => "text",
+        NodeKind::Group => "group",
+        NodeKind::RoundedRectangle => "rect",
+        NodeKind::Instance => "instance",
+        NodeKind::Symbol => "symbol",
+        NodeKind::Vector => "vector",
+        NodeKind::Star => "star",
+        NodeKind::Line => "line",
+        NodeKind::Ellipse => "ellipse",
+        NodeKind::RegularPolygon => "polygon",
+    }
+}
+
+fn is_container(n: &Node, root: NodeId) -> bool {
+    n.id == root || matches!(n.kind, NodeKind::Frame | NodeKind::Group)
+}
+
+fn to_json<T: Serialize>(v: &T) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or(serde_json::Value::Null)
+}
+
+/// The tools a batch may run.
+const BATCH_TOOLS: [&str; 6] = ["create", "update", "arrange", "delete", "duplicate", "set_selection"];
+
+// ---- session ----
+
+/// One open document: the editor, its file and folder.
+pub struct Session {
+    ed: Editor,
+    path: PathBuf,
+    /// Canonical folder of the document: the only place files may be written.
+    dir: PathBuf,
+    /// A tool group (or batch) is open: nested tools join it.
+    in_group: bool,
+}
+
+/// A new document: one white 800×600 artboard (as the app's File > New).
+pub fn new_document() -> Document {
+    let mut doc = Document::new(1);
+    let root = doc.root();
+    let mut frame = NewNode::new(NodeKind::Frame, "Artboard", Size::new(800.0, 600.0));
+    frame.fills = vec![Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })];
+    doc.insert(root, 0, frame).expect("the root exists and index 0 is in range");
+    doc
+}
+
+impl Session {
+    /// Opens `path`; when it does not exist and `create` is set, writes a new document there.
+    pub fn open(path: &Path, create: bool) -> Result<Session, String> {
+        let doc = if path.exists() {
+            rf_io::load_document(path).map_err(|e| format!("could not open {}: {e}", path.display()))?
+        } else if create {
+            let doc = new_document();
+            rf_io::save_document(&doc, path).map_err(|e| format!("could not create {}: {e}", path.display()))?;
+            doc
+        } else {
+            return Err(format!("{} does not exist (pass --create to make a new document)", path.display()));
+        };
+        let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let dir = path.parent().ok_or("the document path has no folder")?.to_path_buf();
+        Ok(Session { ed: Editor::new(doc), path, dir, in_group: false })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn editor(&self) -> &Editor {
+        &self.ed
+    }
+
+    pub fn doc(&self) -> &Document {
+        self.ed.doc()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.ed.is_dirty()
+    }
+
+    /// When there are unsaved changes, writes them to `<file>.unsaved` beside the document
+    /// and returns that path.
+    pub fn write_recovery(&self) -> Result<Option<PathBuf>, String> {
+        if !self.is_dirty() {
+            return Ok(None);
+        }
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(".unsaved");
+        let p = self.path.with_file_name(name);
+        rf_io::save_document(self.doc(), &p).map_err(|e| e.to_string())?;
+        Ok(Some(p))
+    }
+
+    // ---- helpers ----
+
+    /// An existing node (the root is allowed only when `allow_root`).
+    fn node(&self, s: &str, allow_root: bool) -> ToolResult<NodeId> {
+        let id = parse_id(s)?;
+        if self.doc().get(id).is_none() {
+            return err(format!("unknown id {s:?}"), "call get_tree to list ids");
+        }
+        if !allow_root && id == self.doc().root() {
+            return err("the root node cannot be changed", "target a node inside the document; get_tree lists them");
+        }
+        Ok(id)
+    }
+
+    fn container(&self, s: &str) -> ToolResult<NodeId> {
+        let id = self.node(s, true)?;
+        let n = self.doc().get(id).expect("checked");
+        if !is_container(n, self.doc().root()) {
+            return err(
+                format!("{s} is a {}, not a frame or group", kind_name(n.kind)),
+                "parent must be a frame, a group or the root (doc_summary gives root_id)",
+            );
+        }
+        Ok(id)
+    }
+
+    fn unlocked(&self, id: NodeId) -> ToolResult<()> {
+        if self.doc().get(id).is_some_and(|n| n.locked) {
+            let s = format_id(id);
+            return err(format!("node {s} is locked"), format!("unlock it first: update {{\"id\":\"{s}\",\"locked\":false}}"));
+        }
+        Ok(())
+    }
+
+    fn bounds_of(&self, id: NodeId) -> Bounds {
+        world_bounds(self.doc(), id).map_or(Bounds { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, to_bounds)
+    }
+
+    fn room_for(&self, extra: usize) -> ToolResult<()> {
+        if self.doc().len() + extra > MAX_NODES {
+            return err(format!("the document would exceed {MAX_NODES} nodes"), "delete nodes first");
+        }
+        Ok(())
+    }
+
+    fn check_valid(&self) -> ToolResult<()> {
+        rf_io::document_to_string(self.doc())
+            .map(|_| ())
+            .map_err(|e| ToolError::new(format!("the edit would make the document invalid: {e}"), "change the values and retry"))
+    }
+
+    /// Runs `f` as one labelled undo step; any error (or an invalid result) rolls it back.
+    /// Inside an open group (a batch) it simply joins that group.
+    fn edit<T>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> ToolResult<T>) -> ToolResult<T> {
+        if self.in_group {
+            return f(self);
+        }
+        if !self.ed.begin_group(label) {
+            return err("the editor is busy", "retry the call");
+        }
+        self.in_group = true;
+        let r = f(self).and_then(|v| self.check_valid().map(|()| v));
+        self.in_group = false;
+        match r {
+            Ok(v) => {
+                self.ed.end_group();
+                Ok(v)
+            }
+            Err(e) => {
+                self.ed.cancel_group();
+                Err(e)
+            }
+        }
+    }
+
+    fn select(&mut self, ids: &[NodeId]) {
+        self.ed.select_ids(ids, false);
+    }
+
+    // ---- read tools ----
+
+    pub fn doc_summary(&self) -> DocSummary {
+        let doc = self.doc();
+        let artboards = doc
+            .children(doc.root())
+            .iter()
+            .filter(|id| is_top_level_frame(doc, **id))
+            .filter_map(|id| {
+                let n = doc.get(*id)?;
+                let b = self.bounds_of(*id);
+                Some(Artboard { id: format_id(*id), name: n.name.clone(), x: b.x, y: b.y, w: b.w, h: b.h })
+            })
+            .collect();
+        DocSummary {
+            file: self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            dirty: self.is_dirty(),
+            root_id: format_id(doc.root()),
+            artboards,
+            node_count: doc.len().saturating_sub(1),
+            selection_count: self.ed.selection().len(),
+            can_undo: self.ed.can_undo(),
+            can_redo: self.ed.can_redo(),
+            undo_label: self.ed.can_undo().then(|| self.ed.undo_label().unwrap_or("edit").to_string()),
+            redo_label: self.ed.can_redo().then(|| self.ed.redo_label().unwrap_or("edit").to_string()),
+        }
+    }
+
+    pub fn get_tree(&self, p: &GetTreeParams) -> ToolResult<TreePage> {
+        let doc = self.doc();
+        let root = match &p.root {
+            Some(s) => self.node(s, true)?,
+            None => doc.root(),
+        };
+        let depth = p.depth.unwrap_or(2);
+        if !(1..=MAX_TREE_DEPTH).contains(&depth) {
+            return err(format!("depth = {depth} is out of range"), "use depth 1..=6; pass root to list deeper subtrees");
+        }
+        let limit = p.limit.unwrap_or(100);
+        if !(1..=MAX_TREE_LIMIT).contains(&limit) {
+            return err(format!("limit = {limit} is out of range"), "use limit 1..=500");
+        }
+        // Depth-first, back to front: the order a layers list shows reversed.
+        let mut all = Vec::new();
+        let mut stack: Vec<(NodeId, u32)> = doc.children(root).iter().rev().map(|c| (*c, 1)).collect();
+        while let Some((id, d)) = stack.pop() {
+            let Some(n) = doc.get(id) else { continue };
+            all.push((id, d));
+            if d < depth {
+                stack.extend(n.children.iter().rev().map(|c| (*c, d + 1)));
+            }
+        }
+        let start = match &p.cursor {
+            None => 0,
+            Some(c) => match c.parse::<usize>() {
+                Ok(v) if v <= all.len() && c.bytes().all(|b| b.is_ascii_digit()) => v,
+                _ => return err(format!("invalid cursor {:?}", truncate(c, 20)), "pass next_cursor from the previous get_tree page unchanged"),
+            },
+        };
+        let end = (start + limit as usize).min(all.len());
+        let rows = all[start..end]
+            .iter()
+            .filter_map(|(id, d)| {
+                let n = doc.get(*id)?;
+                let b = self.bounds_of(*id);
+                Some(TreeRow {
+                    id: format_id(*id),
+                    kind: kind_name(n.kind).into(),
+                    name: n.name.clone(),
+                    parent: n.parent.map(format_id).unwrap_or_default(),
+                    depth: *d,
+                    x: b.x,
+                    y: b.y,
+                    w: b.w,
+                    h: b.h,
+                    visible: n.visible,
+                    locked: n.locked,
+                    child_count: n.children.len(),
+                })
+            })
+            .collect();
+        Ok(TreePage { rows, total: all.len(), next_cursor: (end < all.len()).then(|| end.to_string()) })
+    }
+
+    fn node_info(&self, id: NodeId) -> Option<NodeInfo> {
+        let doc = self.doc();
+        let n = doc.get(id)?;
+        let b = self.bounds_of(id);
+        let world = world_transform(doc, id).unwrap_or(Affine::IDENTITY);
+        let c = world.as_coeffs();
+        let paint = |p: &Paint| match p {
+            Paint::Solid(c) => format_color(*c),
+        };
+        let text = match &n.props {
+            NodeProps::Text(t) => Some(TextOut {
+                content: t.content.clone(),
+                font_size: t.font_size,
+                family: t.family.clone(),
+                weight: t.weight,
+                italic: t.italic,
+                align: align_from_model(t.align),
+            }),
+            _ => None,
+        };
+        let line = matches!(n.props, NodeProps::Line).then(|| {
+            let (a, e) = (world * Point::ORIGIN, world * Point::new(n.size.width, 0.0));
+            [round3(a.x), round3(a.y), round3(e.x), round3(e.y)]
+        });
+        Some(NodeInfo {
+            id: format_id(id),
+            kind: kind_name(n.kind).into(),
+            name: n.name.clone(),
+            parent: n.parent.map(format_id),
+            children: n.children.iter().map(|c| format_id(*c)).collect(),
+            x: b.x,
+            y: b.y,
+            w: b.w,
+            h: b.h,
+            local_w: round3(n.size.width),
+            local_h: round3(n.size.height),
+            rotation: round3(c[1].atan2(c[0]).to_degrees()),
+            fills: n.fills.iter().map(paint).collect(),
+            strokes: n.strokes.iter().map(|s| StrokeOut { color: paint(&s.paint), width: s.width }).collect(),
+            corner_radius: match n.props {
+                NodeProps::RoundedRect { radii } => Some(radii.map(round3)),
+                _ => None,
+            },
+            text,
+            line,
+            visible: n.visible,
+            locked: n.locked,
+        })
+    }
+
+    pub fn get_nodes(&self, p: &IdsParams) -> ToolResult<NodesOut> {
+        check_count("ids", p.ids.len(), MAX_IDS)?;
+        let mut nodes = Vec::new();
+        for s in &p.ids {
+            let id = self.node(s, true)?;
+            nodes.extend(self.node_info(id));
+        }
+        Ok(NodesOut { nodes })
+    }
+
+    pub fn get_selection(&self) -> SelectionOut {
+        SelectionOut {
+            ids: self.ed.selection().iter().map(|i| format_id(*i)).collect(),
+            bounds: self.ed.selection_bounds().map(to_bounds),
+        }
+    }
+
+    pub fn set_selection(&mut self, p: &SetSelectionParams) -> ToolResult<SelectionOut> {
+        if p.ids.len() > MAX_SELECT_IDS {
+            return err(format!("ids has {} entries", p.ids.len()), format!("select at most {MAX_SELECT_IDS} nodes"));
+        }
+        let ids = p.ids.iter().map(|s| self.node(s, false)).collect::<ToolResult<Vec<_>>>()?;
+        let mut sel = if p.additive.unwrap_or(false) { self.ed.selection().to_vec() } else { Vec::new() };
+        for id in ids {
+            if !sel.contains(&id) {
+                sel.push(id);
+            }
+        }
+        self.select(&sel);
+        Ok(self.get_selection())
+    }
+
+    // ---- edit tools ----
+
+    pub fn create(&mut self, p: &CreateParams) -> ToolResult<Created> {
+        self.room_for(1)?;
+        let parent = p.parent.as_deref().map(|s| self.container(s)).transpose()?;
+        let name = p.name.as_deref().map(check_name).transpose()?;
+        let fill = match &p.fill {
+            Some(Some(s)) => Some(Some(parse_color(s)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let stroke = match &p.stroke {
+            Some(Some(s)) => Some(Some(stroke_from(s)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
+        let kind = p.kind;
+        let is_line = kind == CreateKind::Line;
+        let box_fields = [("x", p.x), ("y", p.y), ("w", p.w), ("h", p.h)];
+        let line_fields = [("x1", p.x1), ("y1", p.y1), ("x2", p.x2), ("y2", p.y2)];
+        let (wrong, other) = if is_line { (&box_fields, "x1, y1, x2, y2") } else { (&line_fields, "x, y, w, h") };
+        if let Some((f, _)) = wrong.iter().find(|(_, v)| v.is_some()) {
+            return err(format!("{f} does not apply to kind {kind:?}"), format!("give {other}"));
+        }
+        if radius.is_some() && kind != CreateKind::Rect {
+            return err("corner_radius applies to rect only", "remove corner_radius");
+        }
+        if p.text.is_some() != (kind == CreateKind::Text) {
+            return err("text is required for kind text and only allowed there", "pass text: {\"content\": \"...\"} with kind text");
+        }
+        let need = |name: &str, v: Option<f64>| v.ok_or_else(|| ToolError::new(format!("{name} is required for {kind:?}"), format!("give {other}")));
+        let label = format!("Create {kind:?}").to_lowercase();
+        self.edit(&label, |s| {
+            let id = match kind {
+                CreateKind::Rect | CreateKind::Ellipse => {
+                    let x = coord("x", need("x", p.x)?)?;
+                    let y = coord("y", need("y", p.y)?)?;
+                    let w = size_value("w", need("w", p.w)?)?;
+                    let h = size_value("h", need("h", p.h)?)?;
+                    if w < 1.0 || h < 1.0 {
+                        return err("w and h must be at least 1", "use a size of 1 or more");
+                    }
+                    let shape = if kind == CreateKind::Rect { ShapeKind::Rectangle } else { ShapeKind::Ellipse };
+                    s.ed.add_shape(shape, Rect::new(x, y, x + w, y + h))
+                }
+                CreateKind::Line => {
+                    let a = Point::new(coord("x1", need("x1", p.x1)?)?, coord("y1", need("y1", p.y1)?)?);
+                    let b = Point::new(coord("x2", need("x2", p.x2)?)?, coord("y2", need("y2", p.y2)?)?);
+                    if (b - a).hypot() < 1.0 {
+                        return err("the line is shorter than 1 unit", "move the end points apart");
+                    }
+                    s.ed.add_line(a, b)
+                }
+                CreateKind::Text => {
+                    let x = coord("x", need("x", p.x)?)?;
+                    let y = coord("y", need("y", p.y)?)?;
+                    if p.h.is_some() {
+                        return err("h cannot be set for text", "text height follows its content; set w (wrap width) or text.font_size");
+                    }
+                    let t = p.text.as_ref().expect("checked above");
+                    if t.content.is_none() {
+                        return err("text.content is required", "pass text: {\"content\": \"Hello\"}");
+                    }
+                    let props = merge_text(&TextProps::new("", NEW_FONT_SIZE), t)?;
+                    let wrap = match p.w {
+                        Some(w) => check_range("w", w, 1.0, MAX_SIZE)?,
+                        None => f64::INFINITY,
+                    };
+                    let size = measure_text(&props, wrap);
+                    s.ed.add_text(Point::new(x, y), props, size)
+                }
+            };
+            let id = id.ok_or_else(|| ToolError::new("the editor refused to create the node", "check the geometry values"))?;
+            if let Some(parent) = parent {
+                let cur = s.doc().get(id).and_then(|n| n.parent);
+                if cur != Some(parent) {
+                    let index = s.doc().children(parent).len();
+                    if !s.ed.move_node(id, parent, index) {
+                        return err("could not place the node in that parent", "pick a frame or group with a normal (invertible) transform");
+                    }
+                }
+            }
+            s.select(&[id]);
+            if let Some(n) = name {
+                s.ed.rename(id, n);
+            }
+            match fill {
+                Some(Some(c)) => s.ed.set_fill(c),
+                Some(None) => s.ed.set_fills(Vec::new()),
+                None => {}
+            }
+            if let Some(st) = stroke {
+                s.ed.set_stroke(st);
+            }
+            if let Some(r) = radius {
+                s.ed.set_corner_radius(r);
+            }
+            let n = s.doc().get(id).expect("just created");
+            Ok(Created {
+                id: format_id(id),
+                name: n.name.clone(),
+                parent: n.parent.map(format_id).unwrap_or_default(),
+                bounds: s.bounds_of(id),
+            })
+        })
+    }
+
+    pub fn update(&mut self, p: &UpdateParams) -> ToolResult<Updated> {
+        let id = self.node(&p.id, false)?;
+        let x = opt(p.x, |v| coord("x", v))?;
+        let y = opt(p.y, |v| coord("y", v))?;
+        let w = opt(p.w, |v| size_value("w", v))?;
+        let h = opt(p.h, |v| size_value("h", v))?;
+        let rotation = opt(p.rotation, |v| check_range("rotation", v, -3600.0, 3600.0))?;
+        let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
+        let fill = match &p.fill {
+            Some(Some(s)) => Some(Some(parse_color(s)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let stroke = match &p.stroke {
+            Some(Some(s)) => Some(Some(stroke_from(s)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let name = p.name.as_deref().map(check_name).transpose()?;
+        let node = self.doc().get(id).expect("checked").clone();
+        let is_text = matches!(node.props, NodeProps::Text(_));
+        let text = match (&p.text, &node.props) {
+            (Some(t), NodeProps::Text(old)) => Some(merge_text(old, t)?),
+            (Some(_), _) => return err(format!("{} is a {}, not text", p.id, kind_name(node.kind)), "remove the text field"),
+            (None, _) => None,
+        };
+        if radius.is_some() && !matches!(node.props, NodeProps::RoundedRect { .. }) {
+            return err(format!("corner_radius applies to rect only; {} is a {}", p.id, kind_name(node.kind)), "remove corner_radius");
+        }
+        if is_text && h.is_some() {
+            return err("h cannot be set for text", "text height follows its content; set w (wrap width) or text.font_size");
+        }
+        let geometry_or_paint = [x, y, w, h, rotation, radius].iter().any(Option::is_some)
+            || fill.is_some()
+            || stroke.is_some()
+            || text.is_some();
+        if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() {
+            return err("nothing to update", "pass at least one of x, y, w, h, rotation, corner_radius, fill, stroke, name, visible, locked, text");
+        }
+        if node.locked && p.locked != Some(false) && geometry_or_paint {
+            self.unlocked(id)?;
+        }
+        let selection = self.ed.selection().to_vec();
+        let label = format!("Update {}", truncate(&node.name, 40));
+        let r = self.edit(&label, |s| {
+            let mut notes = Vec::new();
+            if p.locked == Some(false) {
+                s.ed.set_locked(id, false);
+            }
+            s.select(&[id]);
+            if let Some(r) = rotation {
+                s.ed.set_rotation(r);
+            }
+            let old_text = match &node.props {
+                NodeProps::Text(t) => Some(t.clone()),
+                _ => None,
+            };
+            let new_text = text.clone().or_else(|| old_text.clone().filter(|_| w.is_some()));
+            if let (Some(t), Some(old)) = (new_text, &old_text) {
+                let cur = s.doc().get(id).expect("exists").size;
+                let auto = (measure_text(old, f64::INFINITY).width - cur.width).abs() <= AUTO_WIDTH_TOL;
+                let wrap = match w {
+                    Some(w) => w.max(1.0),
+                    None if auto => f64::INFINITY,
+                    None => cur.width,
+                };
+                let size = measure_text(&t, wrap);
+                s.ed.set_text(id, t, size);
+            } else if w.is_some() || h.is_some() {
+                let b = world_bounds(s.doc(), id).unwrap_or_default();
+                let d = Vec2::new(w.map_or(0.0, |w| w - b.width()), h.map_or(0.0, |h| h - b.height()));
+                if d != Vec2::ZERO {
+                    s.ed.begin_resize(Handle::BottomRight);
+                    s.ed.update_drag(d);
+                    s.ed.end_drag();
+                }
+                let nb = world_bounds(s.doc(), id).unwrap_or_default();
+                let off = |want: Option<f64>, got: f64| want.is_some_and(|v| (v - got).abs() > 0.01);
+                if off(w, nb.width()) || off(h, nb.height()) {
+                    notes.push(format!(
+                        "size became {}×{} (sizes are at least 1 and a straight line has no thickness)",
+                        round3(nb.width()),
+                        round3(nb.height())
+                    ));
+                }
+            }
+            if x.is_some() || y.is_some() {
+                let b = world_bounds(s.doc(), id).unwrap_or_default();
+                let d = Vec2::new(x.map_or(0.0, |x| x - b.x0), y.map_or(0.0, |y| y - b.y0));
+                if d != Vec2::ZERO {
+                    s.ed.nudge(d);
+                }
+            }
+            if let Some(r) = radius {
+                s.ed.set_corner_radius(r);
+                if let Some(NodeProps::RoundedRect { radii }) = s.doc().get(id).map(|n| &n.props) {
+                    if (radii[0] - r).abs() > 1e-9 {
+                        notes.push(format!("corner_radius clamped to {} (half the shorter side)", round3(radii[0])));
+                    }
+                }
+            }
+            match fill {
+                Some(Some(c)) => s.ed.set_fill(c),
+                Some(None) => s.ed.set_fills(Vec::new()),
+                None => {}
+            }
+            if let Some(st) = stroke.clone() {
+                s.ed.set_stroke(st);
+            }
+            if let Some(n) = name.clone() {
+                s.ed.rename(id, n);
+            }
+            if let Some(v) = p.visible {
+                s.ed.set_visible(id, v);
+            }
+            if p.locked == Some(true) {
+                s.ed.set_locked(id, true);
+            }
+            let live: Vec<NodeId> = selection.iter().copied().filter(|i| s.doc().get(*i).is_some()).collect();
+            s.select(&live);
+            Ok(notes)
+        })?;
+        Ok(Updated {
+            id: p.id.clone(),
+            changed: self.doc().get(id) != Some(&node),
+            bounds: self.bounds_of(id),
+            note: (!r.is_empty()).then(|| r.join("; ")),
+        })
+    }
+
+    pub fn arrange(&mut self, p: &ArrangeParams) -> ToolResult<Arranged> {
+        check_count("ids", p.ids.len(), MAX_SELECT_IDS)?;
+        let mut ids = Vec::new();
+        for s in &p.ids {
+            let id = self.node(s, false)?;
+            self.unlocked(id)?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let moving = p.dx.is_some() || p.dy.is_some();
+        let modes = usize::from(moving) + usize::from(p.z.is_some()) + usize::from(p.parent.is_some());
+        if modes != 1 || (p.index.is_some() && p.parent.is_none()) {
+            return err(
+                "pass exactly one of {dx, dy}, {z}, or {parent, index?}",
+                "e.g. {\"ids\":[\"1:5\"],\"dx\":10} or {\"ids\":[\"1:5\"],\"z\":\"front\"}",
+            );
+        }
+        let selection = self.ed.selection().to_vec();
+        let r = self.edit("Arrange", |s| {
+            let mut changed = Vec::new();
+            if moving {
+                let dx = coord("dx", p.dx.unwrap_or(0.0))?;
+                let dy = coord("dy", p.dy.unwrap_or(0.0))?;
+                if dx != 0.0 || dy != 0.0 {
+                    s.select(&ids);
+                    s.ed.nudge(Vec2::new(dx, dy));
+                    changed = ids.clone();
+                }
+            } else if let Some(z) = p.z {
+                // Order the work so the moved nodes keep their relative stacking.
+                let pos = |s: &Self, id: NodeId| {
+                    let parent = s.doc().get(id).and_then(|n| n.parent).expect("non-root");
+                    let i = s.doc().children(parent).iter().position(|c| *c == id).unwrap_or(0);
+                    (parent, i, s.doc().children(parent).len())
+                };
+                let mut order = ids.clone();
+                order.sort_by_key(|id| pos(s, *id).1);
+                if matches!(z, ZOrder::Back | ZOrder::Forward) {
+                    order.reverse();
+                }
+                for id in order {
+                    let (parent, i, n) = pos(s, id);
+                    let target = match z {
+                        ZOrder::Front => n - 1,
+                        ZOrder::Back => 0,
+                        ZOrder::Forward => (i + 1).min(n - 1),
+                        ZOrder::Backward => i.saturating_sub(1),
+                    };
+                    if s.ed.move_node(id, parent, target) {
+                        changed.push(id);
+                    }
+                }
+            } else if let Some(ps) = &p.parent {
+                let parent = s.container(ps)?;
+                for (k, id) in ids.iter().enumerate() {
+                    let mut cur = Some(parent);
+                    while let Some(c) = cur {
+                        if c == *id {
+                            return err(format!("cannot move {} into itself or its own descendant", format_id(*id)), "pick a parent outside the moved node");
+                        }
+                        cur = s.doc().get(c).and_then(|n| n.parent);
+                    }
+                    let same = s.doc().get(*id).and_then(|n| n.parent) == Some(parent);
+                    let max = s.doc().children(parent).len() - usize::from(same);
+                    let index = match p.index {
+                        Some(i) if i as usize + k > max => {
+                            return err(format!("index {i} is out of range"), format!("use 0..={max} (0 = back)"));
+                        }
+                        Some(i) => i as usize + k,
+                        None => max,
+                    };
+                    let world = world_transform(s.doc(), parent);
+                    if !world.is_some_and(|a| a.determinant().abs() > 1e-9) {
+                        return err("that parent has a degenerate transform", "pick another parent");
+                    }
+                    if s.ed.move_node(*id, parent, index) {
+                        changed.push(*id);
+                    }
+                }
+            }
+            let live: Vec<NodeId> = selection.iter().copied().filter(|i| s.doc().get(*i).is_some()).collect();
+            s.select(&live);
+            Ok(changed)
+        })?;
+        Ok(Arranged { changed: r.into_iter().map(format_id).collect() })
+    }
+
+    pub fn delete(&mut self, p: &IdsParams) -> ToolResult<Deleted> {
+        check_count("ids", p.ids.len(), MAX_SELECT_IDS)?;
+        let root = self.doc().root();
+        let mut ids = Vec::new();
+        let mut ignored = Vec::new();
+        for s in &p.ids {
+            let id = parse_id(s)?;
+            let reason = match self.doc().get(id) {
+                None => Some("unknown id"),
+                Some(_) if id == root => Some("the root cannot be deleted"),
+                Some(n) if n.locked => Some("locked (unlock it with update first)"),
+                Some(_) => None,
+            };
+            match reason {
+                Some(r) => ignored.push(Ignored { id: s.clone(), reason: r.into() }),
+                None if !ids.contains(&id) => ids.push(id),
+                None => {}
+            }
+        }
+        if ids.is_empty() {
+            return Ok(Deleted { deleted: Vec::new(), removed_nodes: 0, ignored });
+        }
+        let selection = self.ed.selection().to_vec();
+        let before = self.doc().len();
+        self.edit("Delete", |s| {
+            s.select(&ids);
+            s.ed.delete_selection();
+            let live: Vec<NodeId> = selection.iter().copied().filter(|i| s.doc().get(*i).is_some()).collect();
+            s.select(&live);
+            Ok(())
+        })?;
+        Ok(Deleted {
+            deleted: ids.into_iter().map(format_id).collect(),
+            removed_nodes: before - self.doc().len(),
+            ignored,
+        })
+    }
+
+    pub fn duplicate(&mut self, p: &DuplicateParams) -> ToolResult<Duplicated> {
+        check_count("ids", p.ids.len(), MAX_IDS)?;
+        let dx = coord("dx", p.dx.unwrap_or(DUPLICATE_OFFSET))?;
+        let dy = coord("dy", p.dy.unwrap_or(DUPLICATE_OFFSET))?;
+        let mut ids = Vec::new();
+        for s in &p.ids {
+            let id = self.node(s, false)?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let mut subtree = 0;
+        for id in &ids {
+            let mut stack = vec![*id];
+            while let Some(c) = stack.pop() {
+                subtree += 1;
+                stack.extend(self.doc().children(c));
+            }
+        }
+        self.room_for(subtree)?;
+        let copies = self.edit("Duplicate", |s| {
+            s.select(&ids);
+            s.ed.duplicate_selection();
+            let copies = s.ed.selection().to_vec();
+            if copies.is_empty() {
+                return err("nothing was duplicated", "check the ids with get_tree");
+            }
+            let d = Vec2::new(dx - EDITOR_DUPLICATE_OFFSET, dy - EDITOR_DUPLICATE_OFFSET);
+            if d != Vec2::ZERO {
+                s.ed.nudge(d);
+            }
+            Ok(copies)
+        })?;
+        Ok(Duplicated { ids: copies.into_iter().map(format_id).collect() })
+    }
+
+    pub fn undo_redo(&mut self, p: &UndoRedoParams) -> ToolResult<UndoRedoOut> {
+        let steps = p.steps.unwrap_or(1);
+        if !(1..=50).contains(&steps) {
+            return err(format!("steps = {steps} is out of range"), "use 1..=50");
+        }
+        let mut labels = Vec::new();
+        for _ in 0..steps {
+            let (label, ok) = match p.action {
+                UndoAction::Undo => (self.ed.undo_label().unwrap_or("edit").to_string(), self.ed.can_undo() && self.ed.undo()),
+                UndoAction::Redo => (self.ed.redo_label().unwrap_or("edit").to_string(), self.ed.can_redo() && self.ed.redo()),
+            };
+            if !ok {
+                break;
+            }
+            labels.push(label);
+        }
+        Ok(UndoRedoOut {
+            done: labels.len() as u32,
+            labels,
+            can_undo: self.ed.can_undo(),
+            can_redo: self.ed.can_redo(),
+            dirty: self.is_dirty(),
+        })
+    }
+
+    // ---- output tools ----
+
+    fn region(&self, node: Option<&str>) -> ToolResult<Rect> {
+        let r = match node {
+            Some(s) => {
+                let id = self.node(s, false)?;
+                world_bounds(self.doc(), id)
+            }
+            None => rf_io::export_bounds(self.doc()),
+        };
+        r.filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
+            .ok_or_else(|| ToolError::new("nothing to render", "create something first, or pass a visible node"))
+    }
+
+    pub fn render(&self, p: &RenderParams) -> ToolResult<Rendered> {
+        let scale = check_range("scale", p.scale.unwrap_or(1.0), 0.1, 4.0)?;
+        let bounds = self.region(p.node.as_deref())?;
+        render::render(self.doc(), bounds, scale, render::RENDER_MAX_SIDE)
+    }
+
+    pub fn save(&mut self) -> ToolResult<Saved> {
+        rf_io::save_document(self.doc(), &self.path)
+            .map_err(|e| ToolError::new(format!("could not save: {e}"), "check the disk and file permissions, then call save again"))?;
+        self.ed.mark_saved();
+        Ok(Saved { path: self.path.display().to_string() })
+    }
+
+    pub fn export_png(&self, p: &ExportPngParams) -> ToolResult<Exported> {
+        let target = render::resolve_export_path(&self.dir, &p.path)?;
+        let scale = check_range("scale", p.scale.unwrap_or(2.0), 0.1, 4.0)?;
+        let bounds = self.region(p.node.as_deref())?;
+        let (rgba, w, h, scale) = render::render_rgba(self.doc(), bounds, scale, render::EXPORT_MAX_SIDE)?;
+        rf_io::write_png(&target, w, h, &rgba)
+            .map_err(|e| ToolError::new(format!("could not write the PNG: {e}"), "check the folder exists and is writable"))?;
+        Ok(Exported { path: target.display().to_string(), width: w, height: h, scale: round3(scale) })
+    }
+
+    // ---- batch ----
+
+    /// Runs one mutating tool from untrusted JSON parameters; returns its result as JSON
+    /// and the id it made (create, or duplicate of one node).
+    fn run_json(&mut self, tool: &str, params: serde_json::Value) -> ToolResult<(serde_json::Value, Option<String>)> {
+        fn parse<T: serde::de::DeserializeOwned>(tool: &str, v: serde_json::Value) -> ToolResult<T> {
+            serde_json::from_value(v).map_err(|e| ToolError::new(format!("invalid params for {tool}: {e}"), format!("check the {tool} tool's parameter schema")))
+        }
+        Ok(match tool {
+            "create" => {
+                let r = self.create(&parse(tool, params)?)?;
+                let id = r.id.clone();
+                (to_json(&r), Some(id))
+            }
+            "update" => (to_json(&self.update(&parse(tool, params)?)?), None),
+            "arrange" => (to_json(&self.arrange(&parse(tool, params)?)?), None),
+            "delete" => (to_json(&self.delete(&parse(tool, params)?)?), None),
+            "duplicate" => {
+                let r = self.duplicate(&parse(tool, params)?)?;
+                let id = (r.ids.len() == 1).then(|| r.ids[0].clone());
+                (to_json(&r), id)
+            }
+            "set_selection" => (to_json(&self.set_selection(&parse(tool, params)?)?), None),
+            _ => return err(format!("tool {tool:?} is not allowed in a batch"), format!("use one of {}; read tools, render, save, export_png, undo_redo and batch run on their own", BATCH_TOOLS.join(", "))),
+        })
+    }
+
+    pub fn batch(&mut self, p: &BatchParams) -> ToolResult<BatchOut> {
+        let label = p.label.trim();
+        if label.is_empty() || label.chars().count() > MAX_LABEL_CHARS || label.chars().any(char::is_control) {
+            return err("invalid label", format!("give a short label of 1..={MAX_LABEL_CHARS} characters"));
+        }
+        check_count("ops", p.ops.len(), MAX_BATCH_OPS)?;
+        if let Some((i, op)) = p.ops.iter().enumerate().find(|(_, op)| !BATCH_TOOLS.contains(&op.tool.as_str())) {
+            return err(
+                format!("op {} uses tool {:?}, which is not allowed in a batch", i + 1, truncate(&op.tool, 30)),
+                format!("batch ops may use {}; call read tools, render and save separately", BATCH_TOOLS.join(", ")),
+            );
+        }
+        let selection = self.ed.selection().to_vec();
+        self.edit(label, |s| {
+            let mut made: Vec<Option<String>> = Vec::new();
+            let mut results = Vec::new();
+            for (i, op) in p.ops.iter().enumerate() {
+                let fail = |e: ToolError| {
+                    ToolError::new(
+                        format!("op {} ({}) failed: {}; the whole batch was rolled back", i + 1, op.tool, e.message),
+                        e.hint,
+                    )
+                };
+                let params = substitute(op.params.clone(), &made).map_err(fail)?;
+                let (r, id) = s.run_json(&op.tool, params).map_err(fail)?;
+                results.push(r);
+                made.push(id);
+            }
+            if !p.ops.iter().any(|o| o.tool == "set_selection") {
+                let live: Vec<NodeId> = selection.iter().copied().filter(|i| s.doc().get(*i).is_some()).collect();
+                s.select(&live);
+            }
+            Ok(BatchOut { label: label.to_string(), results })
+        })
+    }
+}
+
+/// Replaces every string `"$N"` in `v` by the id made by op N (1-based).
+fn substitute(v: serde_json::Value, made: &[Option<String>]) -> ToolResult<serde_json::Value> {
+    use serde_json::Value;
+    Ok(match v {
+        Value::String(s) if s.starts_with('$') => {
+            let n = s[1..].parse::<usize>().ok().filter(|n| *n >= 1 && s[1..].bytes().all(|b| b.is_ascii_digit()));
+            match n.and_then(|n| made.get(n - 1)) {
+                Some(Some(id)) => Value::String(id.clone()),
+                Some(None) => {
+                    return err(format!("{s} refers to an op that made no single id"), "only create and duplicate of one node make an id for $N");
+                }
+                None => return err(format!("{s} does not refer to an earlier op"), "$N refers to op N (1-based) earlier in the same batch"),
+            }
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(|x| substitute(x, made)).collect::<ToolResult<_>>()?),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, x)| Ok((k, substitute(x, made)?))).collect::<ToolResult<_>>()?),
+        other => other,
+    })
+}
+
+#[cfg(test)]
+mod tests;
