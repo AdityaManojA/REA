@@ -310,22 +310,47 @@ impl Guard {
     }
 }
 
-async fn handle(req: Request<Incoming>, g: Arc<Guard>, mut svc: StreamableHttpService<RfServer, NeverSessionManager>) -> Result<Response<Body>, Infallible> {
+/// The refusal for a request, if any; checked before anything is read.
+fn refusal(req: &Request<Incoming>, g: &Guard) -> Option<(StatusCode, &'static str)> {
     if req.uri().path() != "/mcp" {
-        return Ok(plain(StatusCode::NOT_FOUND, "Not Found"));
+        return Some((StatusCode::NOT_FOUND, "Not Found"));
     }
     if !host_ok(req.headers(), g.port) || !origin_ok(req.headers()) {
-        return Ok(plain(StatusCode::FORBIDDEN, "Forbidden"));
+        return Some((StatusCode::FORBIDDEN, "Forbidden"));
     }
     if !auth_ok(req.headers(), &g.token) {
-        return Ok(plain(StatusCode::UNAUTHORIZED, "Unauthorized"));
+        return Some((StatusCode::UNAUTHORIZED, "Unauthorized"));
     }
     let length = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
     if length.is_some_and(|n| n > g.max_body as u64) {
-        return Ok(plain(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large"));
+        return Some((StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large"));
     }
     if !g.take_token() {
-        return Ok(plain(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests"));
+        return Some((StatusCode::TOO_MANY_REQUESTS, "Too Many Requests"));
+    }
+    None
+}
+
+/// Reads and discards a refused request's body, within a size and time bound. Closing a
+/// socket with unread data resets the connection on Windows, and the client then loses
+/// the refusal it was about to read.
+async fn drain(mut body: Incoming, cap: usize) {
+    let read = async {
+        let mut left = cap;
+        while let Some(Ok(frame)) = body.frame().await {
+            left = left.saturating_sub(frame.data_ref().map_or(0, |d| d.len()));
+            if left == 0 {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), read).await;
+}
+
+async fn handle(req: Request<Incoming>, g: Arc<Guard>, mut svc: StreamableHttpService<RfServer, NeverSessionManager>) -> Result<Response<Body>, Infallible> {
+    if let Some((status, text)) = refusal(&req, &g) {
+        drain(req.into_body(), g.max_body + 64 * 1024).await;
+        return Ok(plain(status, text));
     }
     let work = async {
         let _slot = g.slots.acquire().await;
