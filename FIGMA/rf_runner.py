@@ -3,8 +3,10 @@
 Run this once on the Windows machine (python rf_runner.py) and leave it running.
 It watches the .runner folder next to this file for a request.json and carries out
 one of a fixed list of actions on this project: build, run, stop, test, release,
-screenshot, status. It cannot run arbitrary commands: anything not in ACTIONS is
-refused, and file arguments must stay inside this folder.
+screenshot, status, restart. Anything not in ACTIONS is refused, and file arguments
+must stay inside this folder. Note that "restart" reloads this script from disk, and
+"release" runs build-release.cmd, so whoever can write those files in this folder
+can change what the runner does. Close the runner window to switch it off.
 
 Request (written by whoever drives it):   .runner/request.json
     {"id": "any-string", "action": "build_run", "file": "optional.rf", "backend": "auto"}
@@ -112,6 +114,10 @@ class Runner:
     # ---- the app ----------------------------------------------------------
     def stop_app(self):
         if not self.app_running():
+            # An rf started by an earlier runner is not tracked here: stop it by name.
+            if os.name == "nt":
+                done = subprocess.run(["taskkill", "/IM", EXE.name, "/F"], capture_output=True)
+                return done.returncode == 0
             return False
         self.app.terminate()
         try:
@@ -268,6 +274,19 @@ class Runner:
             self.start_job(req, ["cmd", "/c", str(script)])
         elif action == "screenshot":
             self.screenshot(req)
+        elif action == "restart":
+            # Start a fresh copy of this script (picking up any update to it) and exit.
+            if self.job is not None:
+                return self.report(req, "refused", reason="a job is still running")
+            self.stop_app()
+            self.report(req, "done", note="restarting the runner")
+            try:
+                os.replace(REQUEST, RUN / "last-request.json")
+            except OSError:
+                pass
+            flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve())], cwd=ROOT, creationflags=flags)
+            sys.exit(0)
         else:
             self.report(req, "refused", reason=f"unknown action; allowed: {sorted(ACTIONS)}")
 
@@ -296,7 +315,7 @@ class Runner:
             time.sleep(POLL_SECONDS)
 
 
-ACTIONS = {"status", "build", "build_run", "run", "stop", "test", "release", "screenshot"}
+ACTIONS = {"status", "build", "build_run", "run", "stop", "test", "release", "screenshot", "restart"}
 
 if __name__ == "__main__":
     runner = Runner()

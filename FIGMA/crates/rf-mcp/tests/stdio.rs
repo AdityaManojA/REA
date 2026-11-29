@@ -28,7 +28,13 @@ impl Client {
         self.send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
         loop {
             let mut line = String::new();
-            assert!(self.stdout.read_line(&mut line).unwrap() > 0, "server closed stdout");
+            if self.stdout.read_line(&mut line).unwrap() == 0 {
+                // The server exited: show why.
+                let status = self.child.wait().unwrap();
+                let mut err = String::new();
+                std::io::Read::read_to_string(self.child.stderr.as_mut().unwrap(), &mut err).unwrap();
+                panic!("server closed stdout during {method} ({status}); stderr: {err}");
+            }
             self.lines.push(line.clone());
             let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {line:?}"));
             if v["id"] == json!(id) {
