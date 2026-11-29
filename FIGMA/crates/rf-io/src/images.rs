@@ -81,7 +81,9 @@ fn truncate(s: &str) -> String {
 pub fn encode_jpeg(width: u32, height: u32, rgba8: &[u8], quality: u8) -> Result<Vec<u8>, IoError> {
     crate::check_rgba(width, height, rgba8)?;
     let rgb: Vec<u8> = rgba8
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| {
             let a = u32::from(p[3]);
             [0, 1, 2].map(|i| ((u32::from(p[i]) * a + 255 * (255 - a) + 127) / 255) as u8)
