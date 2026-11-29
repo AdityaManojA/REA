@@ -40,6 +40,11 @@ jobs:
         with:
           workspaces: FIGMA
 
+      # The text stack looks up system fonts through fontconfig on Linux.
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev pkg-config
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
