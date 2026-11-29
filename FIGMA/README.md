@@ -1,9 +1,45 @@
 # rf
 
-An original vector design editor written in Rust. Status: **phase 5: daily-use basics**
-(copy/paste, groups and selection depth, align, distribute, flip, stacking order) on top of
-the panels, text tool, select, move, resize, shapes, undo, save/open and PNG export. Opens
-the demo document in a window (vello on wgpu; panels drawn with egui).
+A vector design editor written in Rust, aiming for near-complete Figma Design functionality
+in its first release, running fully offline.
+
+![rf — a full dashboard wireframe built in rf](screenshots/hytz-wireframe.png)
+
+## Features
+
+- **Canvas**: pan, zoom, rulers, guides, snapping and smart guides, pages
+- **Shapes and vectors**: rectangle, ellipse, polygon, star, line, pen tool with point editing
+- **Frames**: nested frames with clip content and constraints; groups; masks
+- **Text**: on-canvas editing with mixed styles, nine bundled open-licensed font families plus system fonts
+- **Appearance**: multiple fills and strokes, gradients, image fills, blend modes, stroke options and arrowheads
+- **Effects**: drop shadow, inner shadow, layer blur (background blur stored, not drawn yet)
+- **Booleans**: union, subtract, intersect, exclude; flatten and outline stroke
+- **Auto layout**: direction, wrap, gap, padding, alignment, hug / fill / fixed, min / max
+- **Reuse**: components and instances with overrides, paint / text / effect styles, variables with modes
+- **Files**: native `.rf`, PNG / JPG / SVG export, SVG and image import
+- **MCP server**: create and edit designs from Claude or any MCP client, headless or live in the app
+- **GPU rendering**: wgpu + vello
+
+## Screenshots
+
+### Nested frames, effects and clipping
+
+![Nested frames, drop and inner shadows, layer blur, clipping](screenshots/editor-frames-effects.png)
+
+### Shape tools and layer hierarchy
+
+![Shapes, stars, polygons, text, with the layers panel and toolbar](screenshots/editor-shapes.png)
+
+### UI made by Claude through the MCP server
+
+![Sign-in form created by Claude via the rf MCP server](screenshots/mcp-sign-in-form.png)
+
+## Status
+
+822 tests passing, CI green on Ubuntu and Windows. Waves 1 to 4 of [the roadmap](ROADMAP.md)
+are done; wave 5 (exact booleans, PDF export, inspect and code export) is next.
+
+## Interface in detail
 
 UI: left toolbar (Select, Frame, Rectangle, Ellipse, Polygon, Star, Line, Text, Pen); top bar (file name, `*` = unsaved,
 New/Open/Save/Export, Undo/Redo, Edit menu, cursor X/Y and W×H while dragging or a notice,
