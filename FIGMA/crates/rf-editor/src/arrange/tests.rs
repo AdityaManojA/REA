@@ -283,7 +283,7 @@ fn copy_paste_round_trip_keeps_everything_but_ids_and_numbers_names() {
     {
         // Give the rectangle a stroke and radius to carry over.
         let n = e.doc.get_mut(gr).unwrap();
-        n.strokes.push(Stroke { paint: grey(), width: 3.0 });
+        n.strokes.push(Stroke { paint: grey(), width: 3.0, ..Default::default() });
         n.props = NodeProps::RoundedRect { radii: [1.0, 2.0, 3.0, 4.0] };
     }
     e.select_ids(&[g, t, gt], false); // gt is inside g: copied once, with g

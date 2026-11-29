@@ -23,7 +23,7 @@ fn sample() -> Document {
         let mut n = NewNode::new(kind, format!("n{i}"), Size::new(30.0, 20.0));
         n.props = p;
         n.transform = Affine::translate((i as f64, 2.0)) * Affine::rotate(0.3 * i as f64);
-        n.strokes.push(Stroke { paint: Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), width: 2.0 });
+        n.strokes.push(Stroke { paint: Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), width: 2.0, ..Default::default() });
         parent = d.insert(parent, 0, n).unwrap();
     }
     let mut v = NewNode::new(NodeKind::Vector, "v", Size::new(5.0, 5.0));
@@ -481,7 +481,7 @@ fn gradient_doc() -> Document {
         Paint::LinearGradient(Gradient::linear_at(45.0, stops.clone())).with_style(0.5, true),
         Paint::RadialGradient(Gradient::new(PaintKind::Radial, stops.clone())).with_style(1.0, false),
     ];
-    n.strokes = vec![Stroke { paint: Paint::AngularGradient(Gradient::new(PaintKind::Angular, stops)), width: 3.0 }];
+    n.strokes = vec![Stroke { paint: Paint::AngularGradient(Gradient::new(PaintKind::Angular, stops)), width: 3.0, ..Default::default() }];
     let id = d.insert(d.root(), 0, n).unwrap();
     let node = d.get_mut(id).unwrap();
     node.opacity = 0.4;

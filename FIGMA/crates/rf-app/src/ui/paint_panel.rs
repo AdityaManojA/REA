@@ -9,13 +9,13 @@ use crate::appearance::{Appearance, AppearanceEdit, Item, ItemEdit, List, ListKi
 use crate::input::PALETTE;
 use crate::props::{PaintEdit, Value};
 
-fn act(edit: AppearanceEdit, dragging: bool) -> Action {
+pub(super) fn act(edit: AppearanceEdit, dragging: bool) -> Action {
     Action::Paint { edit: PaintEdit::Appearance(edit), dragging }
 }
 
 /// A number field recorded for tests under `key`; `mixed` shows "Mixed".
 #[allow(clippy::too_many_arguments)]
-fn field(ui: &mut Ui, key: &str, value: Value<f64>, default: f64, range: std::ops::RangeInclusive<f64>, speed: f64, suffix: &str, width: f32) -> Option<(f64, bool)> {
+pub(super) fn field(ui: &mut Ui, key: &str, value: Value<f64>, default: f64, range: std::ops::RangeInclusive<f64>, speed: f64, suffix: &str, width: f32) -> Option<(f64, bool)> {
     let (mut v, mixed) = match value {
         Value::Same(v) => (v, false),
         _ => (default, true),
@@ -73,9 +73,10 @@ fn button(ui: &mut Ui, key: &str, text: &str, tip: &str, enabled: bool) -> bool 
 
 pub(super) fn appearance(ui: &mut Ui, a: &Appearance, out: &mut Vec<Action>) {
     layer(ui, a, out);
-    list(ui, ListKind::Fill, &a.fills, out);
+    let shape = super::stroke_panel::Shape { open_paths: a.open_paths, per_side: a.per_side };
+    list(ui, ListKind::Fill, &a.fills, shape, out);
     swatches(ui, out);
-    list(ui, ListKind::Stroke, &a.strokes, out);
+    list(ui, ListKind::Stroke, &a.strokes, shape, out);
 }
 
 fn layer(ui: &mut Ui, a: &Appearance, out: &mut Vec<Action>) {
@@ -110,7 +111,7 @@ fn key(kind: ListKind) -> &'static str {
     }
 }
 
-fn list(ui: &mut Ui, kind: ListKind, list: &List, out: &mut Vec<Action>) {
+fn list(ui: &mut Ui, kind: ListKind, list: &List, shape: super::stroke_panel::Shape, out: &mut Vec<Action>) {
     let k = key(kind);
     let title = if kind == ListKind::Fill { "Fill" } else { "Stroke" };
     ui.add_space(4.0);
@@ -127,7 +128,12 @@ fn list(ui: &mut Ui, kind: ListKind, list: &List, out: &mut Vec<Action>) {
         List::Mixed => _ = ui.label(RichText::new(format!("Mixed: + replaces every layer's {k}s")).color(TEXT_WEAK)),
         List::Items(items) => {
             for i in (0..items.len()).rev() {
-                ui.push_id((k, i), |ui| row(ui, kind, i, &items[i], items.len(), out));
+                ui.push_id((k, i), |ui| {
+                    row(ui, kind, i, &items[i], items.len(), out);
+                    if let Some(o) = &items[i].stroke {
+                        super::stroke_panel::options(ui, i, o, shape, out);
+                    }
+                });
             }
         }
     }

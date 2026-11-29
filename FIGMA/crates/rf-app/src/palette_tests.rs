@@ -1,0 +1,209 @@
+use super::*;
+use egui::{Event, RawInput};
+use rf_render::demo_document;
+
+#[test]
+fn fuzzy_scores_prefer_prefixes_and_word_starts() {
+    assert_eq!(score("xyz", "Duplicate"), None);
+    assert_eq!(score("", "Duplicate"), Some(0));
+    assert!(score("DUP", "Duplicate").is_some(), "case-insensitive");
+    assert!(score("group", "Group").unwrap() > score("group", "Ungroup").unwrap(), "prefix");
+    assert!(score("ar", "Align right").unwrap() > score("ar", "Bring forward").unwrap(), "word starts");
+    assert!(score("zi", "Zoom in").unwrap() > score("zi", "Zoom to fit").unwrap());
+    let cmds = commands();
+    let first = |q: &str| cmds[filter(&cmds, q)[0]].id;
+    assert_eq!(first("group"), "edit.group");
+    assert_eq!(first("align left"), "align.left");
+    assert_eq!(first("dup"), "edit.duplicate");
+    assert_eq!(first("fit"), "view.fit");
+    assert_eq!(first("ver"), "file.history", "prefix of a word");
+    assert_eq!(first("save ver"), "file.save_version");
+    assert_eq!(filter(&cmds, "").len(), cmds.len(), "empty query lists every command in order");
+    assert_eq!(filter(&cmds, "")[0], 0);
+}
+
+#[test]
+fn ids_are_unique_and_commands_need_what_they_act_on() {
+    let cmds = commands();
+    let mut ids: Vec<_> = cmds.iter().map(|c| c.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), cmds.len());
+    let ed = Editor::new(demo_document());
+    let enabled = |id: &str| cmds.iter().find(|c| c.id == id).unwrap().when.holds(&ed);
+    assert!(!enabled("edit.duplicate") && !enabled("edit.undo") && !enabled("align.distribute_h"));
+    assert!(enabled("edit.paste") && enabled("tool.rectangle"));
+}
+
+#[test]
+fn shortcuts() {
+    let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+    assert_eq!(shortcut(KeyIn::Char('k'), m(true, false, false)), Some(PanelAction::Palette));
+    assert_eq!(shortcut(KeyIn::Char('/'), m(true, true, false)), Some(PanelAction::Palette), "Shift+7 layouts");
+    assert_eq!(shortcut(KeyIn::Char('f'), m(true, false, false)), Some(PanelAction::Find));
+    assert_eq!(shortcut(KeyIn::Char('s'), m(true, false, true)), Some(PanelAction::SaveVersion));
+    assert_eq!(shortcut(KeyIn::Char('s'), m(true, false, false)), None, "plain Ctrl+S saves");
+    assert_eq!(shortcut(KeyIn::Char('k'), m(false, false, false)), None);
+}
+
+/// Every user-triggerable action is in the table. Adding a variant to `Action` (or to the
+/// command enums) fails to compile here until it is classified.
+#[test]
+fn table_covers_every_command() {
+    let cmds = commands();
+    let has = |a: &Action| cmds.iter().any(|c| c.action == *a);
+    let tools = [Tool::Select, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text];
+    let files = [FileAction::New, FileAction::Open, FileAction::Save, FileAction::SaveAs, FileAction::ExportPng];
+    let aligns = [AlignMode::Left, AlignMode::HCenter, AlignMode::Right, AlignMode::Top, AlignMode::VMiddle, AlignMode::Bottom];
+    let orders = [ZOrder::Forward, ZOrder::Backward, ZOrder::Front, ZOrder::Back];
+    let axes = [Axis::Horizontal, Axis::Vertical];
+    let views = [ViewToggle::Rulers, ViewToggle::Guides, ViewToggle::LayoutGrids, ViewToggle::SnapObjects, ViewToggle::SnapPixels];
+    let mut edits: Vec<EditCmd> = vec![EditCmd::Group, EditCmd::Ungroup, EditCmd::Duplicate, EditCmd::Delete];
+    edits.extend(aligns.map(EditCmd::Align));
+    edits.extend(orders.map(EditCmd::Order));
+    edits.extend(axes.map(EditCmd::Flip));
+    edits.extend(axes.map(EditCmd::Distribute));
+    // Exhaustive: a new variant of any of these enums must be listed above.
+    for t in tools {
+        match t {
+            Tool::Select | Tool::Frame | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text => {}
+        }
+    }
+    for f in files {
+        match f {
+            FileAction::New | FileAction::Open | FileAction::Save | FileAction::SaveAs | FileAction::ExportPng => {}
+        }
+    }
+    for e in &edits {
+        match e {
+            EditCmd::Align(_) | EditCmd::Distribute(_) | EditCmd::Flip(_) | EditCmd::Order(_) | EditCmd::Group | EditCmd::Ungroup | EditCmd::Duplicate | EditCmd::Delete => {}
+        }
+    }
+    for v in views {
+        match v {
+            ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels => {}
+        }
+    }
+    let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace, AppCommand::ZoomIn, AppCommand::ZoomOut, AppCommand::Zoom100, AppCommand::ZoomFit];
+    for a in app {
+        let listed = match a {
+            AppCommand::Copy | AppCommand::Cut | AppCommand::Paste | AppCommand::PasteInPlace => has(&Action::Command(a)),
+            // The zoom commands are the same as the top bar's zoom actions.
+            AppCommand::ZoomIn => has(&Action::ZoomIn),
+            AppCommand::ZoomOut => has(&Action::ZoomOut),
+            AppCommand::Zoom100 => has(&Action::Zoom100),
+            AppCommand::ZoomFit => has(&Action::Fit),
+        };
+        assert!(listed, "{a:?}");
+    }
+    let mut wanted: Vec<Action> = vec![Action::Undo, Action::Redo, Action::ZoomIn, Action::ZoomOut, Action::Zoom100, Action::Fit];
+    wanted.extend(tools.map(Action::Tool));
+    wanted.extend(files.map(Action::File));
+    wanted.extend(edits.into_iter().map(Action::Edit));
+    wanted.extend(views.map(Action::View));
+    // Per-node export commands take a node and settings: they are panel controls.
+    for io in [IoCmd::PlaceImage, IoCmd::Import, IoCmd::CopyAsPng, IoCmd::CopyAsSvg] {
+        match io {
+            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) => {}
+        }
+        wanted.push(Action::Io(io));
+    }
+    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll] {
+        wanted.push(Action::Panel(p));
+    }
+    for a in &wanted {
+        // Exhaustive over `Action`: commands are listed, per-node edits are not.
+        let command = match a {
+            Action::File(_) | Action::Undo | Action::Redo | Action::Tool(_) | Action::ZoomOut | Action::ZoomIn | Action::Zoom100 | Action::Fit => true,
+            Action::Edit(_) | Action::Command(_) | Action::View(_) | Action::Panel(_) => true,
+            Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
+            Action::Select { .. } | Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Rename { .. } => false,
+            Action::SetGrid { .. } => false,
+            Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } => false,
+            Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture => false,
+        };
+        assert!(command && has(a), "{a:?} is missing from the command table");
+    }
+}
+
+/// Splits documentation like "Ctrl+C / X / V; Ctrl+Shift+V" into single shortcuts.
+fn documented(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    // Separators, except right after a modifier's '+' ("Ctrl+;" is a shortcut).
+    let mut chunks = vec![String::new()];
+    let mut prev = ' ';
+    for ch in text.chars() {
+        if "|;\n·,()".contains(ch) && prev != '+' {
+            chunks.push(String::new());
+        } else {
+            chunks.last_mut().unwrap().push(ch);
+        }
+        prev = ch;
+    }
+    for chunk in &chunks {
+        for part in chunk.split(" or ") {
+            let mut prefix = String::new();
+            for key in part.split(" / ") {
+                let key = key.trim().trim_matches('`').trim();
+                let key = key.split_whitespace().next().unwrap_or("");
+                if key.contains('+') {
+                    prefix = key[..key.rfind('+').unwrap() + 1].to_string();
+                    out.push(key.to_string());
+                } else if !key.is_empty() {
+                    out.push(format!("{prefix}{key}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_shortcut_is_documented_in_the_readme() {
+    let readme = documented(include_str!("../../../README.md"));
+    for c in commands().iter().filter(|c| !c.keys.is_empty()) {
+        assert!(readme.iter().any(|k| k == c.keys), "README does not list {} ({})", c.keys, c.label);
+    }
+}
+
+fn run_palette(ctx: &egui::Context, ed: &Editor, events: Vec<Event>) -> Vec<Action> {
+    let mut out = Vec::new();
+    let raw = RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), events, ..Default::default() };
+    let mut full = ctx.run_ui(raw, |ui| show(ui.ctx(), ed, &mut out));
+    full.textures_delta.clear();
+    out
+}
+
+fn key(k: Key) -> Event {
+    Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+}
+
+#[test]
+fn enter_runs_the_selected_enabled_command_and_esc_closes() {
+    let mut ed = Editor::new(demo_document());
+    let ctx = egui::Context::default();
+    toggle(&ctx);
+    assert!(is_open(&ctx));
+    run_palette(&ctx, &ed, vec![]);
+    run_palette(&ctx, &ed, vec![Event::Text("duplicate".into())]);
+    // Nothing selected: Duplicate is disabled, so Enter runs nothing and closes.
+    assert_eq!(run_palette(&ctx, &ed, vec![key(Key::Enter)]), []);
+    assert!(!is_open(&ctx));
+    let first = ed.doc().children(ed.doc().root())[0];
+    ed.select_ids(&[first], false);
+    toggle(&ctx);
+    run_palette(&ctx, &ed, vec![]);
+    run_palette(&ctx, &ed, vec![Event::Text("dup".into())]);
+    assert_eq!(run_palette(&ctx, &ed, vec![key(Key::Enter)]), [Action::Edit(EditCmd::Duplicate)]);
+    // Arrows move the selection; Esc closes without running anything.
+    toggle(&ctx);
+    run_palette(&ctx, &ed, vec![]);
+    run_palette(&ctx, &ed, vec![Event::Text("zoom".into())]);
+    run_palette(&ctx, &ed, vec![key(Key::ArrowDown)]);
+    assert_eq!(run_palette(&ctx, &ed, vec![key(Key::Enter)]), [Action::ZoomOut], "second zoom command");
+    toggle(&ctx);
+    run_palette(&ctx, &ed, vec![]);
+    assert_eq!(run_palette(&ctx, &ed, vec![key(Key::Escape)]), []);
+    assert!(!is_open(&ctx));
+}
+

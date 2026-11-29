@@ -17,11 +17,11 @@ fn fixture() -> Document {
     let mut sq = NewNode::new(NodeKind::RoundedRectangle, "red", Size::new(30.0, 30.0));
     sq.transform = Affine::translate((10.0, 10.0));
     sq.fills = vec![red()];
-    sq.strokes = vec![Stroke { paint: red(), width: 1.0 }];
+    sq.strokes = vec![Stroke { paint: red(), width: 1.0, ..Default::default() }];
     doc.insert(root, 0, sq).unwrap();
     let mut hidden = NewNode::new(NodeKind::Frame, "hidden", Size::new(64.0, 64.0));
     hidden.fills = vec![red()];
-    hidden.strokes = vec![Stroke { paint: red(), width: 2.0 }];
+    hidden.strokes = vec![Stroke { paint: red(), width: 2.0, ..Default::default() }];
     let hidden = doc.insert(root, 1, hidden).unwrap();
     doc.get_mut(hidden).unwrap().visible = false;
     doc
@@ -94,6 +94,41 @@ fn offscreen_overlay_selection_outline() {
     assert_eq!(px(10, 18), [24, 119, 242, 255], "left edge of the selection outline");
     assert_eq!(px(25, 25), [255, 0, 0, 255], "interior is untouched");
     assert_eq!(px(25, 10), [255, 255, 255, 255], "top-middle handle is white");
+}
+
+/// Ruler guides, smart-guide lines and measurements are 1 px lines in their own colours;
+/// a guide crosses the whole canvas, over the document.
+#[test]
+fn offscreen_overlay_guides_and_snap_lines() {
+    let mut scene = Scene::new();
+    build_scene(&fixture(), &VIEW, &mut scene);
+    let overlay = Overlay {
+        guides: vec![
+            GuideMark { axis: rf_model::GuideAxis::X, position: 30.0, active: false },
+            GuideMark { axis: rf_model::GuideAxis::Y, position: 50.0, active: true },
+        ],
+        snap_lines: vec![kurbo::Line::new((5.0, 45.0), (5.0, 60.0))],
+        measures: vec![kurbo::Line::new((45.0, 5.0), (60.0, 5.0))],
+        ..Default::default()
+    };
+    build_overlay(&overlay, &VIEW, &mut scene);
+    let bg = vello::peniko::Color::from_rgba8(0, 0, 0, 255);
+    let pixels = match render_offscreen(BackendChoice::Auto, &scene, 64, 64, bg) {
+        Ok(p) => p,
+        Err(RenderError::NoAdapter(_)) => {
+            println!("SKIPPED: no GPU adapter");
+            return;
+        }
+        Err(e) => panic!("offscreen render failed: {e}"),
+    };
+    let px = |x: usize, y: usize| pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].to_vec();
+    let rgba = |c: vello::peniko::Color| c.to_rgba8().to_u8_array().to_vec();
+    assert_eq!(px(30, 2), rgba(GUIDE_COLOR), "vertical guide above the square");
+    assert_eq!(px(30, 25), rgba(GUIDE_COLOR), "the guide is drawn over the document");
+    assert_eq!(px(60, 50), rgba(GUIDE_ACTIVE), "the dragged guide");
+    assert_eq!(px(5, 52), rgba(SNAP_COLOR), "alignment line");
+    assert_eq!(px(52, 5), rgba(MEASURE_COLOR), "measurement");
+    assert_eq!(px(20, 58), vec![0, 0, 0, 255], "background");
 }
 
 /// Finding: `render_offscreen` returns STRAIGHT (non-premultiplied) alpha. A 50%-alpha red
@@ -241,7 +276,7 @@ fn text_without_fonts_draws_nothing_and_does_not_panic() {
     let mut n = NewNode::new(NodeKind::Text, "t", Size::new(100.0, 48.0));
     n.props = rf_model::NodeProps::Text(p);
     n.fills = vec![red()];
-    n.strokes = vec![Stroke { paint: red(), width: 1.0 }];
+    n.strokes = vec![Stroke { paint: red(), width: 1.0, ..Default::default() }];
     let id = doc.insert(doc.root(), 0, n).unwrap();
     let before = rf_scene::world_bounds(&doc, id);
     let mut scene = Scene::new();
@@ -298,4 +333,32 @@ fn many_text_nodes_build_time() {
     doc.get_mut(first).unwrap().visible = false;
     build_scene_with(&doc, &VIEW, &mut l, &mut scene);
     assert_eq!(l.cache_len(), 199);
+}
+
+/// A layout grid draws its lines in its colour, only inside the frame, and a huge frame
+/// zoomed far in stays cheap (only on-screen lines are built).
+#[test]
+fn offscreen_overlay_layout_grid() {
+    let grid = |frame, cell| GridMark { frame, cell, color: vello::peniko::Color::from_rgba8(0, 255, 0, 255) };
+    let mut huge = Scene::new();
+    let o = Overlay { grids: vec![grid(kurbo::Rect::new(0.0, 0.0, 1.0e6, 1.0e6), 1.0)], ..Default::default() };
+    build_overlay(&o, &Viewport { pan: Vec2::ZERO, zoom: 256.0 }, &mut huge);
+    assert!(huge.encoding().n_paths < 200, "{} paths", huge.encoding().n_paths);
+    let mut scene = Scene::new();
+    let o = Overlay { grids: vec![grid(kurbo::Rect::new(0.0, 0.0, 40.0, 40.0), 10.0)], ..Default::default() };
+    build_overlay(&o, &VIEW, &mut scene);
+    let bg = vello::peniko::Color::from_rgba8(0, 0, 0, 255);
+    let pixels = match render_offscreen(BackendChoice::Auto, &scene, 64, 64, bg) {
+        Ok(p) => p,
+        Err(RenderError::NoAdapter(_)) => {
+            println!("SKIPPED: no GPU adapter");
+            return;
+        }
+        Err(e) => panic!("offscreen render failed: {e}"),
+    };
+    let px = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+    assert_eq!(px(10, 5), [0, 255, 0, 255], "grid line at x 10");
+    assert_eq!(px(5, 30), [0, 255, 0, 255], "grid line at y 30");
+    assert_eq!(px(5, 5), [0, 0, 0, 255], "inside a cell");
+    assert_eq!(px(10, 50), [0, 0, 0, 255], "outside the frame");
 }

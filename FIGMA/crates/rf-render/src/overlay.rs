@@ -1,9 +1,11 @@
-//! Editor overlay: selection outline and handles, marquee, in-progress shape.
+//! Editor overlay: selection outline and handles, marquee, in-progress shape, ruler guides,
+//! layout grids, snapping lines and Alt distance measurements. Never part of an export.
 //!
 //! Inputs are in world space; everything is drawn in screen space so line widths and
 //! handle sizes stay constant at any zoom.
 
-use kurbo::{Affine, Ellipse, Line, Point, Rect, Stroke};
+use kurbo::{Affine, Ellipse, Line, Point, Rect, Stroke, Vec2};
+use rf_model::GuideAxis;
 use rf_scene::Viewport;
 use vello::peniko::{Color, Fill};
 use vello::Scene;
@@ -13,6 +15,20 @@ const MARQUEE_FILL: Color = Color::from_rgba8(24, 119, 242, 40);
 const WHITE: Color = Color::from_rgba8(255, 255, 255, 255);
 /// Handle side length, screen pixels.
 pub const HANDLE_PX: f64 = 8.0;
+/// Ruler guides.
+pub const GUIDE_COLOR: Color = Color::from_rgba8(242, 72, 34, 255);
+/// The guide being dragged or the selected guide.
+pub const GUIDE_ACTIVE: Color = Color::from_rgba8(255, 140, 0, 255);
+/// Smart guides: alignment lines and equal-spacing markers while snapping.
+pub const SNAP_COLOR: Color = Color::from_rgba8(255, 0, 170, 255);
+/// Alt distance measurements.
+pub const MEASURE_COLOR: Color = Color::from_rgba8(242, 72, 34, 255);
+/// Half-length of the end ticks on gap and measurement lines, screen pixels.
+const TICK_PX: f64 = 3.0;
+/// Guides are drawn this far either side of the origin, screen pixels (past any window).
+const GUIDE_REACH_PX: f64 = 1.0e5;
+/// Layout grid lines are drawn up to this far from the window's corner, screen pixels.
+const GRID_SCREEN_PX: f64 = 16_384.0;
 
 /// A shape being drawn with a shape tool, in world space.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,12 +38,95 @@ pub enum Draft {
     Line(Point, Point),
 }
 
+/// A ruler guide to draw: `position` in world units on `axis`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GuideMark {
+    pub axis: GuideAxis,
+    pub position: f64,
+    /// Being dragged or selected.
+    pub active: bool,
+}
+
+/// A uniform layout grid over a frame's world bounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridMark {
+    pub frame: Rect,
+    pub cell: f64,
+    pub color: Color,
+}
+
 /// What to draw on top of the document. All geometry is in world space.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Overlay {
     pub selection: Option<Rect>,
     pub marquee: Option<Rect>,
     pub draft: Option<Draft>,
+    pub guides: Vec<GuideMark>,
+    pub grids: Vec<GridMark>,
+    /// Smart-guide alignment lines.
+    pub snap_lines: Vec<Line>,
+    /// Equal-spacing gap markers (drawn with end ticks).
+    pub gaps: Vec<Line>,
+    /// Alt distance measurements (drawn with end ticks).
+    pub measures: Vec<Line>,
+}
+
+/// A world segment in screen space; horizontal and vertical ones sit on pixel centres so
+/// 1 px lines stay crisp.
+fn screen_line(view: &Viewport, l: Line) -> Line {
+    let t = view.to_affine();
+    let (mut a, mut b) = (t * l.p0, t * l.p1);
+    let c = |v: f64| v.round() + 0.5;
+    if (a.x - b.x).abs() < 1e-9 {
+        (a.x, b.x) = (c(a.x), c(a.x));
+    }
+    if (a.y - b.y).abs() < 1e-9 {
+        (a.y, b.y) = (c(a.y), c(a.y));
+    }
+    Line::new(a, b)
+}
+
+/// A segment with short perpendicular ticks at both ends, in screen space.
+fn ticked(out: &mut Scene, view: &Viewport, l: Line, color: Color) {
+    let s = screen_line(view, l);
+    let line = Stroke::new(1.0);
+    out.stroke(&line, Affine::IDENTITY, color, None, &s);
+    let d = s.p1 - s.p0;
+    let len = d.hypot();
+    if len < 1e-9 {
+        return;
+    }
+    let n = Vec2::new(-d.y, d.x) / len * TICK_PX;
+    for p in [s.p0, s.p1] {
+        out.stroke(&line, Affine::IDENTITY, color, None, &Line::new(p - n, p + n));
+    }
+}
+
+/// Grid lines of one frame, in screen space; skipped when cells are under 4 px apart.
+/// Only lines within `0..GRID_SCREEN_PX` are drawn (a frame can be far larger on screen).
+fn grid(out: &mut Scene, view: &Viewport, g: &GridMark) {
+    let step = g.cell * view.zoom;
+    if !(step.is_finite() && step >= 4.0) {
+        return;
+    }
+    let r = view.to_affine().transform_rect_bbox(g.frame);
+    let clip = |a: f64, b: f64| (a.max(-1.0), b.min(GRID_SCREEN_PX));
+    let line = Stroke::new(1.0);
+    let (y0, y1) = clip(r.y0, r.y1);
+    let (x0, x1) = clip(r.x0, r.x1);
+    // Lines k = 1, 2, ... after the frame's low edge, from the first one on screen.
+    let lines = |lo: f64, hi: f64, from: f64| {
+        let first = ((from - lo) / step).ceil().max(1.0) as i64;
+        (first..).map(move |k| lo + k as f64 * step).take_while(move |v| *v < hi - 1e-6)
+    };
+    for x in lines(r.x0, x1.min(r.x1), x0) {
+        let px = x.round() + 0.5;
+        out.stroke(&line, Affine::IDENTITY, g.color, None, &Line::new((px, y0), (px, y1)));
+    }
+    for y in lines(r.y0, y1.min(r.y1), y0) {
+        let py = y.round() + 0.5;
+        out.stroke(&line, Affine::IDENTITY, g.color, None, &Line::new((x0, py), (x1, py)));
+    }
 }
 
 /// Corners and edge midpoints of `r`, clockwise from the top-left.
@@ -56,6 +155,33 @@ fn to_screen(view: &Viewport, r: Rect) -> Rect {
 pub fn build_overlay(overlay: &Overlay, view: &Viewport, out: &mut Scene) {
     let line = Stroke::new(1.0);
     let id = Affine::IDENTITY;
+    for g in &overlay.grids {
+        grid(out, view, g);
+    }
+    for g in &overlay.guides {
+        let t = view.to_affine();
+        let color = if g.active { GUIDE_ACTIVE } else { GUIDE_COLOR };
+        let l = match g.axis {
+            GuideAxis::X => {
+                let x = (t * Point::new(g.position, 0.0)).x.round() + 0.5;
+                Line::new((x, -GUIDE_REACH_PX), (x, GUIDE_REACH_PX))
+            }
+            GuideAxis::Y => {
+                let y = (t * Point::new(0.0, g.position)).y.round() + 0.5;
+                Line::new((-GUIDE_REACH_PX, y), (GUIDE_REACH_PX, y))
+            }
+        };
+        out.stroke(&line, id, color, None, &l);
+    }
+    for l in &overlay.snap_lines {
+        out.stroke(&line, id, SNAP_COLOR, None, &screen_line(view, *l));
+    }
+    for l in &overlay.gaps {
+        ticked(out, view, *l, SNAP_COLOR);
+    }
+    for l in &overlay.measures {
+        ticked(out, view, *l, MEASURE_COLOR);
+    }
     if let Some(m) = overlay.marquee {
         let r = to_screen(view, m);
         out.fill(Fill::NonZero, id, MARQUEE_FILL, None, &r);

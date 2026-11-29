@@ -11,3 +11,5 @@ kurbo.workspace = true
 vello.workspace = true
 pollster.workspace = true
 parley = "0.13"
+# Image decoding (fills) and JPEG export: only the four formats rf accepts, no threads.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

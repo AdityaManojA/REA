@@ -17,7 +17,7 @@ fn raw(size: Vec2, events: Vec<Event>) -> RawInput {
 }
 
 fn model(ed: &Editor) -> Model<'_> {
-    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None, entered: None }
+    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None, entered: None, marks: Default::default() }
 }
 
 fn frame_full(ctx: &egui::Context, m: &Model, size: Vec2, events: Vec<Event>) -> (FrameOut, egui::FullOutput) {
@@ -514,6 +514,8 @@ fn entered_group_is_outlined_on_the_canvas() {
 
 /// Text layout controls, corner radii and polygon/star fields of the properties panel.
 mod text_controls;
+mod view_menu;
+mod stroke_options;
 
 // ---- appearance: fill / stroke lists, layer opacity, blend ----
 

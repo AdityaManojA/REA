@@ -392,7 +392,7 @@ mod tests {
         let mut b = NewNode::new(NodeKind::RoundedRectangle, "b", Size::new(40.0, 20.0));
         b.transform = Affine::translate((100.0, 10.0));
         b.fills = vec![Paint::Solid(rgb(1.0, 0.0, 0.0))];
-        b.strokes = vec![Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 2.0 }];
+        b.strokes = vec![Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 2.0, ..Default::default() }];
         let b = doc.insert(root, 1, b).unwrap();
         let mut ed = Editor::new(doc);
         ed.click(Point::new(15.0, 15.0), 0.0, false);

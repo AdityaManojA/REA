@@ -19,7 +19,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Appearance | Fills and strokes (solid, linear, radial, angular gradients; up to 16 each), layer opacity, blend modes |
 | Text | Nine bundled font families, font picker, weight, italic, size, alignment, wrapping |
 | Interface | Toolbar, top bar, properties panel, layers list (select, hide, lock, rename) |
-| Files | Save and open `.rf`, PNG export, open a file passed on the command line |
+| Files | Save and open `.rf`, PNG/JPG/SVG export and export settings, image and SVG import, open a file passed on the command line |
 | Packaging | Icon, log file, software-graphics fallback, installer script, CI on Windows and Linux |
 
 ## Wave 1 — daily-use basics
@@ -46,13 +46,15 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 
 | Feature | Effort | Status |
 |---|---|---|
-| Snapping, smart guides, distance labels | M | Planned |
-| Rulers, user guides, layout grids | M | Planned |
-| Stroke options: inside/centre/outside, dashes, caps, joins, arrowheads, per-side | M | Planned |
-| Image import and image fills (fill, fit, crop, tile) | M | Planned |
-| SVG import as editable vectors; SVG export | M | Planned |
-| Export settings per node: scales, JPG, PDF | M | Planned |
-| Find and replace, quick-actions palette, local version snapshots | S | Planned |
+| Snapping, smart guides, distance labels | M | Done (snap to siblings, parent frame, guides, frame grid; equal spacing; Alt measurements; pixel grid) |
+| Rulers, user guides, layout grids | M | Done (uniform grids only; column and row grids planned) |
+| Stroke options: inside/centre/outside, dashes, caps, joins, miter limit | M | Done |
+| Arrowheads on lines and open paths (line, triangle, circle, square) | S | Done |
+| Per-side stroke widths on square-cornered rectangles | S | Done (not dashed) |
+| Image import and image fills (fill, fit, crop, tile) | M | Done (place, drop, paste; crop has no on-canvas handles yet) |
+| SVG import as editable vectors; SVG export | M | Done (text, clip paths, masks, filters, patterns skipped on import) |
+| Export settings per node: scales, JPG, PDF | M | Done except PDF |
+| Find and replace, quick-actions palette, local version snapshots | S | Done (plain text, no regex) |
 | Live MCP server inside the app (edits appear on the canvas) | M | Planned |
 
 ## Wave 3 — structure and vectors
@@ -81,7 +83,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Feature | Effort | Status |
 |---|---|---|
 | Inspect panel: sizes, spacing, colours, typography of the selection | M | Planned |
-| Copy as CSS; copy as SVG | S | Planned |
+| Copy as CSS; copy as SVG | S | Copy as SVG and PNG done; CSS planned |
 | Code export for a frame (HTML and CSS) | M | Planned |
 | Prototype links between frames with a click-through preview | L | Planned |
 

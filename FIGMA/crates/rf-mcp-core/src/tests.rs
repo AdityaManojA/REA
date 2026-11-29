@@ -138,7 +138,7 @@ fn create_rect_with_paint_in_artboard_is_one_step() {
     let n = info(&s, &c.id);
     assert_eq!(n.kind, "rect");
     assert_eq!(n.fills, ["#FF0000"]);
-    assert_eq!(n.strokes, [StrokeOut { color: "#000000".into(), width: 2.0 }]);
+    assert_eq!(n.strokes, [StrokeOut { color: "#000000".into(), width: 2.0, options: Default::default() }]);
     assert_eq!(n.corner_radius, Some([8.0; 4]));
     assert_eq!(s.doc_summary().undo_label.as_deref(), Some("create rect"));
     assert!(s.is_dirty());
@@ -704,7 +704,8 @@ fn scenario_card_with_buttons() {
             assert_eq!((one.width, one.height), (220, 96));
             // export inside the folder
             let e = s.export_png(&ExportPngParams { path: "card.png".into(), node: Some(ids[0].clone()), scale: None }).unwrap();
-            assert_eq!((e.width, e.height), (800, 440));
+            // The card's 1-wide centred stroke adds half a unit (1 px at 2x) on each side.
+            assert_eq!((e.width, e.height), (802, 442));
             assert!(s.path().parent().unwrap().join("card.png").exists());
         }
     }
@@ -849,3 +850,7 @@ fn render_shows_gradients_and_layer_opacity() {
 
 /// Frame, polygon and star creation and the text layout fields.
 mod shapes_text;
+/// Stroke options (align, caps, joins, dashes, arrowheads).
+mod strokes;
+/// Image fills from files, SVG import and export.
+mod images;

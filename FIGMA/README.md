@@ -10,7 +10,8 @@ New/Open/Save/Export, Undo/Redo, Edit menu, cursor X/Y and W×H while dragging o
 zoom − % + 100% Fit); right panel with **Properties** (align / distribute buttons, X Y W H, rotation, corner radius of rectangles (or each corner), polygon sides / star points and ratio; **Layer**
 opacity and blend mode; **Fill** and **Stroke** lists (up to 16 each, drawn bottom to top; +,
 remove, move up/down, eye, paint opacity, type Solid / Linear / Radial / Angular gradient,
-colour or gradient stops with offsets and angle, stroke width) and a row of fill swatches —
+colour or gradient stops with offsets and angle; stroke width, inside / centre / outside, caps, joins,
+dashes, arrowheads on lines and open paths, per-side widths on square-cornered rectangles) and a row of fill swatches —
 each one undo step per drag or typed value, "Mixed" across a multi-selection, where an edit to
 one item or property keeps the others per node; for one text node: a text field, font size, letter spacing, alignment incl. justify, line
 height (Auto / % / px), paragraph spacing, case, underline, strikethrough, vertical alignment and
@@ -22,7 +23,7 @@ in the field (Ctrl+C/X/V, Tab and Enter too); only Ctrl+S/O/N and Ctrl+Shift+S/E
 
 Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `rf-editor`
 (selection, drags, commands, undo), `rf-render` (document and overlay to vello, GPU),
-`rf-io` (`.rf` files, PNG encoding), `rf-app` (the `rf` window, input, UI, file dialogs).
+`rf-io` (`.rf` files, PNG/JPG encoding, SVG import and export), `rf-app` (the `rf` window, input, UI, file dialogs).
 
 ## Build and run on Windows 11
 
@@ -60,8 +61,15 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo |
 | Ctrl+S; Ctrl+Shift+S | Save (asks for a file the first time); Save As |
 | Ctrl+O; Ctrl+N | Open a `.rf` file; new document with one white 800×600 artboard |
-| Ctrl+Shift+E | Export PNG: all visible shapes at 2× on a transparent background, sides capped at 8192 px |
+| Ctrl+Shift+E (Export…) | Every layer with export settings (Properties → Export: PNG, JPG on white or SVG; scale 0.1–8, file suffix) into a folder; with none, all visible shapes as a 2× PNG on a transparent background. Sides capped at 8192 px |
+| Ctrl+Shift+K; Import…; drop files | Place PNG/JPEG/WebP/GIF (first frame) as image-filled rectangles (1 px = 1 unit, fit to 80% of the view) or SVG as editable layers, on the artboard under the pointer; one undo step |
+| Ctrl+K or Ctrl+/ | Quick actions: type to filter every command (shortcuts shown, unavailable ones greyed); arrows, Enter runs, Esc closes |
+| Ctrl+F | Find in text and (toggle) layer names, match case, whole word; Enter / Shift+Enter next / previous match (selected, scrolled into view); Replace, Replace all (one undo step) |
+| Ctrl+Alt+S; Version history (quick actions) | Save a named version to `<name>.rf-versions/` beside the file (plus an `auto` one at most every 10 min while unsaved, newest 20 kept); list (UTC times) to preview, restore (one undo step) or delete |
 | Arrow keys (Shift = ×10) | Nudge 1 world unit |
+| Move, resize, draw (hold Ctrl = no snapping) | Snap edges and centres to siblings, the parent frame, guides and its layout grid within 5 px (magenta lines; equal gaps in a row or column show their size), then to whole units |
+| Alt + hover with a selection | Red distances to the hovered layer or the parent frame |
+| Shift+R; drag out of a ruler; Ctrl+; ; Ctrl+' | Rulers (zero = the selection's artboard); a guide (drag it back or Delete when clicked to remove); show guides; show layout grids. View menu: these and snapping |
 | `1`–`9`, `0` | Layer opacity 10%–90%, 100% (fill colours: swatches in the Fill section) |
 | Middle drag, Space + drag | Pan (Space takes priority over tools) |
 | Wheel; Shift + wheel; touchpad scroll | Pan vertically; horizontally; both |
@@ -73,7 +81,8 @@ No = discard, Cancel = stay). File errors are shown in a dialog and leave the do
 `.rf` files are JSON: `{"format": "rf", "version": 1, "document": {...}}`. Files with another
 version are refused rather than guessed at; saves are atomic (temp file, then rename). The
 clipboard holds `{"format":"rf-clipboard","version":1,"nodes":[...]}` as text (works between
-windows), checked like a file (16 MB, 10,000 nodes); other text pastes as a text node when
+windows), checked like a file (64 MB with the images it uses, 10,000 nodes); a clipboard image
+pastes as an image layer and SVG text is imported; Edit → Copy as PNG (2×) / Copy as SVG. Other text pastes as a text node when
 nothing is selected or the Text tool is on (under 25 lines). One layer aligns to its container.
 
 An artboard is a frame directly under the document root: its empty area acts as canvas.
@@ -85,6 +94,12 @@ modes get the one their box behaved like).
 Layer opacity and blend modes apply to a node with its children as a whole; gradients live
 in the node's box and scale with it (no on-canvas gradient handles yet). Rotation is set per node about its own centre. Cursor coordinates show only while dragging.
 Resizing a group scales its contents (text too); layers cannot be dragged in the layers list.
+Guides (per document, in the file) and layout grids (uniform cells, per frame) are never exported;
+grid colour has no control yet, and a rotated frame's grid is drawn over its bounding box.
+Images are kept as their original bytes (base64 in the file, which may be up to 128 MB): at most 32 MB and
+16,384 px a side each, 256 MB decoded per document; drawn at most 4096 px a side. SVG import keeps paths, groups,
+transforms, solid/linear/radial paints, strokes, opacity, blend modes and embedded images, and lists what it skips
+(text, clip paths, masks, filters, patterns; no files or URLs are read). SVG export writes angular gradients as one colour, strokes centred, no fonts.
 
 ## Releasing
 
@@ -107,10 +122,10 @@ The app logs to `%LOCALAPPDATA%\rf\rf.log` (release builds have no console windo
 
 ## Not verified
 
-- File dialogs, the unsaved-changes prompt and PNG export have not been run on Windows
+- File dialogs, the unsaved-changes prompt, PNG/JPG/SVG export, drag-and-drop and clipboard images have not been run on Windows
   (only the logic and the offscreen render are tested, on Linux).
 - The system clipboard, Alt key handling (Windows may treat Alt as the menu key) and the
-  `[` `]` `=` `-` keys on non-US layouts are untested.
+  `[` `]` `=` `-` keys on non-US layouts are untested; so are Ctrl+/ and Ctrl+Alt+S (AltGr).
 - On-screen editing, the UI panels and the text tool have not been seen: developed headless
   on Linux. Input, layout, clicks, typing, focus and one off-screen egui-wgpu frame are
   tested without a window. Font discovery on Windows (system sans-serif) is untested.

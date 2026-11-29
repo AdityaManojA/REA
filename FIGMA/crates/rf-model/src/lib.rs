@@ -2,7 +2,7 @@
 
 use kurbo::{Affine, BezPath, Ellipse, Point, RoundedRect, RoundedRectRadii, Shape, Size};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::fmt;
 
@@ -39,18 +39,25 @@ pub struct Color {
     pub a: f32,
 }
 
+mod image;
+pub use image::{
+    base64_decode, base64_encode, decoded_total, ExportFormat, ExportSetting, ImageBlob, ImageError, ImageFormat, ImageId,
+    ImagePaint, ImageScaleMode, MAX_DECODED_BYTES, MAX_EXPORT_SCALE, MAX_EXPORT_SETTINGS, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
+    MAX_SUFFIX_CHARS, MAX_TILE_SCALE, MIN_EXPORT_SCALE, MIN_TILE_SCALE,
+};
 mod paint;
 pub use paint::{
     valid_opacity, BlendMode, Gradient, GradientStop, Paint, PaintKind, MAX_GRADIENT_STOPS, MAX_PAINTS,
     MIN_GRADIENT_STOPS,
 };
 
-/// A stroke along the node's outline; its paint carries its own opacity and visibility.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Stroke {
-    pub paint: Paint,
-    pub width: f64,
-}
+mod stroke;
+pub use stroke::{
+    effective_align, format_dashes, is_open_path, parse_dashes, stroke_contains, stroke_outline, stroke_parts,
+    strokes_bounds, supports_sides, valid_dashes, ArrowHead, Stroke, StrokeAlign, StrokeCap, StrokeClip, StrokeJoin,
+    StrokeParts, StrokeSides, DEFAULT_MITER_LIMIT, MAX_DASHES, MAX_MITER_LIMIT, MAX_STROKE_LENGTH, MIN_DASHES,
+    MIN_MITER_LIMIT,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NodeProps {
@@ -295,6 +302,21 @@ pub struct Node {
     /// How the node (with its children) blends with what is below it.
     #[serde(default, skip_serializing_if = "paint::is_normal")]
     pub blend_mode: BlendMode,
+    /// Files to write when the node is exported. Files written before this field existed
+    /// load with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub export_settings: Vec<ExportSetting>,
+    /// Frames only: a uniform grid drawn over the frame while editing (never exported).
+    /// Files written before this field existed load with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_grid: Option<LayoutGrid>,
+}
+
+impl Node {
+    /// Images used by the node's fills and strokes.
+    pub fn image_refs(&self) -> impl Iterator<Item = &ImageId> {
+        self.fills.iter().chain(self.strokes.iter().map(|s| &s.paint)).filter_map(|p| p.image().map(|i| &i.image))
+    }
 }
 
 /// Caller-supplied fields of a node; the document assigns id, parent and children.
@@ -371,10 +393,18 @@ struct DocumentRepr {
     nodes: Vec<Node>,
     next_seq: u32,
     session: u32,
+    /// Files written before guides existed load with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guides: Vec<Guide>,
+    /// Only the images some node uses are written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    images: BTreeMap<ImageId, ImageBlob>,
 }
 
 impl From<Document> for DocumentRepr {
     fn from(d: Document) -> Self {
+        let used: BTreeSet<&ImageId> = d.nodes.values().flat_map(Node::image_refs).collect();
+        let images = d.images.iter().filter(|(id, _)| used.contains(id)).map(|(k, v)| (k.clone(), v.clone())).collect();
         let mut nodes: Vec<Node> = d.nodes.into_values().collect();
         nodes.sort_by_key(|n| n.id);
         DocumentRepr {
@@ -382,6 +412,8 @@ impl From<Document> for DocumentRepr {
             nodes,
             next_seq: d.next_seq,
             session: d.session,
+            guides: d.guides,
+            images,
         }
     }
 }
@@ -393,8 +425,52 @@ impl From<DocumentRepr> for Document {
             nodes: r.nodes.into_iter().map(|n| (n.id, n)).collect(),
             next_seq: r.next_seq,
             session: r.session,
+            guides: r.guides.into_iter().filter(|g| g.position.is_finite()).collect(),
+            images: r.images,
         }
     }
+}
+
+/// Inclusive cell-size range of a layout grid, world units.
+pub const MIN_GRID_CELL: f64 = 1.0;
+pub const MAX_GRID_CELL: f64 = 10_000.0;
+
+/// A uniform layout grid on a frame: square cells of `cell` world units from the frame's
+/// top-left corner, drawn in `color`. An editing aid: never exported or rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LayoutGrid {
+    pub cell: f64,
+    pub color: Color,
+}
+
+impl Default for LayoutGrid {
+    /// 10-unit cells in translucent red.
+    fn default() -> Self {
+        LayoutGrid { cell: 10.0, color: Color { r: 1.0, g: 0.0, b: 0.0, a: 0.1 } }
+    }
+}
+
+impl LayoutGrid {
+    pub fn is_valid(&self) -> bool {
+        let c = self.color;
+        (MIN_GRID_CELL..=MAX_GRID_CELL).contains(&self.cell) && [c.r, c.g, c.b, c.a].iter().all(|v| (0.0..=1.0).contains(v))
+    }
+}
+
+/// Which way a ruler guide runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GuideAxis {
+    /// A vertical line at x = `position` (dragged out of the left ruler).
+    X,
+    /// A horizontal line at y = `position` (dragged out of the top ruler).
+    Y,
+}
+
+/// A user guide: an infinite line in world coordinates. Editing aid only: never exported.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Guide {
+    pub axis: GuideAxis,
+    pub position: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -404,6 +480,10 @@ pub struct Document {
     nodes: HashMap<NodeId, Node>,
     next_seq: u32,
     session: u32,
+    guides: Vec<Guide>,
+    /// Content-addressed image blobs. Blobs no node uses stay in memory (undo may bring their
+    /// nodes back) but are not written to files.
+    images: BTreeMap<ImageId, ImageBlob>,
 }
 
 impl Document {
@@ -419,6 +499,8 @@ impl Document {
             nodes,
             next_seq: 1,
             session,
+            guides: Vec::new(),
+            images: BTreeMap::new(),
         }
     }
 
@@ -438,11 +520,53 @@ impl Document {
             locked: false,
             opacity: 1.0,
             blend_mode: BlendMode::Normal,
+            export_settings: Vec::new(),
+            layout_grid: None,
         }
+    }
+
+    /// The document's image blobs.
+    pub fn images(&self) -> &BTreeMap<ImageId, ImageBlob> {
+        &self.images
+    }
+
+    pub fn image(&self, id: &ImageId) -> Option<&ImageBlob> {
+        self.images.get(id)
+    }
+
+    /// Stores `blob` under the hash of its bytes (an image already present is not stored
+    /// twice) after `ImageBlob::check`; refuses a new image that would take the decoded total
+    /// over `MAX_DECODED_BYTES`.
+    pub fn add_image(&mut self, blob: ImageBlob) -> Result<ImageId, ImageError> {
+        blob.check()?;
+        let id = ImageId::of(&blob.bytes);
+        if !self.images.contains_key(&id) {
+            if decoded_total(&self.images) + blob.decoded_bytes() > MAX_DECODED_BYTES {
+                return Err(ImageError::DocumentFull);
+            }
+            self.images.insert(id.clone(), blob);
+        }
+        Ok(id)
+    }
+
+    /// Drops the blobs no node uses.
+    pub fn drop_unused_images(&mut self) {
+        let used: BTreeSet<ImageId> = self.nodes.values().flat_map(Node::image_refs).cloned().collect();
+        self.images.retain(|id, _| used.contains(id));
     }
 
     pub fn root(&self) -> NodeId {
         self.root
+    }
+
+    /// The document's ruler guides, in the order they were added.
+    pub fn guides(&self) -> &[Guide] {
+        &self.guides
+    }
+
+    /// Replaces the ruler guides; guides at a non-finite position are dropped.
+    pub fn set_guides(&mut self, guides: Vec<Guide>) {
+        self.guides = guides.into_iter().filter(|g| g.position.is_finite()).collect();
     }
 
     pub fn get(&self, id: NodeId) -> Option<&Node> {
@@ -891,5 +1015,25 @@ mod tests {
         let id = d.insert(d.root(), 0, n).unwrap();
         let bb = local_path(d.get(id).unwrap()).bounding_box();
         assert_eq!((bb.x0, bb.y0, bb.x1, bb.y1), (0.0, 0.0, 30.0, 12.0));
+    }
+
+    #[test]
+    fn guides_round_trip_and_old_documents_have_none() {
+        let mut d = Document::new(1);
+        assert!(d.guides().is_empty());
+        let plain = serde_json::to_string(&d).unwrap();
+        assert!(!plain.contains("guides"), "no guides: the file is unchanged");
+        d.set_guides(vec![
+            Guide { axis: GuideAxis::X, position: 12.5 },
+            Guide { axis: GuideAxis::Y, position: -3.0 },
+            Guide { axis: GuideAxis::Y, position: f64::NAN },
+        ]);
+        assert_eq!(d.guides().len(), 2, "a non-finite guide is dropped");
+        let back: Document = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back, d);
+        assert_eq!(back.guides()[1], Guide { axis: GuideAxis::Y, position: -3.0 });
+        // A document written before guides existed.
+        let old: Document = serde_json::from_str(&plain).unwrap();
+        assert!(old.guides().is_empty());
     }
 }

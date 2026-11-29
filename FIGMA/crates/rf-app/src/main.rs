@@ -9,14 +9,23 @@
 #[macro_use]
 mod logging;
 
+mod app_panels;
 mod appearance;
+#[cfg(test)]
+mod appearance_stroke_tests;
 mod canvas;
 mod clip;
 mod export;
 mod files;
+mod import;
+mod io_app;
+mod find;
 mod input;
 mod layers;
+mod palette;
 mod props;
+mod snapshots;
+mod rulers;
 mod text;
 mod ui;
 
@@ -72,7 +81,13 @@ struct App {
     path: Option<PathBuf>,
     /// Set when a blocking dialog ran during this event; see `after_dialogs`.
     dialog_shown: bool,
+    /// Top-bar and title name of an untitled preview of a version.
+    untitled: Option<String>,
+    /// When the last automatic version snapshot was due (see `snapshots::auto_due`).
+    last_auto: Instant,
     clipboard: clip::Clipboard,
+    /// Files dropped on the window, imported together after the event batch.
+    dropped: Vec<PathBuf>,
 }
 
 impl App {
@@ -92,9 +107,12 @@ impl App {
             error: None,
             modifiers: ModifiersState::empty(),
             title: String::new(),
+            untitled: None,
+            last_auto: Instant::now(),
             path: None,
             dialog_shown: false,
             clipboard: clip::Clipboard::new(),
+            dropped: Vec::new(),
         }
     }
 
@@ -185,6 +203,7 @@ impl App {
         self.input.view = canvas::initial_view(self.canvas);
         self.input.tool = input::Tool::Select;
         self.path = path;
+        self.untitled = None;
     }
 
     fn open(&mut self) {
@@ -230,7 +249,7 @@ impl App {
                     self.install(files::new_document(), None);
                 }
             }
-            FileAction::ExportPng => self.export_png(),
+            FileAction::ExportPng => self.export_settings_or_png(),
         }
     }
 
@@ -284,6 +303,10 @@ impl App {
             Action::TextStyle { id, edit, dragging } => self.props.set_text_style(ed, id, edit, dragging),
             Action::Geometry { field, value, dragging } => self.props.set_geometry(ed, field, value, dragging),
             Action::Paint { edit, dragging } => self.props.set_paint(ed, edit, dragging),
+            Action::View(t) => self.input.toggle(t),
+            Action::Panel(a) => return self.panel(a),
+            Action::SetGrid { id, grid } => _ = ed.set_layout_grid(id, grid),
+            Action::Io(cmd) => return self.run_io(cmd),
             Action::EndGesture => {
                 let active = self.props.is_active();
                 self.props.end(ed);
@@ -301,6 +324,7 @@ impl App {
         let place = clip::Place {
             pointer: over_canvas.then(|| view.screen_to_world(cursor)),
             centre: view.screen_to_world(self.canvas.center()),
+            view: self.visible_world(),
         };
         match c {
             AppCommand::Copy => _ = clip::copy(&mut self.input, &mut self.clipboard, false),
@@ -316,36 +340,47 @@ impl App {
     }
 
     fn render(&mut self, event_loop: &ActiveEventLoop) {
+        let (doc_name, doc_title) = (self.doc_name(), self.window_title());
         let (Some(renderer), Some(gui), Some(window)) = (&mut self.renderer, &mut self.gui, &self.window) else {
             return;
         };
         self.props.sync(&self.input.editor);
         let focus_text = std::mem::take(&mut self.input.focus_text);
+        let (overlay, labels) = self.input.overlay_and_labels();
+        let marks = rulers::Marks {
+            view: self.input.view,
+            opts: self.input.opts,
+            origin: self.input.ruler_origin(),
+            selection: self.input.editor.selection_bounds(),
+            labels,
+        };
         let model = ui::Model {
             editor: &self.input.editor,
             tool: self.input.tool,
             zoom: self.input.view.zoom,
-            file_name: files::display_name(self.path.as_deref()),
+            file_name: doc_name,
             dirty: self.input.editor.is_dirty(),
             focus_text,
             status: self.input.status(),
             entered: self.input.scope_bounds().map(|b| self.input.view.to_affine().transform_rect_bbox(b)),
+            marks,
         };
         let (frame, repaint) = gui.run(window, &model);
         if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
             self.input.view = canvas::reanchor(self.input.view, self.canvas, frame.canvas);
             self.canvas = frame.canvas;
         }
+        self.input.canvas = self.canvas;
         let view = self.input.view;
         let physical = Viewport { pan: view.pan * self.scale, zoom: view.zoom * self.scale };
         self.scene.reset();
         build_scene(self.input.editor.doc(), &physical, &mut self.scene);
-        build_overlay(&self.input.overlay(), &physical, &mut self.scene);
+        build_overlay(&overlay, &physical, &mut self.scene);
         let drawn = renderer.render_with(&self.scene, ui::CANVAS, |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
         if let Err(e) = drawn {
             return self.fail(event_loop, e.to_string());
         }
-        let title = files::window_title(self.path.as_deref(), self.input.editor.is_dirty());
+        let title = doc_title;
         if title != self.title {
             window.set_title(&title);
             self.title = title;
@@ -441,6 +476,10 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.flush_drops() {
+            self.after_dialogs();
+            self.redraw();
+        }
         match self.repaint_at {
             Some(t) if t <= Instant::now() => {
                 self.repaint_at = None;
@@ -506,6 +545,14 @@ impl ApplicationHandler for App {
                 } else {
                     match key_in(&event.logical_key) {
                         Some(k) if pressed && !self.route(Routed::Key(k, self.mods())) => false,
+                        Some(k) if pressed && palette::shortcut(k, self.mods()).is_some() => match palette::shortcut(k, self.mods()) {
+                            Some(a) if !event.repeat => self.apply(Action::Panel(a)),
+                            _ => false,
+                        },
+                        Some(k) if pressed && files::io_shortcut(k, self.mods()).is_some() => {
+                            // One press opens one dialog.
+                            !event.repeat && files::io_shortcut(k, self.mods()).is_some_and(|c| self.run_io(c))
+                        }
                         Some(k) if pressed => match (file_action(k, self.mods()), app_command(k, self.mods())) {
                             // Held keys repeat; one press must open one dialog.
                             (Some(_), _) if event.repeat => false,
@@ -553,8 +600,13 @@ impl ApplicationHandler for App {
                 self.input.wheel(d, self.modifiers.control_key())
             }
             WindowEvent::PinchGesture { delta, .. } if self.route(Routed::Wheel) => self.input.pinch(delta),
+            WindowEvent::DroppedFile(path) => {
+                self.drop_file(path);
+                false
+            }
             _ => false,
         };
+        self.auto_snapshot();
         let after_dialog = self.after_dialogs();
         if changed || after_dialog || ui_repaint {
             self.redraw();

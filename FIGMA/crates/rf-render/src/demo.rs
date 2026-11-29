@@ -8,7 +8,7 @@ fn solid(r: f32, g: f32, b: f32) -> Paint {
 }
 
 fn stroke(r: f32, g: f32, b: f32, width: f64) -> Stroke {
-    Stroke { paint: solid(r, g, b), width }
+    Stroke { paint: solid(r, g, b), width, ..Default::default() }
 }
 
 fn add(doc: &mut Document, parent: NodeId, node: NewNode) -> NodeId {

@@ -72,7 +72,7 @@ mod tests {
         let e = doc.insert(a, 1, e).unwrap();
         let mut b = NewNode::new(NodeKind::Frame, "B", Size::new(100.0, 100.0));
         b.transform = Affine::translate((300.0, 0.0));
-        b.strokes = vec![Stroke { paint: fill(), width: 1.0 }];
+        b.strokes = vec![Stroke { paint: fill(), width: 1.0, ..Default::default() }];
         let b = doc.insert(root, 1, b).unwrap();
         (doc, [a, r, e, b])
     }

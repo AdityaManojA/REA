@@ -1,9 +1,10 @@
 //! Copy, cut and paste of layers through the system clipboard. The payload is the JSON text
 //! of `rf_io::clipboard_to_string`, so it also works between two running windows; an
 //! in-process copy is kept for when the system clipboard is unavailable (and for tests,
-//! which never touch the real one). Plain text that is not rf data becomes a text node.
+//! which never touch the real one). Plain text that is not rf data becomes a text node;
+//! an image on the clipboard becomes an image-filled rectangle; SVG markup is imported.
 
-use kurbo::{Point, Vec2};
+use kurbo::{Point, Rect, Vec2};
 use rf_model::{TextProps, MAX_TEXT_CHARS};
 use rf_render::measure_text;
 
@@ -18,6 +19,14 @@ pub trait SystemClipboard {
     fn get_text(&mut self) -> Option<String>;
     /// True when the text was placed.
     fn set_text(&mut self, text: &str) -> bool;
+    /// The clipboard's image as straight-alpha RGBA8 (width, height, pixels), if it holds one.
+    fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+    /// True when the image was placed.
+    fn set_image(&mut self, _width: u32, _height: u32, _rgba: &[u8]) -> bool {
+        false
+    }
 }
 
 #[cfg(not(test))]
@@ -31,6 +40,20 @@ impl SystemClipboard for Os {
 
     fn set_text(&mut self, text: &str) -> bool {
         self.0.set_text(text).is_ok()
+    }
+
+    fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        let img = self.0.get_image().ok()?;
+        let (w, h) = (u32::try_from(img.width).ok()?, u32::try_from(img.height).ok()?);
+        // Untrusted: refuse sizes the document could not hold before copying the pixels.
+        let max = rf_model::MAX_IMAGE_SIDE;
+        (w > 0 && h > 0 && w <= max && h <= max && img.bytes.len() as u64 == u64::from(w) * u64::from(h) * 4)
+            .then(|| (w, h, img.bytes.into_owned()))
+    }
+
+    fn set_image(&mut self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        let img = arboard::ImageData { width: width as usize, height: height as usize, bytes: rgba.into() };
+        self.0.set_image(img).is_ok()
     }
 }
 
@@ -75,6 +98,19 @@ impl Clipboard {
             _ => self.local.clone(),
         }
     }
+
+    /// The system clipboard's image (never the in-process copy, which holds only text).
+    pub fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        match &mut self.system {
+            Some(s) if !self.local_newer => s.get_image(),
+            _ => None,
+        }
+    }
+
+    /// Places an image on the system clipboard; false when there is none or it refused.
+    pub fn set_image(&mut self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        self.system.as_mut().is_some_and(|s| s.set_image(width, height, rgba))
+    }
 }
 
 /// Where a paste goes (world space).
@@ -84,6 +120,8 @@ pub struct Place {
     pub pointer: Option<Point>,
     /// The centre of the visible canvas: for pasted text when the pointer is elsewhere.
     pub centre: Point,
+    /// The visible canvas: pasted images larger than 80% of it are scaled down.
+    pub view: Rect,
 }
 
 /// Copies the selection to the clipboard (`cut`: then deletes it, one undo step). True when
@@ -110,7 +148,8 @@ pub fn copy(input: &mut Input, cb: &mut Clipboard, cut: bool) -> bool {
 /// when something visible changed.
 pub fn paste(input: &mut Input, cb: &mut Clipboard, in_place: bool, place: Place) -> bool {
     input.end_text_edit();
-    let Some(text) = cb.get() else { return false };
+    let at = place.pointer.unwrap_or(place.centre);
+    let Some(text) = cb.get() else { return paste_image(input, cb, at, place.view) };
     match rf_io::clipboard_from_str(&text) {
         Ok(Some(clip)) => {
             let centre = clip
@@ -130,8 +169,68 @@ pub fn paste(input: &mut Input, cb: &mut Clipboard, in_place: bool, place: Place
             input.notice = Some(format!("Clipboard data not pasted: {e}"));
             true
         }
-        Ok(None) => paste_text(input, &text, place),
+        Ok(None) => {
+            if paste_image(input, cb, at, place.view) {
+                return true;
+            }
+            match crate::import::paste_svg(input, &text, at) {
+                Some(report) => {
+                    input.notice = report.notice();
+                    true
+                }
+                None => paste_text(input, &text, place),
+            }
+        }
     }
+}
+
+/// Pastes the clipboard's image, if it holds one; true when it did (or explained why not).
+fn paste_image(input: &mut Input, cb: &mut Clipboard, at: Point, view: Rect) -> bool {
+    let Some((w, h, rgba)) = cb.get_image() else { return false };
+    let report = crate::import::paste_pixels(input, w, h, &rgba, at, view);
+    input.notice = report.notice();
+    true
+}
+
+/// The selected nodes without those inside another selected node.
+fn top_selection(input: &Input) -> Vec<rf_model::NodeId> {
+    let doc = input.editor.doc();
+    let sel = input.editor.selection();
+    let inside = |id: rf_model::NodeId| {
+        let mut cur = doc.get(id).and_then(|n| n.parent);
+        while let Some(p) = cur {
+            if sel.contains(&p) {
+                return true;
+            }
+            cur = doc.get(p).and_then(|n| n.parent);
+        }
+        false
+    };
+    sel.iter().copied().filter(|id| !inside(*id)).collect()
+}
+
+/// Copies the selection as SVG text (`svg`) or as a 2× PNG image. True when something was
+/// copied or a notice explains why not.
+pub fn copy_as(input: &mut Input, cb: &mut Clipboard, svg: bool, backend: rf_render::BackendChoice) -> bool {
+    input.end_text_edit();
+    let ids = top_selection(input);
+    if ids.is_empty() {
+        return false;
+    }
+    let doc = input.editor.doc();
+    if svg {
+        match rf_io::export_svg(doc, &ids, 1.0) {
+            Ok(text) => cb.set(text),
+            Err(e) => input.notice = Some(format!("Could not copy as SVG: {e}")),
+        }
+        return true;
+    }
+    match crate::export::render_nodes(doc, &ids, 2.0, backend) {
+        Ok(img) if cb.set_image(img.width, img.height, &img.rgba) => {}
+        Ok(_) => input.notice = Some("Could not copy as PNG: the clipboard refused the image".into()),
+        Err(e) => input.notice = Some(format!("Could not copy as PNG: {e}")),
+    }
+    true
 }
 
 /// Plain text becomes a new text node (24 px, auto width) centred on the pointer (else the
@@ -212,7 +311,7 @@ mod tests {
         (Input::new(Editor::new(doc), Viewport { pan: Vec2::ZERO, zoom: 1.0 }), a)
     }
 
-    const NOWHERE: Place = Place { pointer: None, centre: Point::new(400.0, 300.0) };
+    const NOWHERE: Place = Place { pointer: None, centre: Point::new(400.0, 300.0), view: Rect::new(0.0, 0.0, 800.0, 600.0) };
 
     fn bounds(i: &Input, id: rf_model::NodeId) -> Rect {
         node_bounds(i.editor.doc(), id).unwrap()

@@ -137,7 +137,7 @@ fn gradient_stroke() {
     let root = doc.root();
     let id = rect(&mut doc, root, 10.0, 10.0, 80.0, 80.0, vec![]);
     let g = Gradient::new(PaintKind::Linear, stops(rgb(255, 0, 0), rgb(0, 0, 255)));
-    doc.get_mut(id).unwrap().strokes = vec![Stroke { paint: Paint::LinearGradient(g), width: 8.0 }];
+    doc.get_mut(id).unwrap().strokes = vec![Stroke { paint: Paint::LinearGradient(g), width: 8.0, ..Default::default() }];
     let Some(p) = render(&doc) else { return };
     let (l, r) = (px(&p, 10, 50), px(&p, 90, 50));
     assert!(l[0] > 220 && l[2] < 40, "left side red: {l:?}");

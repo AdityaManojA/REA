@@ -47,6 +47,7 @@ fn click_selects() {
 #[test]
 fn drag_moves_with_one_undo_step() {
     let (mut i, a, _) = setup();
+    i.opts.snap_objects = false; // b's centre line is 5 px away; snapping has its own tests
     drag(&mut i, (120.0, 120.0), (150.0, 140.0), NONE);
     assert_eq!(i.editor.selection(), &[a]);
     assert_eq!(origin(&i, a), Point::new(130.0, 120.0));
@@ -537,6 +538,7 @@ fn tab_cycles_siblings_in_layers_list_order() {
 #[test]
 fn alt_drag_duplicates_and_is_one_undo_step() {
     let (mut i, a, _) = setup();
+    i.opts.snap_objects = false; // b's centre line is 5 px away; snapping has its own tests
     let before = i.editor.doc().len();
     drag(&mut i, (120.0, 120.0), (150.0, 140.0), ALT);
     assert_eq!(i.editor.doc().len(), before + 1);
@@ -669,3 +671,4 @@ fn command_keys_map_without_collisions() {
 
 /// Frame, polygon and star tools; Shift and Alt while drawing shapes.
 mod shape_tools;
+mod snapping;

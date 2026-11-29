@@ -2,11 +2,15 @@
 //! `render_offscreen` returns straight (non-premultiplied) alpha, which is what
 //! `rf_io::write_png` wants, so pixels pass through unchanged (proved by the
 //! `offscreen_output_is_straight_alpha` test in rf-render).
+//!
+//! Export settings: nodes carry `ExportSetting`s (PNG, JPG or SVG at a scale, with a file
+//! name suffix); `export_nodes` writes one file per setting.
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use kurbo::{Rect, Vec2};
-use rf_model::Document;
+use rf_model::{Document, ExportFormat, ExportSetting, NodeId};
 use rf_render::{build_scene, render_offscreen, BackendChoice, RenderError};
 use rf_scene::Viewport;
 use vello::peniko::Color;
@@ -54,18 +58,29 @@ impl Export {
 
 /// Pixel size and scale for exporting `bounds`: 2×, reduced so neither side exceeds
 /// `MAX_SIDE`; each side is at least 1 px (a lone horizontal line has zero height).
+#[cfg(test)]
 fn export_size(bounds: Rect) -> (u32, u32, f64) {
+    export_size_at(bounds, SCALE)
+}
+
+/// `export_size` at `scale` instead of 2×.
+fn export_size_at(bounds: Rect, scale: f64) -> (u32, u32, f64) {
     let (w, h) = (bounds.width(), bounds.height());
-    let scale = SCALE.min(f64::from(MAX_SIDE) / w).min(f64::from(MAX_SIDE) / h);
+    let scale = scale.min(f64::from(MAX_SIDE) / w).min(f64::from(MAX_SIDE) / h);
     let px = |len: f64| ((len * scale).round() as u32).clamp(1, MAX_SIDE);
     (px(w), px(h), scale)
 }
 
 pub fn render_export(doc: &Document, backend: BackendChoice) -> Result<Export, ExportError> {
+    render_at(doc, SCALE, backend)
+}
+
+/// `doc`'s export bounds at `scale`, reduced so neither side exceeds `MAX_SIDE`.
+fn render_at(doc: &Document, scale: f64, backend: BackendChoice) -> Result<Export, ExportError> {
     let bounds = rf_io::export_bounds(doc)
         .filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
         .ok_or(ExportError::Nothing)?;
-    let (width, height, scale) = export_size(bounds);
+    let (width, height, scale) = export_size_at(bounds, scale);
     let view = Viewport { pan: Vec2::new(-bounds.x0 * scale, -bounds.y0 * scale), zoom: scale };
     let mut scene = Scene::new();
     build_scene(doc, &view, &mut scene);
@@ -73,6 +88,89 @@ pub fn render_export(doc: &Document, backend: BackendChoice) -> Result<Export, E
     let rgba = render_offscreen(backend, &scene, width, height, clear).map_err(ExportError::Render)?;
     Ok(Export { width, height, scale, rgba })
 }
+
+/// The subtrees of `ids` alone (top nodes in world space, with their images), as copied to
+/// the clipboard: what a node export draws. `None` when none of them exists.
+pub fn isolate(doc: &Document, ids: &[NodeId]) -> Option<Document> {
+    let mut ed = rf_editor::Editor::new(doc.clone());
+    ed.select_ids(ids, false);
+    ed.copy_selection()
+}
+
+/// The selection (or the whole document when `ids` is empty) as PNG pixels at `scale`.
+pub fn render_nodes(doc: &Document, ids: &[NodeId], scale: f64, backend: BackendChoice) -> Result<Export, ExportError> {
+    if ids.is_empty() {
+        return render_at(doc, scale, backend);
+    }
+    render_at(&isolate(doc, ids).ok_or(ExportError::Nothing)?, scale, backend)
+}
+
+/// File contents for one export setting of `id`.
+pub fn encode_node(doc: &Document, id: NodeId, setting: &ExportSetting, backend: BackendChoice) -> Result<Vec<u8>, String> {
+    match setting.format {
+        ExportFormat::Svg => rf_io::export_svg(doc, &[id], setting.scale).map(String::into_bytes).map_err(|e| e.to_string()),
+        ExportFormat::Png | ExportFormat::Jpg => {
+            let img = render_nodes(doc, &[id], setting.scale, backend).map_err(|e| e.to_string())?;
+            let enc = match setting.format {
+                ExportFormat::Jpg => rf_io::encode_jpeg(img.width, img.height, &img.rgba, 90),
+                _ => rf_io::encode_png(img.width, img.height, &img.rgba),
+            };
+            enc.map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// A node name usable as a file name: path separators, reserved and control characters
+/// become `_`, at most 100 characters, "Untitled" when empty.
+pub fn safe_file_stem(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).take(100).collect();
+    let s = s.trim().trim_end_matches('.').trim();
+    if s.is_empty() { "Untitled".into() } else { s.to_string() }
+}
+
+/// `<name><suffix>.<ext>`; an empty suffix at a scale other than 1 becomes `@<scale>x`.
+pub fn export_file_name(name: &str, setting: &ExportSetting) -> String {
+    let suffix = if setting.suffix.is_empty() && setting.scale != 1.0 {
+        format!("@{}x", (setting.scale * 100.0).round() / 100.0)
+    } else {
+        setting.suffix.clone()
+    };
+    format!("{}{suffix}.{}", safe_file_stem(name), setting.format.ext())
+}
+
+/// Visible nodes that have export settings, back to front.
+pub fn nodes_with_settings(doc: &Document) -> Vec<NodeId> {
+    rf_scene::draw_order(doc).into_iter().filter(|id| doc.get(*id).is_some_and(|n| !n.export_settings.is_empty())).collect()
+}
+
+/// Writes every export setting of every node in `ids` into `folder`; names used twice get
+/// " 2", " 3"… Returns the files written and one line per failure.
+pub fn export_nodes(doc: &Document, ids: &[NodeId], folder: &Path, backend: BackendChoice) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut written, mut failed) = (Vec::new(), Vec::new());
+    let mut used = std::collections::HashSet::new();
+    for &id in ids {
+        let Some(n) = doc.get(id) else { continue };
+        for setting in &n.export_settings {
+            let mut name = export_file_name(&n.name, setting);
+            let mut k = 2;
+            while !used.insert(name.to_lowercase()) {
+                let stem = export_file_name(&format!("{} {k}", n.name), setting);
+                name = stem;
+                k += 1;
+            }
+            let path = folder.join(&name);
+            match encode_node(doc, id, setting, backend).and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string())) {
+                Ok(()) => written.push(path),
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
+        }
+    }
+    (written, failed)
+}
+
+#[cfg(test)]
+#[path = "export_tests.rs"]
+mod settings_tests;
 
 #[cfg(test)]
 mod tests {

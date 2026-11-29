@@ -4,6 +4,7 @@
 
 use rf_editor::Editor;
 use rf_model::{BlendMode, Color, GradientStop, Paint, PaintKind, Stroke, MAX_GRADIENT_STOPS, MAX_PAINTS, MIN_GRADIENT_STOPS};
+use rf_model::{is_open_path, supports_sides, ArrowHead, StrokeAlign, StrokeCap, StrokeJoin, StrokeSides, MAX_DASHES, MAX_MITER_LIMIT, MIN_MITER_LIMIT};
 
 use crate::props::{common, Value, DEFAULT_STROKE_WIDTH};
 
@@ -31,6 +32,51 @@ pub struct Item {
     pub angle: Value<f64>,
     /// Strokes only.
     pub width: Value<f64>,
+    /// Strokes only.
+    pub stroke: Option<StrokeOptions>,
+}
+
+/// One stroke row's options across the selection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrokeOptions {
+    pub align: Value<StrokeAlign>,
+    pub cap: Value<StrokeCap>,
+    pub join: Value<StrokeJoin>,
+    pub miter_limit: Value<f64>,
+    /// Empty = solid.
+    pub dashes: Value<Vec<f64>>,
+    pub start_arrow: Value<ArrowHead>,
+    pub end_arrow: Value<ArrowHead>,
+    pub sides: Value<Option<StrokeSides>>,
+}
+
+/// A dash pattern that fits in a `Copy` edit: the first `len` entries of `values`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dashes {
+    values: [f64; MAX_DASHES],
+    len: usize,
+}
+
+impl Dashes {
+    /// `None` when `d` has more than `MAX_DASHES` entries.
+    pub fn new(d: &[f64]) -> Option<Self> {
+        let mut values = [0.0; MAX_DASHES];
+        values.get_mut(..d.len())?.copy_from_slice(d);
+        Some(Dashes { values, len: d.len() })
+    }
+
+    pub fn as_slice(&self) -> &[f64] {
+        &self.values[..self.len]
+    }
+}
+
+/// A side of a per-side stroke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
 }
 
 /// A fill or stroke list across the selection.
@@ -57,6 +103,10 @@ pub struct Appearance {
     pub strokes: List,
     pub opacity: Value<f32>,
     pub blend: Value<BlendMode>,
+    /// Every selected node is a line or open path: strokes are centred and may have arrowheads.
+    pub open_paths: bool,
+    /// Every selected node is a rectangle with square corners: strokes may have per-side widths.
+    pub per_side: bool,
 }
 
 /// A change to one fill or stroke, applied to that item of every selected node.
@@ -78,8 +128,20 @@ pub enum ItemEdit {
     AddStop,
     /// Ignored when only two stops are left.
     RemoveStop(usize),
-    /// Strokes only.
+    /// Strokes only (also sets every side of a per-side stroke).
     Width(f64),
+    Align(StrokeAlign),
+    Cap(StrokeCap),
+    Join(StrokeJoin),
+    /// Clamped to the accepted range.
+    MiterLimit(f64),
+    /// Ignored unless empty or a valid pattern.
+    Dashes(Dashes),
+    StartArrow(ArrowHead),
+    EndArrow(ArrowHead),
+    /// On: every side starts at the stroke's width. Off: one width again.
+    PerSide(bool),
+    SideWidth(Side, f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,6 +177,21 @@ fn item<'a>(paints: impl Iterator<Item = &'a Paint> + Clone, widths: Option<Vec<
                 .filter_map(|p| p.gradient().map(|g| (g.angle() * 100.0).round() / 100.0)),
         ),
         width: widths.map_or(Value::None, common),
+        stroke: None,
+    }
+}
+
+fn stroke_options(strokes: &[&Stroke]) -> StrokeOptions {
+    let all = || strokes.iter().copied();
+    StrokeOptions {
+        align: common(all().map(|s| s.align)),
+        cap: common(all().map(|s| s.cap)),
+        join: common(all().map(|s| s.join)),
+        miter_limit: common(all().map(|s| s.miter_limit)),
+        dashes: common(all().map(|s| s.dashes.clone())),
+        start_arrow: common(all().map(|s| s.start_arrow)),
+        end_arrow: common(all().map(|s| s.end_arrow)),
+        sides: common(all().map(|s| s.sides)),
     }
 }
 
@@ -137,7 +214,9 @@ pub fn summarize(ed: &Editor) -> Option<Appearance> {
             (0..n)
                 .map(|i| {
                     let widths = stroke_lists.iter().map(|l| l[i].width).collect();
-                    item(stroke_lists.iter().map(move |l| &l[i].paint), Some(widths))
+                    let mut it = item(stroke_lists.iter().map(move |l| &l[i].paint), Some(widths));
+                    it.stroke = Some(stroke_options(&stroke_lists.iter().map(|l| &l[i]).collect::<Vec<_>>()));
+                    it
                 })
                 .collect(),
         ),
@@ -147,6 +226,8 @@ pub fn summarize(ed: &Editor) -> Option<Appearance> {
         strokes,
         opacity: common(nodes.iter().map(|n| n.opacity)),
         blend: common(nodes.iter().map(|n| n.blend_mode)),
+        open_paths: nodes.iter().all(|n| is_open_path(n)),
+        per_side: nodes.iter().all(|n| supports_sides(n)),
     })
 }
 
@@ -221,11 +302,45 @@ fn edit_list<T: Clone>(list: &[T], edit: AppearanceEdit, new: impl Fn() -> T, it
     v
 }
 
+/// `s` with `e` applied (unchanged when `e` does not apply or its value is invalid).
+fn edit_stroke(s: &Stroke, e: ItemEdit) -> Stroke {
+    let mut out = s.clone();
+    let len = |v: f64| v.is_finite().then(|| v.clamp(0.0, rf_model::MAX_STROKE_LENGTH));
+    match e {
+        ItemEdit::Width(w) => {
+            if let Some(w) = len(w) {
+                out.width = w;
+                out.sides = out.sides.map(|_| StrokeSides::all(w));
+            }
+        }
+        ItemEdit::Align(a) => out.align = a,
+        ItemEdit::Cap(c) => out.cap = c,
+        ItemEdit::Join(j) => out.join = j,
+        ItemEdit::MiterLimit(m) if m.is_finite() => out.miter_limit = m.clamp(MIN_MITER_LIMIT, MAX_MITER_LIMIT),
+        ItemEdit::Dashes(d) if rf_model::valid_dashes(d.as_slice()) => out.dashes = d.as_slice().to_vec(),
+        ItemEdit::StartArrow(a) => out.start_arrow = a,
+        ItemEdit::EndArrow(a) => out.end_arrow = a,
+        ItemEdit::PerSide(on) => out.sides = on.then(|| s.sides.unwrap_or(StrokeSides::all(s.width))),
+        ItemEdit::SideWidth(side, w) => {
+            if let (Some(sides), Some(w)) = (&mut out.sides, len(w)) {
+                match side {
+                    Side::Top => sides.top = w,
+                    Side::Right => sides.right = w,
+                    Side::Bottom => sides.bottom = w,
+                    Side::Left => sides.left = w,
+                }
+            }
+        }
+        _ => out.paint = edit_paint(&s.paint, e),
+    }
+    out
+}
+
 /// Applies `edit` to every selected node (one editor command).
 pub fn apply(ed: &mut Editor, edit: AppearanceEdit) {
     let mixed = |ed: &Editor, k: ListKind| summarize(ed).is_some_and(|a| matches!(if k == ListKind::Fill { a.fills } else { a.strokes }, List::Mixed));
     let new_fill = || Paint::Solid(DEFAULT_FILL);
-    let new_stroke = || Stroke { paint: Paint::Solid(BLACK), width: DEFAULT_STROKE_WIDTH };
+    let new_stroke = || Stroke { paint: Paint::Solid(BLACK), width: DEFAULT_STROKE_WIDTH, ..Default::default() };
     match edit {
         AppearanceEdit::Opacity(o) => ed.set_opacity(o),
         AppearanceEdit::Blend(b) => ed.set_blend_mode(b),
@@ -239,10 +354,7 @@ pub fn apply(ed: &mut Editor, edit: AppearanceEdit) {
         | AppearanceEdit::Remove(ListKind::Stroke, _)
         | AppearanceEdit::Move(ListKind::Stroke, ..)
         | AppearanceEdit::Item(ListKind::Stroke, ..) => ed.edit_strokes(|s| {
-            edit_list(s, edit, new_stroke, |s, e| match e {
-                ItemEdit::Width(w) if w.is_finite() => Stroke { width: w.max(0.0), ..s.clone() },
-                _ => Stroke { paint: edit_paint(&s.paint, e), width: s.width },
-            })
+            edit_list(s, edit, new_stroke, edit_stroke)
         }),
     }
 }
@@ -268,7 +380,7 @@ mod tests {
         let mut b = NewNode::new(NodeKind::RoundedRectangle, "b", Size::new(40.0, 20.0));
         b.transform = Affine::translate((100.0, 0.0));
         b.fills = vec![Paint::Solid(rgb(1.0, 0.0, 0.0))];
-        b.strokes = vec![Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 2.0 }];
+        b.strokes = vec![Stroke { paint: Paint::Solid(rgb(0.0, 0.0, 1.0)), width: 2.0, ..Default::default() }];
         let b = doc.insert(root, 1, b).unwrap();
         let mut ed = Editor::new(doc);
         ed.select_ids(&[a, b], false);
@@ -310,7 +422,7 @@ mod tests {
         // Mixed strokes: "+" gives every node the one new stroke.
         run(&mut ed, &mut p, AppearanceEdit::Add(ListKind::Stroke), false);
         for id in [a, b] {
-            assert_eq!(ed.doc().get(id).unwrap().strokes, vec![Stroke { paint: Paint::Solid(BLACK), width: 1.0 }]);
+            assert_eq!(ed.doc().get(id).unwrap().strokes, vec![Stroke { paint: Paint::Solid(BLACK), width: 1.0, ..Default::default() }]);
         }
         run(&mut ed, &mut p, AppearanceEdit::Move(ListKind::Fill, 1, 0), false);
         assert_eq!(ed.doc().get(a).unwrap().fills[0], Paint::Solid(DEFAULT_FILL));

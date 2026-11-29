@@ -6,7 +6,10 @@ use rf_model::{
 };
 
 use crate::{check_range, err, format_color, parse_color, round3, ToolResult};
-use crate::{BlendModeIn, PaintIn, PaintSpec, PaintType, StopIn, StrokeIn, StrokeOut, MAX_STROKE_WIDTH};
+use crate::{BlendModeIn, ImageModeIn, PaintIn, PaintSpec, PaintType, StopIn, StrokeIn, StrokeOut, MAX_STROKE_WIDTH};
+use rf_model::{ImagePaint, ImageScaleMode};
+use crate::{ArrowIn, StrokeAlignIn, StrokeCapIn, StrokeJoinIn, StrokeOptionsOut};
+use rf_model::{ArrowHead, StrokeAlign, StrokeCap, StrokeJoin, MAX_DASHES, MIN_DASHES};
 
 /// Gradient points may lie this far outside the unit box (in box sizes).
 const MAX_UNIT: f64 = 100.0;
@@ -52,6 +55,9 @@ fn reject_fields(what: &str, spec: &PaintSpec, allowed: &[&str]) -> ToolResult<(
         ("end", spec.end.is_some()),
         ("center", spec.center.is_some()),
         ("radius", spec.radius.is_some()),
+        ("image_path", spec.image_path.is_some()),
+        ("image", spec.image.is_some()),
+        ("mode", spec.mode.is_some()),
     ];
     if let Some((f, _)) = present.iter().find(|(f, on)| *on && !allowed.contains(f)) {
         let kind = format!("{:?}", spec.kind).to_lowercase();
@@ -109,6 +115,24 @@ pub(crate) fn paint_from(what: &str, p: &PaintIn) -> ToolResult<Paint> {
             g.set_angle_about(check_range(&format!("{what}.angle"), spec.angle.unwrap_or(0.0), -3600.0, 3600.0)?, true);
             Paint::AngularGradient(g)
         }
+        PaintType::Image => {
+            reject_fields(what, spec, &["image", "image_path", "mode"])?;
+            // `Session` has replaced image_path by the stored image's id.
+            let Some(id) = spec.image.as_deref().filter(|_| spec.image_path.is_none()) else {
+                return err(format!("{what}: an image paint needs image_path"), "e.g. {\"type\": \"image\", \"image_path\": \"photo.png\", \"mode\": \"fill\"}");
+            };
+            let id = rf_model::ImageId(id.to_string());
+            if !id.is_valid() {
+                return err(format!("{what}: {:?} is not an image id", crate::truncate(&id.0, 40)), "use image_path, or an image id reported by get_nodes");
+            }
+            let mode = match spec.mode.unwrap_or(ImageModeIn::Fill) {
+                ImageModeIn::Fill => ImageScaleMode::Fill,
+                ImageModeIn::Fit => ImageScaleMode::Fit,
+                ImageModeIn::Crop => ImageScaleMode::Crop,
+                ImageModeIn::Tile => ImageScaleMode::Tile,
+            };
+            Paint::Image(ImagePaint::new(id, mode))
+        }
     };
     let opacity = check_range(&format!("{what}.opacity"), spec.opacity.unwrap_or(1.0), 0.0, 1.0)? as f32;
     let paint = base.with_style(opacity, spec.visible.unwrap_or(true));
@@ -118,8 +142,91 @@ pub(crate) fn paint_from(what: &str, p: &PaintIn) -> ToolResult<Paint> {
 
 pub(crate) fn stroke_from(what: &str, s: &StrokeIn) -> ToolResult<Stroke> {
     let paint = paint_from(&format!("{what}.color"), &s.color)?;
+    if paint.image().is_some() {
+        return err(format!("{what}: image paints are for fills only"), "use a colour or gradient for strokes");
+    }
     let width = check_range(&format!("{what}.width"), s.width, 0.0, MAX_STROKE_WIDTH)?;
-    Ok(Stroke { paint, width })
+    let mut out = Stroke::new(paint, width);
+    if let Some(a) = s.align {
+        out.align = match a {
+            StrokeAlignIn::Center => StrokeAlign::Center,
+            StrokeAlignIn::Inside => StrokeAlign::Inside,
+            StrokeAlignIn::Outside => StrokeAlign::Outside,
+        };
+    }
+    if let Some(c) = s.cap {
+        out.cap = match c {
+            StrokeCapIn::Butt => StrokeCap::Butt,
+            StrokeCapIn::Round => StrokeCap::Round,
+            StrokeCapIn::Square => StrokeCap::Square,
+        };
+    }
+    if let Some(j) = s.join {
+        out.join = match j {
+            StrokeJoinIn::Miter => StrokeJoin::Miter,
+            StrokeJoinIn::Round => StrokeJoin::Round,
+            StrokeJoinIn::Bevel => StrokeJoin::Bevel,
+        };
+    }
+    if let Some(d) = &s.dashes {
+        if !rf_model::valid_dashes(d) {
+            return err(
+                format!("{what}.dashes is not a valid pattern"),
+                format!("[] for solid, or {MIN_DASHES}..={MAX_DASHES} positive lengths such as [8, 4]"),
+            );
+        }
+        out.dashes = d.clone();
+    }
+    out.start_arrow = s.start_arrow.map_or(ArrowHead::None, arrow_to_model);
+    out.end_arrow = s.end_arrow.map_or(ArrowHead::None, arrow_to_model);
+    debug_assert!(out.options_valid());
+    Ok(out)
+}
+
+fn arrow_to_model(a: ArrowIn) -> ArrowHead {
+    match a {
+        ArrowIn::None => ArrowHead::None,
+        ArrowIn::Line => ArrowHead::Line,
+        ArrowIn::Triangle => ArrowHead::Triangle,
+        ArrowIn::Circle => ArrowHead::Circle,
+        ArrowIn::Square => ArrowHead::Square,
+    }
+}
+
+fn arrow_out(a: ArrowHead) -> Option<ArrowIn> {
+    match a {
+        ArrowHead::None => None,
+        ArrowHead::Line => Some(ArrowIn::Line),
+        ArrowHead::Triangle => Some(ArrowIn::Triangle),
+        ArrowHead::Circle => Some(ArrowIn::Circle),
+        ArrowHead::Square => Some(ArrowIn::Square),
+    }
+}
+
+/// The stroke options that differ from the defaults.
+fn stroke_options_out(s: &Stroke) -> StrokeOptionsOut {
+    let d = Stroke::new(s.paint.clone(), s.width);
+    StrokeOptionsOut {
+        align: (s.align != d.align).then_some(match s.align {
+            StrokeAlign::Center => StrokeAlignIn::Center,
+            StrokeAlign::Inside => StrokeAlignIn::Inside,
+            StrokeAlign::Outside => StrokeAlignIn::Outside,
+        }),
+        cap: (s.cap != d.cap).then_some(match s.cap {
+            StrokeCap::Butt => StrokeCapIn::Butt,
+            StrokeCap::Round => StrokeCapIn::Round,
+            StrokeCap::Square => StrokeCapIn::Square,
+        }),
+        join: (s.join != d.join).then_some(match s.join {
+            StrokeJoin::Miter => StrokeJoinIn::Miter,
+            StrokeJoin::Round => StrokeJoinIn::Round,
+            StrokeJoin::Bevel => StrokeJoinIn::Bevel,
+        }),
+        dashes: (!s.dashes.is_empty()).then(|| s.dashes.clone()),
+        start_arrow: arrow_out(s.start_arrow),
+        end_arrow: arrow_out(s.end_arrow),
+        sides: s.sides.map(|v| [v.top, v.right, v.bottom, v.left]),
+    }
 }
 
 fn list<I, T>(one: &Option<Option<I>>, many: &Option<Vec<I>>, names: (&str, &str), f: impl Fn(&str, &I) -> ToolResult<T>) -> ToolResult<Option<Vec<T>>> {
@@ -174,6 +281,10 @@ pub(crate) fn paint_out(p: &Paint) -> PaintIn {
         radius: None,
         opacity: (p.opacity() != 1.0).then(|| round3(f64::from(p.opacity()))),
         visible: (!p.visible()).then_some(false),
+        image_path: None,
+        image: None,
+        mode: None,
+        image_size: None,
     };
     match p.base() {
         Paint::Solid(c) => spec.color = Some(format_color(*c)),
@@ -199,13 +310,32 @@ pub(crate) fn paint_out(p: &Paint) -> PaintIn {
             spec.center = Some(pt(g.start));
             spec.angle = Some(round3(g.angle()));
         }
+        Paint::Image(i) => {
+            spec.kind = PaintType::Image;
+            spec.image = Some(i.image.0.clone());
+            spec.mode = Some(match i.mode {
+                ImageScaleMode::Fill => ImageModeIn::Fill,
+                ImageScaleMode::Fit => ImageModeIn::Fit,
+                ImageScaleMode::Crop => ImageModeIn::Crop,
+                ImageScaleMode::Tile => ImageModeIn::Tile,
+            });
+        }
         Paint::Styled { .. } => {}
     }
     PaintIn::Paint(spec)
 }
 
+/// `paint_out` with an image paint's pixel size from `doc` (never its bytes).
+pub(crate) fn paint_out_in(doc: &rf_model::Document, p: &Paint) -> PaintIn {
+    let mut out = paint_out(p);
+    if let (PaintIn::Paint(spec), Some(i)) = (&mut out, p.image()) {
+        spec.image_size = doc.image(&i.image).map(|b| [b.width, b.height]);
+    }
+    out
+}
+
 pub(crate) fn stroke_out(s: &Stroke) -> StrokeOut {
-    StrokeOut { color: paint_out(&s.paint), width: s.width }
+    StrokeOut { color: paint_out(&s.paint), width: s.width, options: stroke_options_out(s) }
 }
 
 pub(crate) fn blend_to_model(b: BlendModeIn) -> BlendMode {

@@ -72,7 +72,13 @@ pub(crate) fn render(doc: &Document, bounds: Rect, scale: f64, max_side: u32) ->
 /// paths, `..`, missing folders, folders that resolve outside `dir` (symlinks) and an
 /// existing target that is a symlink or a folder.
 pub(crate) fn resolve_export_path(dir: &Path, rel: &str) -> ToolResult<PathBuf> {
-    let hint = "give a path relative to the document's folder ending in .png, e.g. \"exports/card.png\"";
+    resolve_output_path(dir, rel, "png")
+}
+
+/// `resolve_export_path` for a file ending in `.<ext>`.
+pub(crate) fn resolve_output_path(dir: &Path, rel: &str, ext: &str) -> ToolResult<PathBuf> {
+    let hint = format!("give a path relative to the document's folder ending in .{ext}, e.g. \"exports/card.{ext}\"");
+    let hint = hint.as_str();
     if rel.is_empty() || rel.len() > 1024 || rel.chars().any(char::is_control) {
         return Err(ToolError::new("invalid export path", hint));
     }
@@ -81,9 +87,9 @@ pub(crate) fn resolve_export_path(dir: &Path, rel: &str) -> ToolResult<PathBuf> 
         return Err(ToolError::new(format!("path {rel:?} is absolute or contains \"..\""), hint));
     }
     let name = p.file_name().ok_or_else(|| ToolError::new("the path has no file name", hint))?;
-    let png = Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let png = Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
     if !png || Path::new(name).file_stem().is_none_or(|s| s.is_empty()) {
-        return Err(ToolError::new(format!("path {rel:?} does not end in .png"), hint));
+        return Err(ToolError::new(format!("path {rel:?} does not end in .{ext}"), hint));
     }
     let parent = dir.join(p.parent().unwrap_or(Path::new("")));
     let parent = std::fs::canonicalize(&parent)
@@ -98,4 +104,43 @@ pub(crate) fn resolve_export_path(dir: &Path, rel: &str) -> ToolResult<PathBuf> 
         }
     }
     Ok(target)
+}
+
+/// Resolves `rel` (relative, with one of `exts`) to an existing regular file inside `dir`
+/// (canonical). Rejects absolute paths, `..`, links or folders resolving outside `dir`, and
+/// anything that is not a file.
+pub(crate) fn resolve_input_path(dir: &Path, rel: &str, exts: &[&str]) -> ToolResult<PathBuf> {
+    let hint = format!("give a path relative to the document's folder ending in .{}", exts.join(", ."));
+    if rel.is_empty() || rel.len() > 1024 || rel.chars().any(char::is_control) {
+        return Err(ToolError::new("invalid path", hint));
+    }
+    let p = Path::new(rel);
+    if !p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(ToolError::new(format!("path {rel:?} is absolute or contains \"..\""), hint));
+    }
+    let ok_ext = p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e)));
+    if !ok_ext {
+        return Err(ToolError::new(format!("path {rel:?} does not end in .{}", exts.join(", .")), hint));
+    }
+    let full = std::fs::canonicalize(dir.join(p)).map_err(|_| ToolError::new(format!("{rel:?} does not exist"), hint.clone()))?;
+    if !full.starts_with(dir) {
+        return Err(ToolError::new(format!("path {rel:?} resolves outside the document's folder"), hint));
+    }
+    if !full.is_file() {
+        return Err(ToolError::new(format!("{rel:?} is not a file"), hint));
+    }
+    Ok(full)
+}
+
+/// Reads at most `limit` bytes; an error when the file is larger.
+pub(crate) fn read_limited(path: &Path, limit: usize) -> ToolResult<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut buf))
+        .map_err(|e| ToolError::new(format!("could not read the file: {e}"), "check the file"))?;
+    if buf.len() > limit {
+        return Err(ToolError::new(format!("the file is larger than {} MB", limit / (1024 * 1024)), "use a smaller file"));
+    }
+    Ok(buf)
 }

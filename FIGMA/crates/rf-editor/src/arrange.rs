@@ -62,13 +62,15 @@ impl fmt::Display for GroupError {
 
 /// Copies `src_id`'s subtree from `src` into `dst` as child `index` of `parent` (fresh ids,
 /// same names and flags); the copy's root gets transform `top`.
-fn clone_into(dst: &mut Document, src: &Document, src_id: NodeId, parent: NodeId, index: usize, top: Affine) -> Option<NodeId> {
+pub(crate) fn clone_into(dst: &mut Document, src: &Document, src_id: NodeId, parent: NodeId, index: usize, top: Affine) -> Option<NodeId> {
     let n = src.get(src_id)?;
     let mut new = NewNode::new(n.kind, n.name.clone(), n.size);
     (new.transform, new.props, new.fills, new.strokes) = (top, n.props.clone(), n.fills.clone(), n.strokes.clone());
     let id = dst.insert(parent, index, new).ok()?;
     if let Some(c) = dst.get_mut(id) {
         (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
+        c.export_settings = n.export_settings.clone();
+        c.layout_grid = n.layout_grid;
     }
     for (i, child) in n.children.iter().enumerate() {
         // Cannot fail for a valid source; a lost child would still be recorded consistently.
@@ -77,6 +79,33 @@ fn clone_into(dst: &mut Document, src: &Document, src_id: NodeId, parent: NodeId
         }
     }
     Some(id)
+}
+
+/// The images used by the nodes of `doc`'s tree, each once.
+pub(crate) fn image_refs(doc: &Document) -> Vec<rf_model::ImageId> {
+    let mut out = Vec::new();
+    let mut stack = vec![doc.root()];
+    while let Some(id) = stack.pop() {
+        if let Some(n) = doc.get(id) {
+            out.extend(n.image_refs().cloned());
+            stack.extend(n.children.iter().copied());
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Adds to `dst` each of the images `want` that it lacks, from `src`. False (and `dst`'s
+/// images unchanged) when one is missing from `src` or they would not fit.
+pub(crate) fn copy_images(dst: &mut Document, src: &Document, want: Vec<rf_model::ImageId>) -> bool {
+    let want: Vec<_> = want.into_iter().filter(|i| dst.image(i).is_none()).collect();
+    let Some(blobs) = want.iter().map(|i| src.image(i).cloned()).collect::<Option<Vec<_>>>() else { return false };
+    let extra: u64 = blobs.iter().map(rf_model::ImageBlob::decoded_bytes).sum();
+    if rf_model::decoded_total(dst.images()) + extra > rf_model::MAX_DECODED_BYTES {
+        return false;
+    }
+    blobs.into_iter().all(|b| dst.add_image(b).is_ok())
 }
 
 /// Child indices from the root down to `id`: sorts nodes in document (back to front) order.
@@ -396,7 +425,8 @@ impl Editor {
             let index = clip.children(root).len();
             clone_into(&mut clip, &self.doc, id, root, index, world)?;
         }
-        Some(clip)
+        let used = image_refs(&clip);
+        copy_images(&mut clip, &self.doc, used).then_some(clip)
     }
 
     /// `copy_selection`, then deletes the selection (one undo step).
@@ -422,6 +452,10 @@ impl Editor {
         let Some(b) = tops.iter().filter_map(|id| node_bounds(clip, *id)).reduce(|a, b| a.union(b)) else {
             return Vec::new();
         };
+        // The images first: content-addressed, outside history (undo keeps them).
+        if !copy_images(&mut self.doc, clip, image_refs(clip)) {
+            return Vec::new();
+        }
         let parent = self.drop_target(b.center() + world_delta);
         let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else { return Vec::new() };
         let (mut ops, mut pasted) = (Vec::new(), Vec::new());

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rf_mcp_core::{
-    ArrangeParams, BatchParams, CreateParams, DuplicateParams, ExportPngParams, GetTreeParams, IdsParams,
+    ArrangeParams, BatchParams, CreateParams, DuplicateParams, ExportParams, ExportPngParams, GetTreeParams, IdsParams,
+    ImportSvgParams,
     RenderParams, Session, SetSelectionParams, ToolError, UndoRedoParams, UpdateParams,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -89,6 +90,17 @@ const EXPORT_PNG: &str = concat!(
     "(e.g. \"exports/card.png\"; the folder must exist). node: optional; scale 0.1..4 (default 2, capped ",
     "at 8192 px).",
     coords!()
+);
+const EXPORT: &str = concat!(
+    "Export nodes (ids; default: whole document) as png, jpg (white background) or svg. path: relative ",
+    "to the document's folder, ending in the format's extension, no \"..\". scale 0.01..8 (default 1; ",
+    "PNG/JPG capped at 8192 px)."
+);
+const IMPORT_SVG: &str = concat!(
+    "Import an .svg file from the document's folder (relative path, <= 16 MB) as one editable group ",
+    "named after the file, in SVG units, under parent (default root). One undo step. Returns the group ",
+    "id, its children and any skipped features (text, clip paths, masks, filters, patterns). Image fills: ",
+    "create/update take fill {\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"}."
 );
 const BATCH: &str = concat!(
     "Run up to 200 edits as ONE undo step labelled label. ops: [{tool, params}] where tool is create, ",
@@ -260,6 +272,22 @@ impl RfServer {
     }
 
     #[tool(
+        description = EXPORT,
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn export(&self, Parameters(p): Parameters<ExportParams>) -> CallToolResult {
+        reply(self.s().export(&p))
+    }
+
+    #[tool(
+        description = IMPORT_SVG,
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
+    )]
+    fn import_svg(&self, Parameters(p): Parameters<ImportSvgParams>) -> CallToolResult {
+        reply(self.s().import_svg(&p))
+    }
+
+    #[tool(
         description = BATCH,
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
@@ -373,7 +401,7 @@ mod tests {
 
     #[test]
     fn tool_descriptions_are_concise() {
-        for d in [DOC_SUMMARY, GET_TREE, GET_NODES, CREATE, UPDATE, ARRANGE, DELETE, DUPLICATE, RENDER, SAVE, EXPORT_PNG, BATCH] {
+        for d in [DOC_SUMMARY, GET_TREE, GET_NODES, CREATE, UPDATE, ARRANGE, DELETE, DUPLICATE, RENDER, SAVE, EXPORT_PNG, EXPORT, IMPORT_SVG, BATCH] {
             assert!(d.len() < 700, "keep descriptions concise: {d}");
         }
     }

@@ -98,8 +98,8 @@ fn speaks_mcp_over_stdio() {
     assert_eq!(
         names,
         [
-            "arrange", "batch", "create", "delete", "doc_summary", "duplicate", "export_png", "get_nodes",
-            "get_selection", "get_tree", "render", "save", "set_selection", "undo_redo", "update"
+            "arrange", "batch", "create", "delete", "doc_summary", "duplicate", "export", "export_png", "get_nodes",
+            "get_selection", "get_tree", "import_svg", "render", "save", "set_selection", "undo_redo", "update"
         ]
     );
     let tool = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap().clone();

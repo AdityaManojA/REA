@@ -3,8 +3,9 @@
 
 use kurbo::{Point, Rect, Vec2};
 use rf_editor::{handle_at, AlignMode, Axis, Editor, Handle, ResizeOpts, ShapeKind, ZOrder};
-use rf_model::NodeId;
-use rf_render::{Draft, Overlay};
+use rf_model::{Guide, GuideAxis, NodeId};
+use rf_render::{Draft, GuideMark, Overlay};
+use rf_scene::snap::{self, Edges, Snap, SnapTargets};
 use rf_scene::{hit_test, is_container, is_top_level_frame, node_bounds, select_target, world_bounds, Viewport};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,10 @@ const ZOOM_PER_PX: f64 = 0.0025;
 /// Two clicks this close in time and space (screen pixels) are a double-click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_PX: f64 = 4.0;
+/// Thickness of the rulers along the canvas's top and left edges, logical pixels.
+pub const RULER_PX: f64 = 20.0;
+/// Nodes this far (screen pixels) outside the visible canvas still count as snap targets.
+const SNAP_MARGIN_PX: f64 = 200.0;
 
 /// Fill swatches in the properties panel: near-black, white, red, green, blue, yellow.
 pub const PALETTE: [[u8; 3]; 6] = [
@@ -168,6 +173,101 @@ pub fn edit_command(key: KeyIn, mods: Mods) -> Option<EditCmd> {
     })
 }
 
+/// View settings from the View menu and its shortcuts; kept for the session only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewOpts {
+    pub rulers: bool,
+    pub guides: bool,
+    pub grids: bool,
+    pub snap_objects: bool,
+    pub snap_pixels: bool,
+}
+
+impl Default for ViewOpts {
+    fn default() -> Self {
+        ViewOpts { rulers: true, guides: true, grids: true, snap_objects: true, snap_pixels: true }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewToggle {
+    Rulers,
+    Guides,
+    LayoutGrids,
+    SnapObjects,
+    SnapPixels,
+}
+
+/// Shift+R rulers, Ctrl+; guides, Ctrl+' layout grids.
+pub fn view_toggle(key: KeyIn, mods: Mods) -> Option<ViewToggle> {
+    let KeyIn::Char(c) = key else { return None };
+    match (c, mods.ctrl, mods.shift, mods.alt) {
+        ('r', false, true, false) => Some(ViewToggle::Rulers),
+        (';', true, false, false) => Some(ViewToggle::Guides),
+        ('\'', true, false, false) => Some(ViewToggle::LayoutGrids),
+        _ => None,
+    }
+}
+
+/// What a label on the canvas measures (its colour).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelKind {
+    /// Alt distance measurement.
+    Measure,
+    /// Equal-spacing gap.
+    Gap,
+    /// Position of the guide being dragged.
+    Guide,
+}
+
+/// A number drawn on the canvas next to the overlay (by the UI painter, so it stays crisp).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Label {
+    /// World point the label is centred on.
+    pub at: Point,
+    pub text: String,
+    pub kind: LabelKind,
+}
+
+/// Snapping data for the drag in progress, collected once when it starts.
+struct DragSnap {
+    /// Selection bounds when a move or resize started; for a new shape, the press point.
+    start: Rect,
+    targets: SnapTargets,
+}
+
+/// A length as a label: whole numbers plainly, otherwise up to two decimals.
+fn length_text(v: f64) -> String {
+    let r = (v * 100.0).round() / 100.0;
+    if r == r.trunc() {
+        format!("{r:.0}")
+    } else {
+        format!("{r}")
+    }
+}
+
+/// -1, 0 or 1 per axis: which edges a resize handle moves.
+fn handle_dirs(h: Handle) -> (i8, i8) {
+    match h {
+        Handle::TopLeft => (-1, -1),
+        Handle::Top => (0, -1),
+        Handle::TopRight => (1, -1),
+        Handle::Right => (1, 0),
+        Handle::BottomRight => (1, 1),
+        Handle::Bottom => (0, 1),
+        Handle::BottomLeft => (-1, 1),
+        Handle::Left => (-1, 0),
+    }
+}
+
+fn dir_edges(dir: i8) -> Edges {
+    match dir {
+        1 => Edges::HI,
+        -1 => Edges::LO,
+        _ => Edges::NONE,
+    }
+}
+
 /// What a left press will do once it becomes a drag (or a click).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Press {
@@ -180,6 +280,8 @@ enum Press {
     Frame,
     /// Text tool: a click makes an auto-width box, a drag sets the wrap width.
     Text,
+    /// A new guide out of a ruler (`index` None) or an existing guide being dragged.
+    Guide { axis: GuideAxis, index: Option<usize> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,6 +310,14 @@ pub struct Input {
     pub focus_text: bool,
     /// A short message for the status area (a refused command); cleared by the next input.
     pub notice: Option<String>,
+    /// View settings (rulers, guides, grids, snapping).
+    pub opts: ViewOpts,
+    /// The canvas area, logical pixels; empty until the app has laid out its panels (then
+    /// there are no rulers to hit and snap targets are not limited to the visible area).
+    pub canvas: Rect,
+    snap: Option<DragSnap>,
+    /// The selected guide (index into the document's guides): Delete removes it.
+    guide_sel: Option<usize>,
 }
 
 impl Input {
@@ -224,7 +334,31 @@ impl Input {
             last_click: None,
             focus_text: false,
             notice: None,
+            opts: ViewOpts::default(),
+            canvas: Rect::ZERO,
+            snap: None,
+            guide_sel: None,
         }
+    }
+
+    /// Flips one view setting.
+    pub fn toggle(&mut self, t: ViewToggle) {
+        let o = &mut self.opts;
+        match t {
+            ViewToggle::Rulers => o.rulers = !o.rulers,
+            ViewToggle::Guides => o.guides = !o.guides,
+            ViewToggle::LayoutGrids => o.grids = !o.grids,
+            ViewToggle::SnapObjects => o.snap_objects = !o.snap_objects,
+            ViewToggle::SnapPixels => o.snap_pixels = !o.snap_pixels,
+        }
+        if !o.guides {
+            self.guide_sel = None;
+        }
+    }
+
+    /// The selected guide, if it still exists.
+    pub fn selected_guide(&self) -> Option<usize> {
+        self.guide_sel.filter(|i| *i < self.editor.doc().guides().len())
     }
 
     /// Commits an open text-edit session (an empty text node is deleted with it). While a
@@ -245,6 +379,7 @@ impl Input {
         let Gesture::Left { start, press, dragging: true, .. } = self.gesture else { return self.notice.clone() };
         let at = self.world(self.cursor);
         let size = match press {
+            Press::Guide { axis, .. } => return Some(format!("Guide {}", length_text(self.guide_pos(axis)))),
             Press::Move { .. } | Press::Resize(_) => self.editor.selection_bounds()?.size(),
             _ => Rect::from_points(self.world(start), at).size(),
         };
@@ -264,8 +399,28 @@ impl Input {
         t
     }
 
+    #[cfg(test)]
     pub fn overlay(&self) -> Overlay {
+        self.overlay_and_labels().0
+    }
+
+    /// The overlay and the numbers drawn beside it: distances, gaps, the dragged guide.
+    pub fn overlay_and_labels(&self) -> (Overlay, Vec<Label>) {
         let mut o = Overlay { selection: self.editor.selection_bounds(), ..Default::default() };
+        let mut labels = Vec::new();
+        let dragged_guide = match self.gesture {
+            Gesture::Left { press: Press::Guide { index, .. }, dragging: true, .. } => index,
+            _ => None,
+        };
+        if self.opts.guides {
+            let sel = self.selected_guide();
+            for (i, g) in self.editor.doc().guides().iter().enumerate().filter(|(i, _)| Some(*i) != dragged_guide) {
+                o.guides.push(GuideMark { axis: g.axis, position: g.position, active: sel == Some(i) });
+            }
+        }
+        if self.opts.grids {
+            o.grids = self.layout_grids();
+        }
         if let Gesture::Left { start, press, dragging: true, .. } = self.gesture {
             let rect = Rect::from_points(self.world(start), self.world(self.cursor));
             match press {
@@ -275,16 +430,331 @@ impl Input {
                 Press::Draw(ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star) | Press::Frame => {
                     o.draft = Some(Draft::Rectangle(self.draw_rect(start, self.cursor)));
                 }
-                Press::Text => o.draft = Some(Draft::Rectangle(rect)),
+                Press::Text => o.draft = Some(Draft::Rectangle(self.text_rect(start, self.cursor))),
                 // Exactly the segment pointer_up will create.
                 Press::Draw(ShapeKind::Line) => {
-                    let a = self.world(start);
-                    o.draft = Some(Draft::Line(a, self.line_end(a, self.world(self.cursor))));
+                    let (a, b) = self.line_points(start, self.cursor);
+                    o.draft = Some(Draft::Line(a, b));
                 }
-                _ => {}
+                Press::Move { .. } | Press::Resize(_) => {
+                    let (_, s) = self.drag_delta(press, self.world(self.cursor) - self.world(start));
+                    o.snap_lines = s.lines;
+                    for g in s.gaps {
+                        o.gaps.push(g.line);
+                        labels.push(Label { at: g.line.midpoint(), text: length_text(g.value), kind: LabelKind::Gap });
+                    }
+                }
+                Press::Guide { axis, .. } => {
+                    let position = self.guide_pos(axis);
+                    o.guides.push(GuideMark { axis, position, active: true });
+                    let zero = self.ruler_origin();
+                    let shown = match axis {
+                        GuideAxis::X => position - zero.x,
+                        GuideAxis::Y => position - zero.y,
+                    };
+                    let at = self.world(self.cursor + Vec2::new(24.0, 16.0));
+                    labels.push(Label { at, text: length_text(shown), kind: LabelKind::Guide });
+                }
+            }
+            let line_angle = press == Press::Draw(ShapeKind::Line) && self.mods.shift;
+            if matches!(press, Press::Draw(_) | Press::Frame | Press::Text) && !line_angle {
+                o.snap_lines = self.snap_point(self.world(self.cursor)).1.lines;
             }
         }
-        o
+        for m in self.measurements() {
+            o.measures.push(m.line);
+            labels.push(Label { at: m.line.midpoint(), text: length_text(m.value), kind: LabelKind::Measure });
+        }
+        (o, labels)
+    }
+
+    /// Alt held over another node (or the selection's parent container), nothing dragged:
+    /// the distances between the selection's box and its box.
+    fn measurements(&self) -> Vec<snap::Measure> {
+        if !self.mods.alt || self.gesture != Gesture::Idle || self.tool != Tool::Select {
+            return Vec::new();
+        }
+        let Some(sel) = self.editor.selection_bounds() else { return Vec::new() };
+        let doc = self.editor.doc();
+        let world = self.world(self.cursor);
+        let selection = self.editor.selection();
+        let other = self.target(world, self.mods.ctrl).filter(|id| !selection.contains(id)).or_else(|| {
+            let parent = doc.get(*selection.first()?)?.parent?;
+            (parent != doc.root() && node_bounds(doc, parent)?.contains(world)).then_some(parent)
+        });
+        other.and_then(|id| node_bounds(doc, id)).map_or_else(Vec::new, |b| snap::measure(sel, b))
+    }
+
+    /// Layout grids of the visible frames that have one, over their world bounds.
+    fn layout_grids(&self) -> Vec<rf_render::GridMark> {
+        let doc = self.editor.doc();
+        let visible = self.visible_world();
+        rf_scene::draw_order(doc)
+            .into_iter()
+            .filter_map(|id| {
+                let g = doc.get(id)?.layout_grid?;
+                let frame = world_bounds(doc, id)?;
+                if visible.is_some_and(|v| v.intersect(frame).area() <= 0.0) {
+                    return None;
+                }
+                let c = g.color;
+                Some(rf_render::GridMark { frame, cell: g.cell, color: vello::peniko::Color::new([c.r, c.g, c.b, c.a]) })
+            })
+            .collect()
+    }
+
+    /// Ruler zero: the top-left corner of the artboard holding the whole selection when
+    /// there is exactly one such artboard, else the document origin.
+    pub fn ruler_origin(&self) -> Point {
+        let doc = self.editor.doc();
+        let board = |id: NodeId| {
+            let mut cur = id;
+            loop {
+                let p = doc.get(cur)?.parent?;
+                if p == doc.root() {
+                    return is_top_level_frame(doc, cur).then_some(cur);
+                }
+                cur = p;
+            }
+        };
+        let mut boards = self.editor.selection().iter().map(|id| board(*id));
+        match boards.next().flatten() {
+            Some(b) if boards.all(|x| x == Some(b)) => world_bounds(doc, b).map_or(Point::ZERO, |r| r.origin()),
+            _ => Point::ZERO,
+        }
+    }
+
+    /// (objects, pixel grid): which snapping applies now; Ctrl held turns both off.
+    fn snapping(&self) -> (bool, bool) {
+        let on = !self.mods.ctrl;
+        (on && self.opts.snap_objects, on && self.opts.snap_pixels)
+    }
+
+    /// Snap targets inside `parent` for a drag of `dragged`: siblings, the parent frame's
+    /// edges, visible guides and layout grids.
+    fn targets(&self, parent: NodeId, dragged: &[NodeId]) -> SnapTargets {
+        let doc = self.editor.doc();
+        let mut t = snap::collect_targets(doc, parent, dragged, self.visible_world());
+        if self.opts.guides {
+            for g in doc.guides() {
+                t.add_guide(*g);
+            }
+        }
+        // The layout grid of the frame the drag happens in.
+        if let (true, Some(g)) = (self.opts.grids, doc.get(parent).and_then(|n| n.layout_grid)) {
+            if let Some(frame) = world_bounds(doc, parent) {
+                t.add_grid(frame, g.cell);
+            }
+        }
+        t
+    }
+
+    /// The visible canvas in world space, widened by `SNAP_MARGIN_PX`; `None` before the
+    /// canvas is known.
+    fn visible_world(&self) -> Option<Rect> {
+        let c = self.canvas;
+        if c.width() <= 0.0 || c.height() <= 0.0 {
+            return None;
+        }
+        let c = c.inflate(SNAP_MARGIN_PX, SNAP_MARGIN_PX);
+        Some(Rect::from_points(self.world(c.origin()), self.world(Point::new(c.x1, c.y1))))
+    }
+
+    /// Snap data for the move or resize that just started.
+    fn move_snap(&self) -> Option<DragSnap> {
+        let start = self.editor.selection_bounds()?;
+        let sel = self.editor.selection();
+        let parent = self.editor.doc().get(*sel.first()?)?.parent?;
+        Some(DragSnap { start, targets: self.targets(parent, sel) })
+    }
+
+    fn resize_opts(&self) -> ResizeOpts {
+        ResizeOpts { keep_aspect: self.mods.shift, from_centre: self.mods.alt }
+    }
+
+    /// The world delta to give the editor for a move or resize dragged by `raw`, after
+    /// object snapping and then the pixel grid, with what snapped (for the smart guides).
+    /// A pure function of the drag state, so the preview and the release agree.
+    fn drag_delta(&self, press: Press, raw: Vec2) -> (Vec2, Snap) {
+        let Some(ds) = &self.snap else { return (raw, Snap::default()) };
+        let (objects, pixels) = self.snapping();
+        let thr = snap::snap_threshold(self.view.zoom);
+        let b = ds.start;
+        match press {
+            Press::Move { .. } => {
+                let s = if objects { snap::snap_rect(b + raw, Edges::ALL, Edges::ALL, &ds.targets, thr, true) } else { Snap::default() };
+                let mut d = raw + s.offset;
+                if pixels {
+                    if !s.x {
+                        d.x = (b.x0 + d.x).round() - b.x0;
+                    }
+                    if !s.y {
+                        d.y = (b.y0 + d.y).round() - b.y0;
+                    }
+                }
+                (d, s)
+            }
+            Press::Resize(h) => {
+                let (hx, hy) = handle_dirs(h);
+                let opts = self.resize_opts();
+                let k = if opts.from_centre { 2.0 } else { 1.0 };
+                let (w, ht) = (b.width(), b.height());
+                let aspect = opts.keep_aspect && hx != 0 && hy != 0 && w > 1e-9 && ht > 1e-9;
+                // Scale factor of one axis for a delta, and back: as `rf_editor` resizes.
+                let scale = |dir: i8, len: f64, delta: f64| (len + f64::from(dir) * delta * k) / len;
+                let delta_for = |dir: i8, len: f64, s: f64| (s * len - len) / (f64::from(dir) * k);
+                // With the aspect locked, the axis pulled further sets the size: snap that one.
+                let x_dom = (scale(hx, w, raw.x) - 1.0).abs() >= (scale(hy, ht, raw.y) - 1.0).abs();
+                let ex = if aspect && !x_dom { Edges::NONE } else { dir_edges(hx) };
+                let ey = if aspect && x_dom { Edges::NONE } else { dir_edges(hy) };
+                let mut moved = b;
+                match hx {
+                    1 => (moved.x1, moved.x0) = (b.x1 + raw.x, if opts.from_centre { b.x0 - raw.x } else { b.x0 }),
+                    -1 => (moved.x0, moved.x1) = (b.x0 + raw.x, if opts.from_centre { b.x1 - raw.x } else { b.x1 }),
+                    _ => {}
+                }
+                match hy {
+                    1 => (moved.y1, moved.y0) = (b.y1 + raw.y, if opts.from_centre { b.y0 - raw.y } else { b.y0 }),
+                    -1 => (moved.y0, moved.y1) = (b.y0 + raw.y, if opts.from_centre { b.y1 - raw.y } else { b.y1 }),
+                    _ => {}
+                }
+                let s = if objects { snap::snap_rect(moved, ex, ey, &ds.targets, thr, false) } else { Snap::default() };
+                let mut d = raw + s.offset;
+                if pixels {
+                    // The dragged edge lands on a whole unit.
+                    if ex != Edges::NONE && !s.x {
+                        let e = if hx > 0 { b.x1 } else { b.x0 };
+                        d.x = (e + d.x).round() - e;
+                    }
+                    if ey != Edges::NONE && !s.y {
+                        let e = if hy > 0 { b.y1 } else { b.y0 };
+                        d.y = (e + d.y).round() - e;
+                    }
+                }
+                if aspect {
+                    // The other axis follows at exactly the same scale.
+                    if x_dom {
+                        d.y = delta_for(hy, ht, scale(hx, w, d.x));
+                    } else {
+                        d.x = delta_for(hx, w, scale(hy, ht, d.y));
+                    }
+                }
+                (d, s)
+            }
+            _ => (raw, Snap::default()),
+        }
+    }
+
+    /// A point of a shape being created (its corner) after object snapping and the pixel grid.
+    fn snap_point(&self, p: Point) -> (Point, Snap) {
+        let (objects, pixels) = self.snapping();
+        let s = match &self.snap {
+            Some(ds) if objects => {
+                let thr = snap::snap_threshold(self.view.zoom);
+                snap::snap_rect(Rect::from_points(p, p), Edges::LO, Edges::LO, &ds.targets, thr, false)
+            }
+            _ => Snap::default(),
+        };
+        let mut q = p + s.offset;
+        if pixels {
+            if !s.x {
+                q.x = q.x.round();
+            }
+            if !s.y {
+                q.y = q.y.round();
+            }
+        }
+        (q, s)
+    }
+
+    /// The box of a text drag from `start` to `end` (screen), corners snapped.
+    fn text_rect(&self, start: Point, end: Point) -> Rect {
+        Rect::from_points(self.snap_point(self.world(start)).0, self.snap_point(self.world(end)).0)
+    }
+
+    /// The segment of a line drag: snapped ends, or with Shift the 45-degree angle.
+    fn line_points(&self, start: Point, end: Point) -> (Point, Point) {
+        let a = self.snap_point(self.world(start)).0;
+        let b = if self.mods.shift { self.world(end) } else { self.snap_point(self.world(end)).0 };
+        (a, self.line_end(a, b))
+    }
+
+    /// World position on `axis` of a guide dragged to the cursor (whole units with the
+    /// pixel grid on).
+    fn guide_pos(&self, axis: GuideAxis) -> f64 {
+        let w = self.world(self.cursor);
+        let v = match axis {
+            GuideAxis::X => w.x,
+            GuideAxis::Y => w.y,
+        };
+        if self.snapping().1 {
+            v.round()
+        } else {
+            v
+        }
+    }
+
+    /// The ruler under `screen`: the top ruler makes horizontal guides (Y), the left one
+    /// vertical guides (X); the corner where they meet makes none.
+    fn ruler_axis(&self, screen: Point) -> Option<GuideAxis> {
+        let c = self.canvas;
+        if !self.opts.rulers || c.width() <= 0.0 || !c.contains(screen) {
+            return None;
+        }
+        match (screen.y < c.y0 + RULER_PX, screen.x < c.x0 + RULER_PX) {
+            (true, false) => Some(GuideAxis::Y),
+            (false, true) => Some(GuideAxis::X),
+            _ => None,
+        }
+    }
+
+    /// `screen` is on (or beyond) the ruler that guides of `axis` come out of.
+    fn over_ruler(&self, screen: Point, axis: GuideAxis) -> bool {
+        let c = self.canvas;
+        self.opts.rulers
+            && c.width() > 0.0
+            && match axis {
+                GuideAxis::X => screen.x < c.x0 + RULER_PX,
+                GuideAxis::Y => screen.y < c.y0 + RULER_PX,
+            }
+    }
+
+    /// The visible guide nearest `world` within the hit tolerance.
+    fn guide_at(&self, world: Point) -> Option<usize> {
+        if !self.opts.guides {
+            return None;
+        }
+        let tol = self.px_to_world(HIT_PX);
+        let dist = |g: &Guide| match g.axis {
+            GuideAxis::X => (world.x - g.position).abs(),
+            GuideAxis::Y => (world.y - g.position).abs(),
+        };
+        let guides = self.editor.doc().guides();
+        (0..guides.len()).filter(|i| dist(&guides[*i]) <= tol).min_by(|a, b| dist(&guides[*a]).total_cmp(&dist(&guides[*b])))
+    }
+
+    /// Release of a guide press: a drag out of a ruler adds a guide, a drag of a guide
+    /// moves it (or removes it when dropped on its ruler), a click selects it.
+    fn finish_guide(&mut self, axis: GuideAxis, index: Option<usize>, dragging: bool, screen: Point) {
+        let position = self.guide_pos(axis);
+        let off = self.over_ruler(screen, axis);
+        match (index, dragging) {
+            (None, true) if !off => {
+                if self.editor.add_guide(Guide { axis, position }) {
+                    self.opts.guides = true;
+                }
+            }
+            (Some(i), true) if off => _ = self.editor.remove_guide(i),
+            (Some(i), true) => {
+                self.editor.move_guide(i, position);
+                self.guide_sel = Some(i);
+            }
+            (Some(i), false) => {
+                self.guide_sel = Some(i);
+                self.editor.clear_selection();
+            }
+            _ => {}
+        }
     }
 
     /// End point of a line drawn from `a` towards `b`; with Shift held, the angle snaps to
@@ -301,9 +771,10 @@ impl Input {
 
     /// World box of a shape dragged from `start` to `end` (screen): with Shift held its sides
     /// are equal (the longer one wins), with Alt `start` is its centre.
+    /// Both corners are snapped (`snap_point`) first.
     fn draw_rect(&self, start: Point, end: Point) -> Rect {
-        let a = self.world(start);
-        let mut d = self.world(end) - a;
+        let a = self.snap_point(self.world(start)).0;
+        let mut d = self.snap_point(self.world(end)).0 - a;
         if self.mods.shift {
             let m = d.x.abs().max(d.y.abs());
             d = Vec2::new(m.copysign(d.x), m.copysign(d.y));
@@ -315,11 +786,12 @@ impl Input {
         }
     }
 
-    /// Current modifier state; returns true so a line preview can re-snap (a resize in
-    /// progress is re-applied: Shift keeps the aspect ratio, Alt resizes about the centre).
+    /// Current modifier state; returns true so a line preview can re-snap (a move or resize
+    /// in progress is re-applied: Shift keeps the aspect ratio, Alt resizes about the
+    /// centre, Ctrl turns snapping off).
     pub fn set_mods(&mut self, mods: Mods) -> bool {
         self.mods = mods;
-        if matches!(self.gesture, Gesture::Left { press: Press::Resize(_), dragging: true, .. }) {
+        if matches!(self.gesture, Gesture::Left { press: Press::Resize(_) | Press::Move { .. }, dragging: true, .. }) {
             self.pointer_move(self.cursor);
         }
         true
@@ -379,16 +851,25 @@ impl Input {
             return false;
         }
         let world = self.world(screen);
-        let press = match self.tool {
-            Tool::Frame => Press::Frame,
-            Tool::Rectangle => Press::Draw(ShapeKind::Rectangle),
-            Tool::Ellipse => Press::Draw(ShapeKind::Ellipse),
-            Tool::Polygon => Press::Draw(ShapeKind::Polygon),
-            Tool::Star => Press::Draw(ShapeKind::Star),
-            Tool::Line => Press::Draw(ShapeKind::Line),
-            Tool::Text => Press::Text,
-            Tool::Select => self.select_press(world, mods),
+        self.guide_sel = None;
+        let tool = if self.ruler_axis(screen).is_some() { None } else { Some(self.tool) };
+        let press = match tool {
+            None => Press::Guide { axis: self.ruler_axis(screen).unwrap_or(GuideAxis::X), index: None },
+            Some(Tool::Frame) => Press::Frame,
+            Some(Tool::Rectangle) => Press::Draw(ShapeKind::Rectangle),
+            Some(Tool::Ellipse) => Press::Draw(ShapeKind::Ellipse),
+            Some(Tool::Polygon) => Press::Draw(ShapeKind::Polygon),
+            Some(Tool::Star) => Press::Draw(ShapeKind::Star),
+            Some(Tool::Line) => Press::Draw(ShapeKind::Line),
+            Some(Tool::Text) => Press::Text,
+            Some(Tool::Select) => self.select_press(world, mods),
         };
+        if matches!(press, Press::Draw(_) | Press::Frame | Press::Text) {
+            // A new shape goes into the artboard under its press point, else the top level.
+            let doc = self.editor.doc();
+            let parent = snap::artboard_at(doc, world).unwrap_or(doc.root());
+            self.snap = Some(DragSnap { start: Rect::from_points(world, world), targets: self.targets(parent, &[]) });
+        }
         self.gesture = Gesture::Left { start: screen, press, dragging: false, mods };
         true
     }
@@ -400,6 +881,9 @@ impl Input {
             .and_then(|b| handle_at(b, world, self.px_to_world(HANDLE_GRAB_PX)));
         if let Some(h) = handle {
             return Press::Resize(h);
+        }
+        if let Some(i) = self.guide_at(world) {
+            return Press::Guide { axis: self.editor.doc().guides()[i].axis, index: Some(i) };
         }
         match self.target(world, mods.ctrl) {
             Some(id) if self.editor.selection().contains(&id) => Press::Move { reclick: true },
@@ -423,17 +907,18 @@ impl Input {
     pub fn pointer_move(&mut self, screen: Point) -> bool {
         let last = std::mem::replace(&mut self.cursor, screen);
         match self.gesture {
-            Gesture::Idle => false,
+            // Alt measurements follow the pointer.
+            Gesture::Idle => self.mods.alt && !self.editor.selection().is_empty(),
             Gesture::Pan(_) => {
                 self.view.pan += screen - last;
                 true
             }
-            Gesture::Left { start, press, ref mut dragging, mods } => {
-                if !*dragging {
+            Gesture::Left { start, press, dragging, mods } => {
+                if !dragging {
                     if (screen - start).hypot() <= CLICK_SLOP_PX {
                         return false;
                     }
-                    *dragging = true;
+                    self.gesture = Gesture::Left { start, press, dragging: true, mods };
                     match press {
                         // Alt held as the drag starts: drag copies, the originals stay.
                         Press::Move { .. } if mods.alt || self.mods.alt => self.editor.begin_move_duplicate(),
@@ -441,10 +926,13 @@ impl Input {
                         Press::Resize(h) => self.editor.begin_resize(h),
                         _ => {}
                     }
+                    if matches!(press, Press::Move { .. } | Press::Resize(_)) && self.editor.is_dragging() {
+                        self.snap = self.move_snap();
+                    }
                 }
                 if matches!(press, Press::Move { .. } | Press::Resize(_)) {
-                    let opts = ResizeOpts { keep_aspect: self.mods.shift, from_centre: self.mods.alt };
-                    self.editor.update_drag_with(self.world(screen) - self.world(start), opts);
+                    let (delta, _) = self.drag_delta(press, self.world(screen) - self.world(start));
+                    self.editor.update_drag_with(delta, self.resize_opts());
                 }
                 if matches!(press, Press::Resize(_)) {
                     text::fit_heights(&mut self.editor);
@@ -473,7 +961,8 @@ impl Input {
                     }
                     (Press::Marquee, false) if !mods.shift => self.editor.clear_selection(),
                     (Press::Draw(ShapeKind::Line), true) => {
-                        self.editor.add_line(a, self.line_end(a, b));
+                        let (a, b) = self.line_points(start, screen);
+                        self.editor.add_line(a, b);
                         self.tool = Tool::Select;
                     }
                     (Press::Draw(kind), true) => {
@@ -484,10 +973,11 @@ impl Input {
                         self.editor.add_frame(self.draw_rect(start, screen));
                         self.tool = Tool::Select;
                     }
+                    (Press::Guide { axis, index }, _) => self.finish_guide(axis, index, dragging, screen),
                     (Press::Text, _) => {
-                        let r = Rect::from_points(a, b);
+                        let r = self.text_rect(start, screen);
                         let width = dragging.then_some(r.width());
-                        let at = if dragging { r.origin() } else { a };
+                        let at = if dragging { r.origin() } else { self.snap_point(a).0 };
                         self.focus_text = text::create(&mut self.editor, at, width).is_some();
                         self.tool = Tool::Select;
                     }
@@ -496,6 +986,7 @@ impl Input {
                 if double && matches!(press, Press::Move { .. }) {
                     self.double_click_at(a);
                 }
+                self.snap = None;
                 return true;
             }
             _ => {}
@@ -622,6 +1113,7 @@ impl Input {
             self.editor.cancel_drag();
         }
         self.gesture = Gesture::Idle;
+        self.snap = None;
     }
 
     /// Window lost focus: forget held keys (their releases go to another window).
@@ -638,6 +1130,10 @@ impl Input {
     pub fn key(&mut self, key: KeyIn, mods: Mods) -> bool {
         self.end_text_edit();
         self.notice = None;
+        if let Some(t) = view_toggle(key, mods) {
+            self.toggle(t);
+            return true;
+        }
         if let Some(cmd) = edit_command(key, mods) {
             self.run(cmd);
             return true;
@@ -646,13 +1142,19 @@ impl Input {
         match key {
             KeyIn::Escape => {
                 // Steps out of an entered group first; at the top level, deselects.
-                if self.gesture == Gesture::Idle && !self.step_out(true) {
+                if self.gesture == Gesture::Idle && self.guide_sel.take().is_none() && !self.step_out(true) {
                     self.editor.clear_selection();
                 }
                 self.cancel();
                 self.tool = Tool::Select;
             }
-            KeyIn::Delete => self.editor.delete_selection(),
+            KeyIn::Delete => match self.selected_guide() {
+                Some(i) => {
+                    self.editor.remove_guide(i);
+                    self.guide_sel = None;
+                }
+                None => self.editor.delete_selection(),
+            },
             KeyIn::Tab => self.cycle(mods.shift),
             KeyIn::Enter if mods.shift => _ = self.step_out(false),
             KeyIn::Enter => self.step_in(),

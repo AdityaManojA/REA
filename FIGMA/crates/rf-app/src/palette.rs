@@ -1,0 +1,299 @@
+//! The command table and the quick-actions palette (Ctrl+K or Ctrl+/): a search field over
+//! every command, fuzzy-matched, each with its shortcut; Enter runs the selected one.
+
+use std::path::PathBuf;
+
+use egui::{Align2, Key, Modifiers, RichText};
+use rf_editor::{AlignMode, Axis, Editor, ZOrder};
+use rf_model::NodeId;
+
+use crate::files::IoCmd;
+use crate::input::{AppCommand, EditCmd, FileAction, KeyIn, Mods, Tool, ViewToggle};
+use crate::ui::Action;
+
+/// Commands of the palette, find/replace and version panels, applied by the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PanelAction {
+    /// Show (or hide) the quick-actions palette.
+    Palette,
+    /// Show the find and replace panel.
+    Find,
+    /// Ask for a version name (after a first save), then store a snapshot.
+    SaveVersion,
+    /// Show the version history panel.
+    History,
+    SelectAll,
+    /// Select a match and bring it into view.
+    FindGo(NodeId),
+    /// New text content per node, as one undo step.
+    Replace(Vec<(NodeId, String)>),
+    /// Store a snapshot named so.
+    SaveVersionNamed(String),
+    VersionPreview(PathBuf),
+    VersionRestore(PathBuf),
+    VersionDelete(PathBuf),
+}
+
+/// When a command applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    Always,
+    /// Something is selected (one layer aligns to its container).
+    Selection,
+    /// At least three nodes are selected (distribute).
+    Three,
+    CanUndo,
+    CanRedo,
+}
+
+impl When {
+    pub fn holds(self, ed: &Editor) -> bool {
+        let n = ed.selection().len();
+        match self {
+            When::Always => true,
+            When::Selection => n > 0,
+            When::Three => n >= 3,
+            When::CanUndo => ed.can_undo(),
+            When::CanRedo => ed.can_redo(),
+        }
+    }
+}
+
+/// One row of the command table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Command {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Shortcut as the README and the hint write it ("" = none).
+    pub keys: &'static str,
+    pub when: When,
+    pub action: Action,
+}
+
+fn c(id: &'static str, label: &'static str, keys: &'static str, when: When, action: Action) -> Command {
+    Command { id, label, keys, when, action }
+}
+
+/// Every command the app has, in menu order. The single source for the palette.
+pub fn commands() -> Vec<Command> {
+    use Action as A;
+    use When::*;
+    let edit = A::Edit;
+    vec![
+        c("file.new", "New document", "Ctrl+N", Always, A::File(FileAction::New)),
+        c("file.open", "Open…", "Ctrl+O", Always, A::File(FileAction::Open)),
+        c("file.save", "Save", "Ctrl+S", Always, A::File(FileAction::Save)),
+        c("file.save_as", "Save as…", "Ctrl+Shift+S", Always, A::File(FileAction::SaveAs)),
+        c("file.export_png", "Export PNG…", "Ctrl+Shift+E", Always, A::File(FileAction::ExportPng)),
+        c("file.save_version", "Save version…", "Ctrl+Alt+S", Always, A::Panel(PanelAction::SaveVersion)),
+        c("file.history", "Version history…", "", Always, A::Panel(PanelAction::History)),
+        c("file.place_image", "Place image…", "Ctrl+Shift+K", Always, A::Io(IoCmd::PlaceImage)),
+        c("file.import", "Import…", "", Always, A::Io(IoCmd::Import)),
+        c("edit.copy_png", "Copy as PNG", "", Selection, A::Io(IoCmd::CopyAsPng)),
+        c("edit.copy_svg", "Copy as SVG", "", Selection, A::Io(IoCmd::CopyAsSvg)),
+        c("edit.undo", "Undo", "Ctrl+Z", CanUndo, A::Undo),
+        c("edit.redo", "Redo", "Ctrl+Shift+Z", CanRedo, A::Redo),
+        c("edit.cut", "Cut", "Ctrl+X", Selection, A::Command(AppCommand::Cut)),
+        c("edit.copy", "Copy", "Ctrl+C", Selection, A::Command(AppCommand::Copy)),
+        c("edit.paste", "Paste", "Ctrl+V", Always, A::Command(AppCommand::Paste)),
+        c("edit.paste_in_place", "Paste in place", "Ctrl+Shift+V", Always, A::Command(AppCommand::PasteInPlace)),
+        c("edit.duplicate", "Duplicate", "Ctrl+D", Selection, edit(EditCmd::Duplicate)),
+        c("edit.delete", "Delete", "Delete", Selection, edit(EditCmd::Delete)),
+        c("edit.select_all", "Select all", "Ctrl+A", Always, A::Panel(PanelAction::SelectAll)),
+        c("edit.find", "Find and replace…", "Ctrl+F", Always, A::Panel(PanelAction::Find)),
+        c("edit.group", "Group", "Ctrl+G", Selection, edit(EditCmd::Group)),
+        c("edit.ungroup", "Ungroup", "Ctrl+Shift+G", Selection, edit(EditCmd::Ungroup)),
+        c("arrange.front", "Bring to front", "]", Selection, edit(EditCmd::Order(ZOrder::Front))),
+        c("arrange.forward", "Bring forward", "Ctrl+]", Selection, edit(EditCmd::Order(ZOrder::Forward))),
+        c("arrange.backward", "Send backward", "Ctrl+[", Selection, edit(EditCmd::Order(ZOrder::Backward))),
+        c("arrange.back", "Send to back", "[", Selection, edit(EditCmd::Order(ZOrder::Back))),
+        c("arrange.flip_h", "Flip horizontal", "Shift+H", Selection, edit(EditCmd::Flip(Axis::Horizontal))),
+        c("arrange.flip_v", "Flip vertical", "Shift+V", Selection, edit(EditCmd::Flip(Axis::Vertical))),
+        c("align.left", "Align left", "Alt+A", Selection, edit(EditCmd::Align(AlignMode::Left))),
+        c("align.hcenter", "Align horizontal centres", "Alt+H", Selection, edit(EditCmd::Align(AlignMode::HCenter))),
+        c("align.right", "Align right", "Alt+D", Selection, edit(EditCmd::Align(AlignMode::Right))),
+        c("align.top", "Align top", "Alt+W", Selection, edit(EditCmd::Align(AlignMode::Top))),
+        c("align.vmiddle", "Align vertical middles", "Alt+V", Selection, edit(EditCmd::Align(AlignMode::VMiddle))),
+        c("align.bottom", "Align bottom", "Alt+S", Selection, edit(EditCmd::Align(AlignMode::Bottom))),
+        c("align.distribute_h", "Distribute horizontal spacing", "Alt+Shift+H", Three, edit(EditCmd::Distribute(Axis::Horizontal))),
+        c("align.distribute_v", "Distribute vertical spacing", "Alt+Shift+V", Three, edit(EditCmd::Distribute(Axis::Vertical))),
+        c("tool.select", "Select tool", "V", Always, A::Tool(Tool::Select)),
+        c("tool.frame", "Frame tool", "F", Always, A::Tool(Tool::Frame)),
+        c("tool.rectangle", "Rectangle tool", "R", Always, A::Tool(Tool::Rectangle)),
+        c("tool.ellipse", "Ellipse tool", "O", Always, A::Tool(Tool::Ellipse)),
+        c("tool.polygon", "Polygon tool", "", Always, A::Tool(Tool::Polygon)),
+        c("tool.star", "Star tool", "", Always, A::Tool(Tool::Star)),
+        c("tool.line", "Line tool", "L", Always, A::Tool(Tool::Line)),
+        c("tool.text", "Text tool", "T", Always, A::Tool(Tool::Text)),
+        c("view.zoom_in", "Zoom in", "Ctrl+=", Always, A::ZoomIn),
+        c("view.zoom_out", "Zoom out", "Ctrl+-", Always, A::ZoomOut),
+        c("view.zoom_100", "Zoom to 100%", "Ctrl+0", Always, A::Zoom100),
+        c("view.fit", "Zoom to fit", "Ctrl+1", Always, A::Fit),
+        c("view.rulers", "Show or hide rulers", "Shift+R", Always, A::View(ViewToggle::Rulers)),
+        c("view.guides", "Show or hide guides", "Ctrl+;", Always, A::View(ViewToggle::Guides)),
+        c("view.grids", "Show or hide layout grids", "Ctrl+'", Always, A::View(ViewToggle::LayoutGrids)),
+        c("view.snap_objects", "Snap to objects on or off", "", Always, A::View(ViewToggle::SnapObjects)),
+        c("view.snap_pixels", "Snap to pixel grid on or off", "", Always, A::View(ViewToggle::SnapPixels)),
+        c("view.palette", "Quick actions", "Ctrl+K", Always, A::Panel(PanelAction::Palette)),
+    ]
+}
+
+/// The palette, find and version-snapshot shortcuts: Ctrl+K or Ctrl+/ (any Shift, for
+/// layouts where `/` needs it), Ctrl+F, Ctrl+Alt+S.
+pub fn shortcut(key: KeyIn, mods: Mods) -> Option<PanelAction> {
+    let KeyIn::Char(ch) = key else { return None };
+    match (ch, mods.ctrl, mods.shift, mods.alt) {
+        ('k', true, false, false) | ('/', true, _, false) => Some(PanelAction::Palette),
+        ('f', true, false, false) => Some(PanelAction::Find),
+        ('s', true, false, true) => Some(PanelAction::SaveVersion),
+        _ => None,
+    }
+}
+
+/// Fuzzy score of `query` against `label`: `None` unless the query's characters appear in
+/// order (case-insensitive). Each matched character scores 1, plus 3 at the start of a word
+/// and 2 right after the previous match; a label that starts with the query gets 10 more.
+pub fn score(query: &str, label: &str) -> Option<u32> {
+    let q: Vec<char> = query.trim().to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let l: Vec<char> = label.to_lowercase().chars().collect();
+    let mut total = 0;
+    let mut at = 0;
+    let mut last: Option<usize> = None;
+    for qc in q {
+        // Prefer the next word start holding the character, else its next occurrence.
+        let word_start = |i: usize| i == 0 || !l[i - 1].is_alphanumeric();
+        let next = (at..l.len()).find(|&i| l[i] == qc && word_start(i) && last.is_none_or(|p| i != p + 1));
+        let near = (at..l.len()).find(|&i| l[i] == qc)?;
+        // A consecutive match beats jumping to a later word start.
+        let i = if last.is_some_and(|p| near == p + 1) { near } else { next.unwrap_or(near) };
+        total += 1 + if word_start(i) { 3 } else { 0 } + if last.is_some_and(|p| i == p + 1) { 2 } else { 0 };
+        last = Some(i);
+        at = i + 1;
+    }
+    if label.to_lowercase().starts_with(&query.trim().to_lowercase()) {
+        total += 10;
+    }
+    Some(total)
+}
+
+/// Indices into `cmds` of the commands matching `query`, best first (table order on ties).
+pub fn filter(cmds: &[Command], query: &str) -> Vec<usize> {
+    let mut hits: Vec<(u32, usize)> = cmds.iter().enumerate().filter_map(|(i, c)| score(query, c.label).map(|s| (s, i))).collect();
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    hits.into_iter().map(|(_, i)| i).collect()
+}
+
+/// The palette's state, kept in egui's memory while it is open.
+#[derive(Debug, Clone, Default)]
+struct State {
+    query: String,
+    selected: usize,
+    /// Give the search field the keyboard this frame.
+    focus: bool,
+    /// The search field had the keyboard at the end of the last frame (egui drops focus
+    /// on Esc before widgets see it).
+    typing: bool,
+}
+
+fn state_id() -> egui::Id {
+    egui::Id::unique("rf-palette")
+}
+
+/// Shows the palette, or hides it when it is open.
+pub fn toggle(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        if d.get_temp::<State>(state_id()).is_some() {
+            d.remove::<State>(state_id());
+        } else {
+            d.insert_temp(state_id(), State { focus: true, ..State::default() });
+        }
+    });
+}
+
+#[cfg(test)]
+pub fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<State>(state_id()).is_some())
+}
+
+/// Draws the palette when it is open; a chosen command goes to `out` and closes it.
+pub fn show(ctx: &egui::Context, ed: &Editor, out: &mut Vec<Action>) {
+    let Some(mut st) = ctx.data(|d| d.get_temp::<State>(state_id())) else { return };
+    let cmds = commands();
+    let hits = filter(&cmds, &st.query);
+    let mut close = false;
+    let mut moved = false;
+    egui::Window::new("Quick actions")
+        .title_bar(false)
+        .resizable(false)
+        .collapsible(false)
+        .anchor(Align2::CENTER_TOP, [0.0, 72.0])
+        .fixed_size([380.0, 320.0])
+        .show(ctx, |ui| {
+            let field = egui::Id::unique("rf-palette-field");
+            let focused = ui.memory(|mem| mem.has_focus(field));
+            if focused {
+                let (down, up, enter) = ui.input_mut(|i| {
+                    (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::Enter))
+                });
+                if down && st.selected + 1 < hits.len() {
+                    st.selected += 1;
+                }
+                if up {
+                    st.selected = st.selected.saturating_sub(1);
+                }
+                moved = down || up;
+                if enter {
+                    // The selected command, or the first enabled one below it.
+                    let pick = hits.iter().skip(st.selected).find(|i| cmds[**i].when.holds(ed));
+                    if let Some(i) = pick {
+                        out.push(cmds[*i].action.clone());
+                    }
+                    close = true;
+                }
+            }
+            close |= st.typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            let r = ui.add(egui::TextEdit::singleline(&mut st.query).id(field).hint_text("Search commands").desired_width(f32::INFINITY));
+            crate::ui::record_rect(ui, "palette query", r.rect);
+            if r.changed() {
+                st.selected = 0;
+            }
+            if std::mem::take(&mut st.focus) {
+                r.request_focus();
+            }
+            st.typing = r.has_focus();
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                if hits.is_empty() {
+                    ui.label(RichText::new("No matching command").weak());
+                }
+                for (row, i) in hits.iter().enumerate() {
+                    let cmd = &cmds[*i];
+                    let enabled = cmd.when.holds(ed);
+                    let button = egui::Button::selectable(row == st.selected, cmd.label).shortcut_text(cmd.keys);
+                    let resp = ui.add_enabled(enabled, button.min_size(egui::vec2(ui.available_width(), 0.0)));
+                    crate::ui::record_rect(ui, &format!("palette {}", cmd.id), resp.rect);
+                    if row == st.selected && moved {
+                        resp.scroll_to_me(None);
+                    }
+                    if resp.clicked() {
+                        out.push(cmd.action.clone());
+                        close = true;
+                    }
+                }
+            });
+        });
+    ctx.data_mut(|d| {
+        if close {
+            d.remove::<State>(state_id());
+        } else {
+            d.insert_temp(state_id(), st);
+        }
+    });
+}
+
+#[cfg(test)]
+#[path = "palette_tests.rs"]
+mod tests;

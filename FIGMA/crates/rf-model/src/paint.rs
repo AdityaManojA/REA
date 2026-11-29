@@ -4,6 +4,7 @@
 use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
+use crate::image::ImagePaint;
 use crate::Color;
 
 /// At most this many fills, and this many strokes, per node.
@@ -41,6 +42,8 @@ pub enum PaintKind {
     Linear,
     Radial,
     Angular,
+    /// An image fill (not offered by `ALL`, which lists the kinds a paint can be switched to).
+    Image,
 }
 
 impl PaintKind {
@@ -52,6 +55,7 @@ impl PaintKind {
             PaintKind::Linear => "Linear",
             PaintKind::Radial => "Radial",
             PaintKind::Angular => "Angular",
+            PaintKind::Image => "Image",
         }
     }
 }
@@ -63,6 +67,8 @@ pub enum Paint {
     LinearGradient(Gradient),
     RadialGradient(Gradient),
     AngularGradient(Gradient),
+    /// An image (see `ImagePaint`); its blob lives in the document's `images`.
+    Image(ImagePaint),
     /// `paint` drawn at `opacity` (0..=1) and only when `visible`. `paint` is never itself
     /// `Styled`. A bare paint is opacity 1 and visible; build this with [`Paint::with_style`],
     /// which keeps the bare form for the defaults.
@@ -89,7 +95,7 @@ impl Gradient {
     /// angular centred, reaching the right edge.
     pub fn new(kind: PaintKind, stops: Vec<GradientStop>) -> Self {
         let (start, end) = match kind {
-            PaintKind::Linear | PaintKind::Solid => (Point::new(0.0, 0.5), Point::new(1.0, 0.5)),
+            PaintKind::Linear | PaintKind::Solid | PaintKind::Image => (Point::new(0.0, 0.5), Point::new(1.0, 0.5)),
             PaintKind::Radial | PaintKind::Angular => (Point::new(0.5, 0.5), Point::new(1.0, 0.5)),
         };
         Gradient { stops, start, end }
@@ -194,6 +200,7 @@ impl Paint {
             Paint::LinearGradient(_) => PaintKind::Linear,
             Paint::RadialGradient(_) => PaintKind::Radial,
             Paint::AngularGradient(_) => PaintKind::Angular,
+            Paint::Image(_) => PaintKind::Image,
         }
     }
 
@@ -213,11 +220,20 @@ impl Paint {
         }
     }
 
-    /// The colour shown for the paint in a single swatch: a solid's colour, or a gradient's
-    /// first stop.
+    /// The image paint of an image fill.
+    pub fn image(&self) -> Option<&ImagePaint> {
+        match self.base() {
+            Paint::Image(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// The colour shown for the paint in a single swatch: a solid's colour, a gradient's
+    /// first stop, mid grey for an image.
     pub fn first_color(&self) -> Color {
         match self.base() {
             Paint::Solid(c) => *c,
+            Paint::Image(_) => Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 },
             _ => self.gradient().and_then(|g| g.stops.first()).map_or(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, |s| s.color),
         }
     }
@@ -225,7 +241,7 @@ impl Paint {
     /// A base gradient paint of `kind` holding `g` (`Solid` gives the first stop's colour).
     pub fn from_gradient(kind: PaintKind, g: Gradient) -> Paint {
         match kind {
-            PaintKind::Solid => Paint::Solid(g.stops.first().map_or(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, |s| s.color)),
+            PaintKind::Solid | PaintKind::Image => Paint::Solid(g.stops.first().map_or(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, |s| s.color)),
             PaintKind::Linear => Paint::LinearGradient(g),
             PaintKind::Radial => Paint::RadialGradient(g),
             PaintKind::Angular => Paint::AngularGradient(g),
@@ -242,6 +258,10 @@ impl Paint {
         }
         let stops = match self.base() {
             Paint::Solid(c) => vec![GradientStop::new(0.0, *c), GradientStop::new(1.0, Color { a: 0.0, ..*c })],
+            Paint::Image(_) => {
+                let c = self.first_color();
+                vec![GradientStop::new(0.0, c), GradientStop::new(1.0, Color { a: 0.0, ..c })]
+            }
             _ => self.gradient().map(|g| g.stops.clone()).unwrap_or_default(),
         };
         self.with_base(Paint::from_gradient(kind, Gradient::new(kind, stops)))
@@ -253,6 +273,7 @@ impl Paint {
         match self {
             Paint::Solid(c) => valid_color(c),
             Paint::LinearGradient(g) | Paint::RadialGradient(g) | Paint::AngularGradient(g) => g.is_valid(),
+            Paint::Image(i) => i.is_valid(),
             Paint::Styled { paint, opacity, .. } => {
                 opacity.is_finite() && (0.0..=1.0).contains(opacity) && !matches!(**paint, Paint::Styled { .. }) && paint.is_valid()
             }

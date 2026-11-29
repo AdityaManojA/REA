@@ -1,0 +1,132 @@
+use super::*;
+
+fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+    let rgba: Vec<u8> = (0..w * h).flat_map(|_| [0, 0, 255, 255]).collect();
+    rf_io::encode_png(w, h, &rgba).unwrap()
+}
+
+fn dir(s: &Session) -> PathBuf {
+    s.path().parent().unwrap().to_path_buf()
+}
+
+#[test]
+fn image_fill_by_path_is_stored_and_reported_without_bytes() {
+    let mut s = session();
+    std::fs::write(dir(&s).join("photo.png"), png_bytes(4, 2)).unwrap();
+    let r = create(&mut s, json!({"kind":"rect","x":10,"y":10,"w":40,"h":20,"fill":{"type":"image","image_path":"photo.png","mode":"fit","opacity":0.5}})).unwrap();
+    assert_eq!(s.doc().images().len(), 1);
+    let n = info(&s, &r.id);
+    let PaintIn::Paint(spec) = &n.fills[0] else { panic!("{:?}", n.fills) };
+    assert_eq!((spec.kind, spec.mode, spec.image_size, spec.opacity), (PaintType::Image, Some(ImageModeIn::Fit), Some([4, 2]), Some(0.5)));
+    let id = spec.image.clone().unwrap();
+    assert_eq!(id.len(), 32);
+    let text = serde_json::to_string(&n).unwrap();
+    assert!(!text.contains("base64") && text.len() < 2000, "no bytes in get_nodes: {text}");
+    // The reported paint can be given back (reusing the stored image).
+    let r2 = create(&mut s, json!({"kind":"ellipse","x":60,"y":10,"w":20,"h":20,"fills":[n.fills[0].clone()]})).unwrap();
+    assert_eq!(info(&s, &r2.id).fills, n.fills);
+    assert_eq!(s.doc().images().len(), 1);
+    // Strokes cannot be images; unknown ids are refused.
+    let before = snapshot(&s);
+    let r = update(&mut s, json!({"id": r.id, "stroke": {"color": {"type":"image","image":id}, "width": 2}}));
+    rejected(&s, &before, r, "fills only");
+    let r = update(&mut s, json!({"id": r2.id, "fill": {"type":"image","image":"0123456789abcdef0123456789abcdef"}}));
+    rejected(&s, &before, r, "not in the document");
+    // Saved and reopened, the image is still there.
+    s.save().unwrap();
+    let again = Session::open(s.path(), false).unwrap();
+    assert_eq!(again.doc().images().len(), 1);
+}
+
+#[test]
+fn image_paths_outside_the_folder_or_oversized_or_garbage_are_rejected() {
+    let mut s = session();
+    let d = dir(&s);
+    std::fs::write(d.join("bad.png"), b"\x89PNG\r\n\x1a\ngarbage").unwrap();
+    std::fs::write(d.join("note.txt"), b"x").unwrap();
+    let big = vec![0u8; rf_model::MAX_IMAGE_BYTES + 10];
+    std::fs::write(d.join("big.png"), big).unwrap();
+    let outside = d.parent().unwrap().join(format!("rf-outside-{}.png", std::process::id()));
+    std::fs::write(&outside, png_bytes(1, 1)).unwrap();
+    let board = artboard(&s);
+    let before = snapshot(&s);
+    for (path, needle) in [
+        ("../".to_string() + outside.file_name().unwrap().to_str().unwrap(), "\"..\""),
+        (outside.display().to_string(), "absolute"),
+        ("missing.png".into(), "does not exist"),
+        ("note.txt".into(), "does not end in"),
+        ("bad.png".into(), "could not be"),
+        ("big.png".into(), "32 MB"),
+    ] {
+        let r = update(&mut s, json!({"id": board, "fill": {"type":"image","image_path": path}}));
+        rejected(&s, &before, r, needle);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, d.join("link.png")).unwrap();
+        let r = update(&mut s, json!({"id": board, "fill": {"type":"image","image_path":"link.png"}}));
+        rejected(&s, &before, r, "outside");
+    }
+    let _ = std::fs::remove_file(outside);
+}
+
+const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+  <rect id="a" width="40" height="40" fill="#ff0000"/>
+  <g id="g" transform="translate(50 0)"><circle cx="20" cy="20" r="10" fill="#00ff00"/></g>
+  <text x="0" y="45">hi</text>
+</svg>"##;
+
+#[test]
+fn import_svg_is_one_step_and_reports_skipped_features() {
+    let mut s = session();
+    std::fs::write(dir(&s).join("logo.svg"), SVG).unwrap();
+    let board = artboard(&s);
+    let r = s.import_svg(&ImportSvgParams { path: "logo.svg".into(), parent: Some(board.clone()) }).unwrap();
+    valid(&s);
+    assert_eq!(r.ids.len(), 3, "{r:?}");
+    assert!(r.unsupported.as_deref().is_some_and(|u| u.contains("text (1)")), "{r:?}");
+    let g = info(&s, &r.ids[0]);
+    assert_eq!((g.kind.as_str(), g.name.as_str(), g.parent.as_deref()), ("group", "logo.svg", Some(board.as_str())));
+    assert_eq!(info(&s, &r.ids[1]).fills, vec![PaintIn::from("#FF0000")]);
+    assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Import SVG"));
+    undo(&mut s, 1);
+    assert!(s.doc().get(parse_id(&r.ids[0]).unwrap()).is_none(), "one undo step");
+    let before = snapshot(&s);
+    std::fs::write(dir(&s).join("broken.svg"), "<svg").unwrap();
+    for (path, needle) in [("broken.svg", "could not import"), ("../x.svg", "\"..\""), ("logo.png", "does not end in .svg"), ("nope.svg", "does not exist")] {
+        let r = s.import_svg(&ImportSvgParams { path: path.into(), parent: None });
+        rejected(&s, &before, r, needle);
+    }
+}
+
+#[test]
+fn export_writes_png_jpg_and_svg_inside_the_folder_only() {
+    let mut s = session();
+    let a = rect(&mut s, 10.0, 10.0);
+    let d = dir(&s);
+    let svg = s.export(&ExportParams { ids: Some(vec![a.clone()]), format: ExportFormatIn::Svg, scale: Some(2.0), path: "out.svg".into() }).unwrap();
+    let text = std::fs::read_to_string(&svg.path).unwrap();
+    assert!(text.contains(r#"width="100" height="40" viewBox="10 10 50 20""#), "{text}");
+    for (format, path) in [(ExportFormatIn::Png, "out.png"), (ExportFormatIn::Jpg, "out.jpg")] {
+        match s.export(&ExportParams { ids: Some(vec![a.clone()]), format, scale: Some(2.0), path: path.into() }) {
+            Ok(e) => {
+                assert_eq!((e.width, e.height), (100, 40));
+                let bytes = std::fs::read(d.join(path)).unwrap();
+                let magic: &[u8] = if format == ExportFormatIn::Jpg { &[0xff, 0xd8, 0xff] } else { b"\x89PNG" };
+                assert!(bytes.starts_with(magic));
+            }
+            Err(e) if e.message.contains("no GPU adapter") => return println!("SKIPPED: {e}"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    for (format, path, needle) in [
+        (ExportFormatIn::Png, "../out.png", "\"..\""),
+        (ExportFormatIn::Jpg, "out.png", "does not end in .jpg"),
+        (ExportFormatIn::Svg, "missing/out.svg", "does not exist"),
+    ] {
+        let e = s.export(&ExportParams { ids: None, format, scale: None, path: path.into() }).unwrap_err();
+        assert!(e.message.contains(needle), "{e:?}");
+    }
+    let e = s.export(&ExportParams { ids: None, format: ExportFormatIn::Png, scale: Some(9.0), path: "x.png".into() }).unwrap_err();
+    assert!(e.message.contains("scale"), "{e:?}");
+}

@@ -14,7 +14,8 @@ use vello::wgpu;
 use winit::window::Window;
 
 use crate::canvas::UiWants;
-use crate::input::{AppCommand, EditCmd, FileAction, Tool};
+use crate::files::IoCmd;
+use crate::input::{AppCommand, EditCmd, FileAction, Tool, ViewToggle};
 use crate::layers::{rows, Row};
 use rf_model::NodeKind;
 use crate::props::{summarize, Field, PaintEdit, Summary, TextEdit, Value};
@@ -168,8 +169,16 @@ pub enum Action {
     /// `dragging`: the gesture continues in later frames.
     Geometry { field: Field, value: f64, dragging: bool },
     Paint { edit: PaintEdit, dragging: bool },
+    /// Import, export or copy-as command (`files::IoCmd`).
+    Io(IoCmd),
     /// The pointer is up: any property gesture is over.
     EndGesture,
+    /// A View menu toggle.
+    View(ViewToggle),
+    /// Sets or removes a frame's layout grid.
+    SetGrid { id: NodeId, grid: Option<rf_model::LayoutGrid> },
+    /// Quick actions, find and replace, version snapshots.
+    Panel(crate::palette::PanelAction),
 }
 
 /// What the panels show: read once per frame from the app.
@@ -185,6 +194,8 @@ pub struct Model<'a> {
     pub status: Option<String>,
     /// Screen bounds (logical pixels) of the entered group or frame, outlined on the canvas.
     pub entered: Option<kurbo::Rect>,
+    /// Rulers, view settings and the numbers drawn over the canvas.
+    pub marks: crate::rulers::Marks,
 }
 
 pub struct FrameOut {
@@ -203,6 +214,9 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         .default_size(RIGHT_PANEL_W)
         .size_range(200.0..=480.0)
         .show(ui, |ui| side_panel(ui, m, &mut out));
+    crate::palette::show(ui.ctx(), m.editor, &mut out);
+    crate::find::show(ui.ctx(), m.editor, &mut out);
+    crate::snapshots::show(ui.ctx(), &mut out);
     if !ui.input(|i| i.pointer.any_down()) {
         out.push(Action::EndGesture);
     }
@@ -211,6 +225,7 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         let e = Rect::from_min_max(Pos2::new(e.x0 as f32, e.y0 as f32), Pos2::new(e.x1 as f32, e.y1 as f32));
         ui.painter_at(r).rect_stroke(e.expand(2.0), 2.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.5)), StrokeKind::Outside);
     }
+    crate::rulers::paint(&ui.painter_at(r), r, &m.marks);
     let canvas = kurbo::Rect::new(r.min.x.into(), r.min.y.into(), r.max.x.into(), r.max.y.into());
     FrameOut { actions: out, canvas }
 }
@@ -226,11 +241,22 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             ("New", "Ctrl+N", FileAction::New),
             ("Open…", "Ctrl+O", FileAction::Open),
             ("Save", "Ctrl+S (Save As: Ctrl+Shift+S)", FileAction::Save),
-            ("Export PNG…", "Ctrl+Shift+E", FileAction::ExportPng),
+            ("Export…", "Ctrl+Shift+E: every layer with export settings, else the whole document as a 2× PNG", FileAction::ExportPng),
         ];
         for (label, keys, action) in file {
             if ui.button(label).on_hover_text(keys).clicked() {
                 out.push(Action::File(action));
+            }
+        }
+        let io = [
+            ("Place image…", "PNG, JPEG, WebP or GIF (first frame) as image-filled rectangles (Ctrl+Shift+K); or drop files on the canvas", IoCmd::PlaceImage),
+            ("Import…", "SVG as editable layers, or images", IoCmd::Import),
+        ];
+        for (label, tip, cmd) in io {
+            let r = ui.button(label).on_hover_text(tip);
+            test_rect(ui, &format!("file {label}"), r.rect);
+            if r.clicked() {
+                out.push(Action::Io(cmd));
             }
         }
         ui.separator();
@@ -242,6 +268,7 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             out.push(Action::Redo);
         }
         edit_menu(ui, m, out);
+        view_menu(ui, m, out);
         if let Some(status) = &m.status {
             ui.separator();
             ui.label(egui::RichText::new(status).color(TEXT_WEAK).monospace());
@@ -297,8 +324,85 @@ fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
                 ui.close();
             }
         }
+        ui.separator();
+        for (label, cmd) in [("Copy as PNG", IoCmd::CopyAsPng), ("Copy as SVG", IoCmd::CopyAsSvg)] {
+            let r = ui.add_enabled(any, egui::Button::new(label));
+            test_rect(ui, &format!("edit {label}"), r.rect);
+            if r.clicked() {
+                out.push(Action::Io(cmd));
+                ui.close();
+            }
+        }
     });
     test_rect(ui, "edit", menu.response.rect);
+}
+
+/// Layout grid of a single selected frame: on or off, and its cell size. One undo step per
+/// change: a drag on the size applies when it ends, a typed size when it is committed.
+fn layout_grid_row(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
+    let &[id] = m.editor.selection() else { return };
+    let Some(n) = m.editor.doc().get(id).filter(|n| n.kind == NodeKind::Frame) else { return };
+    let grid = n.layout_grid;
+    ui.horizontal(|ui| {
+        let mut on = grid.is_some();
+        let r = ui.checkbox(&mut on, "Layout grid").on_hover_text("Uniform grid over the frame (Ctrl+' shows or hides all)");
+        test_rect(ui, "grid on", r.rect);
+        if r.changed() {
+            out.push(Action::SetGrid { id, grid: on.then(rf_model::LayoutGrid::default) });
+        }
+        let Some(g) = grid else { return };
+        let key = egui::Id::unique(("rf-grid-cell", id));
+        let mut cell = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(g.cell);
+        let range = rf_model::MIN_GRID_CELL..=rf_model::MAX_GRID_CELL;
+        let r = ui.add(DragValue::new(&mut cell).range(range).speed(0.25).max_decimals(2).update_while_editing(false));
+        test_rect(ui, "grid cell", r.rect);
+        if r.dragged() {
+            ui.data_mut(|d| d.insert_temp(key, cell));
+        } else {
+            ui.data_mut(|d| d.remove::<f64>(key));
+            if (r.drag_stopped() || r.changed()) && cell != g.cell {
+                out.push(Action::SetGrid { id, grid: Some(rf_model::LayoutGrid { cell, ..g }) });
+            }
+        }
+    });
+}
+
+/// The View menu: rulers, guides, grids and snapping (checkable), and zoom.
+fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
+    let o = m.marks.opts;
+    let toggles = [
+        ("Rulers", "Shift+R", ViewToggle::Rulers, o.rulers),
+        ("Guides", "Ctrl+;", ViewToggle::Guides, o.guides),
+        ("Layout grids", "Ctrl+'", ViewToggle::LayoutGrids, o.grids),
+        ("Snap to objects", "Ctrl held: off", ViewToggle::SnapObjects, o.snap_objects),
+        ("Snap to pixel grid", "", ViewToggle::SnapPixels, o.snap_pixels),
+    ];
+    let zoom = [
+        ("Zoom in", "Ctrl+=", Action::ZoomIn),
+        ("Zoom out", "Ctrl+-", Action::ZoomOut),
+        ("Zoom to 100%", "Ctrl+0", Action::Zoom100),
+        ("Zoom to fit", "Ctrl+1", Action::Fit),
+    ];
+    let menu = ui.menu_button("View", |ui| {
+        for (label, keys, t, on) in toggles {
+            let r = ui.add(egui::Button::new(label).selected(on).shortcut_text(keys));
+            test_rect(ui, &format!("view {label}"), r.rect);
+            if r.clicked() {
+                out.push(Action::View(t));
+                ui.close();
+            }
+        }
+        ui.separator();
+        for (label, keys, action) in zoom {
+            let r = ui.add(egui::Button::new(label).shortcut_text(keys));
+            test_rect(ui, &format!("view {label}"), r.rect);
+            if r.clicked() {
+                out.push(action);
+                ui.close();
+            }
+        }
+    });
+    test_rect(ui, "view", menu.response.rect);
 }
 
 fn toolbar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
@@ -336,6 +440,9 @@ fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         Some(s) => {
             align_row(ui, m.editor, out);
             properties(ui, &s, m.focus_text, out);
+            export_panel::image_section(ui, m.editor, out);
+            export_panel::export_section(ui, m.editor, out);
+            layout_grid_row(ui, m, out);
         }
     }
     ui.add_space(6.0);
@@ -359,7 +466,11 @@ Ctrl+] / Ctrl+[ forward / backward · Shift+H / V flip\n\
 Alt+A D W S align left right top bottom · Alt+H / V centres\n\
 Ctrl+Z / Ctrl+Y undo / redo · 1–9, 0 opacity 10–100%\n\
 Space+drag or middle drag pan · Ctrl+wheel zoom\n\
-Ctrl+0 100% · Ctrl+1 fit · Ctrl+= / Ctrl+- zoom";
+Ctrl+0 100% · Ctrl+1 fit · Ctrl+= / Ctrl+- zoom\n\
+Drags snap to layers, guides, whole units (hold Ctrl: off)\n\
+Alt+hover measures · Shift+R rulers · drag from a ruler = guide\n\
+Ctrl+; guides · Ctrl+' layout grids · View menu for snapping\n\
+Ctrl+K or Ctrl+/ quick actions · Ctrl+F find · Ctrl+Alt+S save version";
 
 /// The align and distribute buttons: (command, tooltip).
 const ALIGN_BUTTONS: [(EditCmd, &str); 8] = [
@@ -808,6 +919,11 @@ fn test_rect(ui: &Ui, key: &str, rect: Rect) {
 #[cfg(not(test))]
 fn test_rect(_: &Ui, _: &str, _: Rect) {}
 
+/// `test_rect` for the app's other UI modules (palette, find, versions).
+pub(crate) fn record_rect(ui: &Ui, key: &str, rect: Rect) {
+    test_rect(ui, key, rect);
+}
+
 fn layers(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let selection = m.editor.selection();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1050,6 +1166,11 @@ impl Gui {
         Self { ctx, state, painter: UiPainter::new(device, format) }
     }
 
+    /// The UI context (the palette, find and version panels keep their state in it).
+    pub fn ctx(&self) -> &egui::Context {
+        &self.ctx
+    }
+
     /// Feeds a window event to egui; true when egui needs a repaint for it.
     pub fn on_event(&mut self, window: &Window, event: &winit::event::WindowEvent) -> bool {
         self.state.on_window_event(window, event).repaint
@@ -1080,7 +1201,9 @@ impl Gui {
     }
 }
 
+mod export_panel;
 mod paint_panel;
+mod stroke_panel;
 
 #[cfg(test)]
 mod tests;

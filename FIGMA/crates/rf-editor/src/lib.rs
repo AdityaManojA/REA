@@ -14,12 +14,13 @@
 
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use rf_model::{
-    BlendMode, Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextAutoResize, TextProps, MAX_POINT_COUNT,
+    BlendMode, Guide, LayoutGrid, Color, Document, NewNode, Node, NodeId, NodeKind, NodeProps, Paint, Stroke, TextAutoResize, TextProps, MAX_POINT_COUNT,
     MAX_STAR_RATIO, MIN_POINT_COUNT, MIN_STAR_RATIO,
 };
 use rf_scene::{draw_order, hit_test, is_top_level_frame, node_bounds, world_bounds, world_transform};
 
 mod arrange;
+mod restore;
 pub use arrange::{AlignMode, Axis, GroupError, ZOrder};
 
 const MIN_SIZE: f64 = 1.0;
@@ -91,9 +92,13 @@ enum Op {
     SetProps { node: NodeId, old: NodeProps, new: NodeProps },
     SetFlags { node: NodeId, old: Flags, new: Flags },
     SetName { node: NodeId, old: String, new: String },
+    SetExport { node: NodeId, old: Vec<rf_model::ExportSetting>, new: Vec<rf_model::ExportSetting> },
     /// `nodes` is a whole subtree (root first) as returned by `Document::remove`.
     Insert { nodes: Vec<Node>, index: usize },
     Remove { nodes: Vec<Node>, index: usize },
+    /// The document's ruler guides.
+    SetGuides { old: Vec<Guide>, new: Vec<Guide> },
+    SetGrid { node: NodeId, old: Option<LayoutGrid>, new: Option<LayoutGrid> },
 }
 
 impl Op {
@@ -106,8 +111,11 @@ impl Op {
             Op::SetProps { node, new, .. } => set_props(doc, *node, new),
             Op::SetFlags { node, new, .. } => set_flags(doc, *node, *new),
             Op::SetName { node, new, .. } => set_name(doc, *node, new),
+            Op::SetExport { node, new, .. } => set_export(doc, *node, new),
             Op::Insert { nodes, index } => restore(doc, nodes, *index),
             Op::Remove { nodes, .. } => remove(doc, nodes[0].id),
+            Op::SetGuides { new, .. } => doc.set_guides(new.clone()),
+            Op::SetGrid { node, new, .. } => set_grid(doc, *node, *new),
         }
     }
 
@@ -120,8 +128,11 @@ impl Op {
             Op::SetProps { node, old, .. } => set_props(doc, *node, old),
             Op::SetFlags { node, old, .. } => set_flags(doc, *node, *old),
             Op::SetName { node, old, .. } => set_name(doc, *node, old),
+            Op::SetExport { node, old, .. } => set_export(doc, *node, old),
             Op::Insert { nodes, .. } => remove(doc, nodes[0].id),
             Op::Remove { nodes, index } => restore(doc, nodes, *index),
+            Op::SetGuides { old, .. } => doc.set_guides(old.clone()),
+            Op::SetGrid { node, old, .. } => set_grid(doc, *node, *old),
         }
     }
 
@@ -158,6 +169,14 @@ fn set_props(doc: &mut Document, id: NodeId, p: &NodeProps) {
     }
 }
 
+fn set_grid(doc: &mut Document, id: NodeId, g: Option<LayoutGrid>) {
+    if let Some(n) = doc.get_mut(id) {
+        n.layout_grid = g;
+    } else {
+        debug_assert!(false, "history refers to a missing node");
+    }
+}
+
 fn set_flags(doc: &mut Document, id: NodeId, f: Flags) {
     if let Some(n) = doc.get_mut(id) {
         (n.visible, n.locked) = f;
@@ -173,6 +192,14 @@ fn numbered_suffix(name: &str, base: &str) -> Option<u64> {
         return None;
     }
     rest.parse().ok()
+}
+
+fn set_export(doc: &mut Document, id: NodeId, settings: &[rf_model::ExportSetting]) {
+    if let Some(n) = doc.get_mut(id) {
+        n.export_settings = settings.to_vec();
+    } else {
+        debug_assert!(false, "history refers to a missing node");
+    }
 }
 
 fn set_name(doc: &mut Document, id: NodeId, name: &str) {
@@ -709,6 +736,61 @@ impl Editor {
         self.drag.is_some()
     }
 
+    // ---- ruler guides ----
+
+    /// Adds a ruler guide as one undo step. False when busy or `guide` is not finite.
+    pub fn add_guide(&mut self, guide: Guide) -> bool {
+        let mut new = self.doc.guides().to_vec();
+        new.push(guide);
+        self.set_guides(new)
+    }
+
+    /// Moves guide `index` to `position` as one undo step. False when busy, out of range,
+    /// not finite or unchanged.
+    pub fn move_guide(&mut self, index: usize, position: f64) -> bool {
+        let mut new = self.doc.guides().to_vec();
+        match new.get_mut(index) {
+            Some(g) if g.position != position => g.position = position,
+            _ => return false,
+        }
+        self.set_guides(new)
+    }
+
+    /// Removes guide `index` as one undo step. False when busy or out of range.
+    pub fn remove_guide(&mut self, index: usize) -> bool {
+        let mut new = self.doc.guides().to_vec();
+        if index >= new.len() {
+            return false;
+        }
+        new.remove(index);
+        self.set_guides(new)
+    }
+
+    /// Sets or removes frame `id`'s layout grid as one undo step. False when busy, `id` is
+    /// not a frame, the grid is invalid or unchanged.
+    pub fn set_layout_grid(&mut self, id: NodeId, grid: Option<LayoutGrid>) -> bool {
+        let Some(n) = self.doc.get(id) else { return false };
+        if self.busy() || n.kind != NodeKind::Frame || grid.is_some_and(|g| !g.is_valid()) || n.layout_grid == grid {
+            return false;
+        }
+        let old = n.layout_grid;
+        set_grid(&mut self.doc, id, grid);
+        let sel = self.selection.clone();
+        self.commit(vec![Op::SetGrid { node: id, old, new: grid }], sel.clone(), sel);
+        true
+    }
+
+    fn set_guides(&mut self, new: Vec<Guide>) -> bool {
+        if self.busy() || new.iter().any(|g| !g.position.is_finite()) {
+            return false;
+        }
+        let old = self.doc.guides().to_vec();
+        self.doc.set_guides(new.clone());
+        let sel = self.selection.clone();
+        self.commit(vec![Op::SetGuides { old, new }], sel.clone(), sel);
+        true
+    }
+
     /// During a drag, sets the height of dragged text node `node` (re-measured by the caller
     /// for its new wrap width). Folds into the drag's undo step; `cancel_drag` reverts it.
     /// False when not dragging, `node` is not a dragged text node, or `height` is invalid.
@@ -1047,6 +1129,30 @@ impl Editor {
         true
     }
 
+    /// Stores an image blob in the document (content-addressed; outside undo history, like
+    /// pasted images: unused blobs are dropped when the file is saved).
+    pub fn add_image(&mut self, blob: rf_model::ImageBlob) -> Result<rf_model::ImageId, rf_model::ImageError> {
+        self.doc.add_image(blob)
+    }
+
+    /// Replaces `id`'s export settings (one undo step). False (no step) when unchanged,
+    /// invalid (see `ExportSetting::is_valid`, at most `MAX_EXPORT_SETTINGS`), `id` is unknown
+    /// or the root, or while busy.
+    pub fn set_export_settings(&mut self, id: NodeId, settings: Vec<rf_model::ExportSetting>) -> bool {
+        let ok = settings.len() <= rf_model::MAX_EXPORT_SETTINGS && settings.iter().all(rf_model::ExportSetting::is_valid);
+        if self.busy() || id == self.doc.root() || !ok {
+            return false;
+        }
+        let Some(n) = self.doc.get_mut(id) else { return false };
+        if n.export_settings == settings {
+            return false;
+        }
+        let old = std::mem::replace(&mut n.export_settings, settings.clone());
+        let sel = self.selection.clone();
+        self.commit(vec![Op::SetExport { node: id, old, new: settings }], sel.clone(), sel);
+        true
+    }
+
     fn set_paint(&mut self, f: impl Fn(&Node) -> PaintState) {
         if self.busy() {
             return;
@@ -1108,7 +1214,7 @@ impl Editor {
         let mut new = NewNode::new(NodeKind::Line, self.next_default_name("Line"), Size::new(v.hypot(), 0.0));
         new.transform = Affine::translate(from.to_vec2()) * Affine::rotate(v.atan2());
         let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-        new.strokes.push(Stroke { paint: Paint::Solid(black), width: 2.0 });
+        new.strokes.push(Stroke { paint: Paint::Solid(black), width: 2.0, ..Default::default() });
         self.insert_new(from, new)
     }
 
@@ -1188,7 +1294,7 @@ impl Editor {
         match host {
             Some(_) => {
                 let grey = Color { r: 0.7, g: 0.7, b: 0.7, a: 1.0 };
-                new.strokes.push(Stroke { paint: Paint::Solid(grey), width: 1.0 });
+                new.strokes.push(Stroke { paint: Paint::Solid(grey), width: 1.0, ..Default::default() });
             }
             None => new.fills.push(Paint::Solid(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })),
         }
@@ -1357,6 +1463,8 @@ impl Editor {
         let id = self.doc.insert(parent, index, new).ok()?;
         if let Some(c) = self.doc.get_mut(id) {
             (c.visible, c.locked, c.opacity, c.blend_mode) = (n.visible, n.locked, n.opacity, n.blend_mode);
+            c.layout_grid = n.layout_grid;
+            c.export_settings = n.export_settings;
         }
         for (i, child) in n.children.iter().enumerate() {
             self.copy_subtree(*child, id, i, Affine::IDENTITY);
@@ -1531,3 +1639,9 @@ mod group_tests;
 
 #[cfg(test)]
 mod shape_tests;
+
+#[cfg(test)]
+mod image_tests;
+
+#[cfg(test)]
+mod guide_tests;

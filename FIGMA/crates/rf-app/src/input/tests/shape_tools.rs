@@ -60,6 +60,7 @@ fn frame_tool_makes_an_artboard_then_a_nested_frame_and_returns_to_select() {
 #[test]
 fn polygon_and_star_tools_draw_into_the_artboard() {
     let (mut i, board, _) = artboard();
+    i.opts.snap_objects = false; // the star would snap to the polygon drawn first
     for (tool, kind, name) in [(Tool::Polygon, NodeKind::RegularPolygon, "Polygon 1"), (Tool::Star, NodeKind::Star, "Star 1")] {
         i.set_tool(tool);
         drag(&mut i, (400.0, 300.0), (460.0, 350.0), NONE);
@@ -117,6 +118,7 @@ fn the_draft_shows_the_constrained_box_and_follows_modifier_changes() {
     let star = i.editor.doc().get(only_new(&i)).unwrap();
     assert_eq!((star.size, star.transform), (Size::new(80.0, 80.0), Affine::translate((60.0, 60.0))), "what the draft showed");
     // Ellipse drafts stay ellipses.
+    i.opts.snap_objects = false; // the star's box is near
     i.set_mods(NONE);
     i.set_tool(Tool::Ellipse);
     i.pointer_down(Point::new(100.0, 100.0), Button::Left, SHIFT);

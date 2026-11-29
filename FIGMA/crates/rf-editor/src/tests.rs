@@ -159,7 +159,7 @@ fn styled_rect() -> (Editor, NodeId) {
     n.transform = Affine::translate((100.0, 100.0));
     n.props = rf_model::NodeProps::RoundedRect { radii: [4.0, 3.0, 2.0, 1.0] };
     n.fills.push(Paint::Solid(grey()));
-    n.strokes.push(Stroke { paint: Paint::Solid(grey()), width: 3.0 });
+    n.strokes.push(Stroke { paint: Paint::Solid(grey()), width: 3.0, ..Default::default() });
     let id = d.insert(r, 0, n).unwrap();
     let mut e = Editor::new(d);
     e.click(Point::new(120.0, 110.0), 0.0, false);
@@ -405,7 +405,7 @@ fn set_fill_and_stroke_undo() {
         assert_eq!(e.doc().get(id).unwrap().fills, vec![Paint::Solid(red)]);
     }
     e.set_fill(red); // no-op: records nothing
-    let st = Stroke { paint: Paint::Solid(red), width: 4.0 };
+    let st = Stroke { paint: Paint::Solid(red), width: 4.0, ..Default::default() };
     e.set_stroke(Some(st.clone()));
     assert_eq!(e.doc().get(a).unwrap().strokes, vec![st]);
     e.set_stroke(None);
@@ -595,7 +595,7 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
             }
             10 => {
                 let w = rng.f(0.5, 6.0);
-                let s = (!rng.next().is_multiple_of(3)).then(|| Stroke { paint: Paint::Solid(grey()), width: w });
+                let s = (!rng.next().is_multiple_of(3)).then(|| Stroke { paint: Paint::Solid(grey()), width: w, ..Default::default() });
                 e.set_stroke(s);
             }
             12 => {
@@ -605,7 +605,7 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
                     rf_model::GradientStop::new(1.0, Color { a: 0.0, ..grey() }),
                 ]));
                 match rng.next() % 4 {
-                    0 => e.set_strokes(vec![Stroke { paint: g, width: rng.f(0.0, 4.0) }; (rng.next() % 3) as usize]),
+                    0 => e.set_strokes(vec![Stroke { paint: g, width: rng.f(0.0, 4.0), ..Default::default() }; (rng.next() % 3) as usize]),
                     1 => e.edit_fills(|f| f.iter().cloned().chain([g.with_style(0.5, true)]).collect()),
                     2 => e.edit_strokes(|s| s.iter().rev().cloned().collect()),
                     _ => e.set_fills(vec![g; rf_model::MAX_PAINTS + 1]),
@@ -630,7 +630,7 @@ fn random_command_sequence_undoes_and_redoes_exactly() {
                 e.set_fills(Vec::new());
                 e.set_corner_radius(rng.f(-5.0, 30.0));
                 e.set_rotation(rng.f(-180.0, 180.0));
-                e.edit_stroke(|s| Some(Stroke { width: 3.0, paint: s.map_or(Paint::Solid(grey()), |s| s.paint.clone()) }));
+                e.edit_stroke(|s| Some(Stroke { width: 3.0, paint: s.map_or(Paint::Solid(grey()), |s| s.paint.clone()), ..Default::default() }));
                 e.set_fill(grey());
                 e.end_paint_edit();
             }
@@ -746,7 +746,7 @@ fn add_line_ends_at_release_in_every_direction() {
         assert!(pt_close(a, from) && pt_close(b, to), "{to:?}: got {a:?} -> {b:?}");
         let n = e.doc().get(id).unwrap();
         assert_eq!((n.kind, n.size.height), (NodeKind::Line, 0.0));
-        assert_eq!(n.strokes, vec![Stroke { paint: Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), width: 2.0 }]);
+        assert_eq!(n.strokes, vec![Stroke { paint: Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), width: 2.0, ..Default::default() }]);
         assert_eq!(e.selection(), &[id]);
         // the line is hit midway along its own direction
         assert_eq!(hit_test(e.doc(), from.midpoint(to), 1.0), Some(id));
@@ -1172,7 +1172,7 @@ fn default_names_are_numbered_per_base_and_survive_deletes() {
 fn default_names_continue_after_a_loaded_document() {
     let (mut e, a, ..) = artboard();
     let mut old = NewNode::new(NodeKind::Line, "Line 7", Size::new(10.0, 0.0));
-    old.strokes.push(Stroke { paint: Paint::Solid(grey()), width: 1.0 });
+    old.strokes.push(Stroke { paint: Paint::Solid(grey()), width: 1.0, ..Default::default() });
     let idx = e.doc().children(a).len();
     e.doc.insert(a, idx, old).unwrap();
     let l = e.add_line(Point::new(110.0, 110.0), Point::new(160.0, 110.0)).unwrap();
@@ -1241,11 +1241,11 @@ fn set_fills_can_remove_and_restore_fills() {
 fn edit_stroke_keeps_each_nodes_other_property() {
     let (mut e, a, b) = two();
     let red = Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
-    e.doc.get_mut(a).unwrap().strokes = vec![Stroke { paint: red.clone(), width: 5.0 }];
+    e.doc.get_mut(a).unwrap().strokes = vec![Stroke { paint: red.clone(), width: 5.0, ..Default::default() }];
     e.select_ids(&[a, b], false);
-    e.edit_stroke(|s| Some(Stroke { width: 2.0, paint: s.map_or(Paint::Solid(grey()), |s| s.paint.clone()) }));
-    assert_eq!(e.doc().get(a).unwrap().strokes, vec![Stroke { paint: red, width: 2.0 }]);
-    assert_eq!(e.doc().get(b).unwrap().strokes, vec![Stroke { paint: Paint::Solid(grey()), width: 2.0 }]);
+    e.edit_stroke(|s| Some(Stroke { width: 2.0, paint: s.map_or(Paint::Solid(grey()), |s| s.paint.clone()), ..Default::default() }));
+    assert_eq!(e.doc().get(a).unwrap().strokes, vec![Stroke { paint: red, width: 2.0, ..Default::default() }]);
+    assert_eq!(e.doc().get(b).unwrap().strokes, vec![Stroke { paint: Paint::Solid(grey()), width: 2.0, ..Default::default() }]);
     assert_eq!(e.undo.len(), 1);
 }
 
@@ -1363,7 +1363,7 @@ fn paint_session_collapses_into_one_step() {
     for v in [0.1, 0.2, 0.3] {
         e.set_fill(Color { r: v, g: 0.0, b: 0.0, a: 1.0 });
         e.set_corner_radius(f64::from(v) * 10.0);
-        e.set_stroke(Some(Stroke { paint: Paint::Solid(grey()), width: f64::from(v) }));
+        e.set_stroke(Some(Stroke { paint: Paint::Solid(grey()), width: f64::from(v), ..Default::default() }));
     }
     e.end_paint_edit();
     assert_eq!(e.undo.len(), 2);
@@ -1440,7 +1440,7 @@ fn paint_lists_and_layer_edits_are_one_step_each_and_undo_exactly() {
     e.select_ids(&[a, b], false);
     let before = snapshot(e.doc());
     e.set_fills(vec![solid(0.1), solid(0.2)]);
-    e.set_strokes(vec![Stroke { paint: solid(0.3), width: 1.0 }, Stroke { paint: solid(0.4), width: 2.0 }]);
+    e.set_strokes(vec![Stroke { paint: solid(0.3), width: 1.0, ..Default::default() }, Stroke { paint: solid(0.4), width: 2.0, ..Default::default() }]);
     // Per node: hide the top fill only.
     e.edit_fills(|f| f.iter().enumerate().map(|(i, p)| if i == 1 { p.with_style(p.opacity(), false) } else { p.clone() }).collect());
     e.edit_strokes(|s| s.iter().rev().cloned().collect());
@@ -1459,7 +1459,7 @@ fn paint_lists_and_layer_edits_are_one_step_each_and_undo_exactly() {
     e.set_blend_mode(BlendMode::Screen);
     e.set_fills(vec![solid(0.1); rf_model::MAX_PAINTS + 1]);
     e.set_fills(vec![solid(2.0)]);
-    e.set_strokes(vec![Stroke { paint: solid(0.1), width: f64::NAN }]);
+    e.set_strokes(vec![Stroke { paint: solid(0.1), width: f64::NAN, ..Default::default() }]);
     assert_eq!(e.undo.len(), 6);
     e.set_opacity(7.0);
     assert_eq!(e.doc().get(a).unwrap().opacity, 1.0, "clamped");
@@ -1495,7 +1495,7 @@ fn an_opacity_drag_in_a_session_is_one_step() {
 fn edit_stroke_keeps_the_strokes_above_the_first() {
     let (mut e, a, ..) = nested();
     e.select_ids(&[a], false);
-    e.set_strokes(vec![Stroke { paint: solid(0.1), width: 1.0 }, Stroke { paint: solid(0.2), width: 2.0 }]);
+    e.set_strokes(vec![Stroke { paint: solid(0.1), width: 1.0, ..Default::default() }, Stroke { paint: solid(0.2), width: 2.0, ..Default::default() }]);
     e.edit_stroke(|s| s.map(|s| Stroke { width: 5.0, ..s.clone() }));
     let w: Vec<f64> = e.doc().get(a).unwrap().strokes.iter().map(|s| s.width).collect();
     assert_eq!(w, vec![5.0, 2.0]);

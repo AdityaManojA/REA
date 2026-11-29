@@ -648,7 +648,7 @@ impl Session {
             local_w: round3(n.size.width),
             local_h: round3(n.size.height),
             rotation: round3(c[1].atan2(c[0]).to_degrees()),
-            fills: n.fills.iter().map(paints::paint_out).collect(),
+            fills: n.fills.iter().map(|p| paints::paint_out_in(self.doc(), p)).collect(),
             strokes: n.strokes.iter().map(paints::stroke_out).collect(),
             opacity: round3(f64::from(n.opacity)),
             blend_mode: paints::blend_from_model(n.blend_mode),
@@ -713,7 +713,7 @@ impl Session {
         self.room_for(1)?;
         let parent = p.parent.as_deref().map(|s| self.container(s)).transpose()?;
         let name = p.name.as_deref().map(check_name).transpose()?;
-        let fill = paints::fills_param(&p.fill, &p.fills)?;
+        let fill = self.fills_with_images(&p.fill, &p.fills)?;
         let stroke = paints::strokes_param(&p.stroke, &p.strokes)?;
         let opacity = paints::opacity_param(p.opacity)?;
         let blend = p.blend_mode.map(paints::blend_to_model);
@@ -850,7 +850,7 @@ impl Session {
         let h = opt(p.h, |v| size_value("h", v))?;
         let rotation = opt(p.rotation, |v| check_range("rotation", v, -3600.0, 3600.0))?;
         let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
-        let fill = paints::fills_param(&p.fill, &p.fills)?;
+        let fill = self.fills_with_images(&p.fill, &p.fills)?;
         let stroke = paints::strokes_param(&p.stroke, &p.strokes)?;
         let opacity = paints::opacity_param(p.opacity)?;
         let blend = p.blend_mode.map(paints::blend_to_model);
@@ -1167,7 +1167,7 @@ impl Session {
         let r = match node {
             Some(s) => {
                 let id = self.node(s, false)?;
-                world_bounds(self.doc(), id)
+                rf_scene::visual_bounds(self.doc(), id)
             }
             None => rf_io::export_bounds(self.doc()),
         };
@@ -1196,6 +1196,103 @@ impl Session {
         rf_io::write_png(&target, w, h, &rgba)
             .map_err(|e| ToolError::new(format!("could not write the PNG: {e}"), "check the folder exists and is writable"))?;
         Ok(Exported { path: target.display().to_string(), width: w, height: h, scale: round3(scale) })
+    }
+
+    /// `fills_param` after storing the images named by `image_path` (files inside the
+    /// document's folder) and checking that every image id is in the document.
+    fn fills_with_images(&mut self, fill: &Option<Option<PaintIn>>, fills: &Option<Vec<PaintIn>>) -> ToolResult<Option<Vec<Paint>>> {
+        let (mut fill, mut fills) = (fill.clone(), fills.clone());
+        let specs = fill.iter_mut().flatten().chain(fills.iter_mut().flatten());
+        for spec in specs.filter_map(|p| match p {
+            PaintIn::Paint(s) if s.kind == PaintType::Image => Some(s),
+            _ => None,
+        }) {
+            if let Some(rel) = spec.image_path.take() {
+                if spec.image.is_some() {
+                    return err("give image_path or image, not both", "image_path adds a file; image reuses a stored image");
+                }
+                let path = render::resolve_input_path(&self.dir, &rel, &rf_io::IMAGE_EXTENSIONS)?;
+                let blob = rf_io::read_image_file(&path)
+                    .map_err(|e| ToolError::new(format!("image {rel:?}: {e}"), "use a PNG, JPEG, WebP or GIF of at most 32 MB and 16384 px per side"))?;
+                let id = self.ed.add_image(blob).map_err(|e| ToolError::new(format!("image {rel:?}: {e}"), "remove unused images or use smaller ones"))?;
+                spec.image = Some(id.0);
+            } else if let Some(id) = &spec.image {
+                if self.doc().image(&rf_model::ImageId(id.clone())).is_none() {
+                    return err(format!("image {:?} is not in the document", truncate(id, 40)), "use image_path, or an id from get_nodes");
+                }
+            }
+        }
+        paints::fills_param(&fill, &fills)
+    }
+
+    /// Imports an SVG file from the document's folder as one group (one undo step).
+    pub fn import_svg(&mut self, p: &ImportSvgParams) -> ToolResult<SvgImported> {
+        let path = render::resolve_input_path(&self.dir, &p.path, &["svg"])?;
+        let parent = p.parent.as_deref().map(|s| self.container(s)).transpose()?;
+        let bytes = render::read_limited(&path, rf_io::MAX_SVG_BYTES)?;
+        let text = String::from_utf8(bytes).map_err(|_| ToolError::new("the SVG is not UTF-8 text", "save it as UTF-8"))?;
+        let name = path.file_name().map_or_else(|| "SVG".into(), |n| n.to_string_lossy().into_owned());
+        let imp = rf_io::import_svg(&text, &name).map_err(|e| ToolError::new(format!("could not import {:?}: {e}", p.path), "check the file is a valid SVG"))?;
+        self.room_for(imp.doc.len().saturating_sub(1))?;
+        let unsupported = imp.summary();
+        self.edit("Import SVG", |s| {
+            let made = s.ed.paste(&imp.doc, kurbo::Vec2::ZERO);
+            let Some(&group) = made.first() else {
+                return err("the SVG could not be added", "the document's images may be full (256 MB decoded)");
+            };
+            if let Some(parent) = parent.filter(|p| s.doc().get(group).and_then(|n| n.parent) != Some(*p)) {
+                let index = s.doc().children(parent).len();
+                if !s.ed.move_node(group, parent, index) {
+                    return err("could not move the import into parent", "pass a frame, group or the root");
+                }
+            }
+            s.select(&[group]);
+            let mut ids = vec![format_id(group)];
+            ids.extend(s.doc().children(group).iter().map(|c| format_id(*c)));
+            Ok(SvgImported { ids, unsupported })
+        })
+    }
+
+    /// Exports nodes (or the whole document) as PNG, JPG or SVG into the document's folder.
+    pub fn export(&self, p: &ExportParams) -> ToolResult<Exported> {
+        let ext = match p.format {
+            ExportFormatIn::Png => "png",
+            ExportFormatIn::Jpg => "jpg",
+            ExportFormatIn::Svg => "svg",
+        };
+        let target = render::resolve_output_path(&self.dir, &p.path, ext)?;
+        let scale = check_range("scale", p.scale.unwrap_or(1.0), 0.01, 8.0)?;
+        let ids = p.ids.as_deref().unwrap_or_default();
+        check_count("ids", ids.len(), MAX_SELECT_IDS)?;
+        let ids = ids.iter().map(|s| self.node(s, false)).collect::<ToolResult<Vec<_>>>()?;
+        let write = |bytes: &[u8]| {
+            std::fs::write(&target, bytes).map_err(|e| ToolError::new(format!("could not write the file: {e}"), "check the folder exists and is writable"))
+        };
+        if p.format == ExportFormatIn::Svg {
+            let svg = rf_io::export_svg(self.doc(), &ids, scale).map_err(|e| ToolError::new(format!("{e}"), "pass visible nodes"))?;
+            write(svg.as_bytes())?;
+            return Ok(Exported { path: target.display().to_string(), width: 0, height: 0, scale: round3(scale) });
+        }
+        let isolated;
+        let doc = if ids.is_empty() {
+            self.doc()
+        } else {
+            let mut ed = rf_editor::Editor::new(self.doc().clone());
+            ed.select_ids(&ids, false);
+            isolated = ed.copy_selection().ok_or_else(|| ToolError::new("nothing to export", "pass visible nodes"))?;
+            &isolated
+        };
+        let bounds = rf_io::export_bounds(doc)
+            .filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
+            .ok_or_else(|| ToolError::new("nothing to export", "create something first, or pass visible nodes"))?;
+        let (rgba, w, h, used) = render::render_rgba(doc, bounds, scale, render::EXPORT_MAX_SIDE)?;
+        let bytes = match p.format {
+            ExportFormatIn::Jpg => rf_io::encode_jpeg(w, h, &rgba, 90),
+            _ => rf_io::encode_png(w, h, &rgba),
+        }
+        .map_err(|e| ToolError::new(format!("encoding failed: {e}"), "retry with a smaller scale"))?;
+        write(&bytes)?;
+        Ok(Exported { path: target.display().to_string(), width: w, height: h, scale: round3(used) })
     }
 
     // ---- batch ----

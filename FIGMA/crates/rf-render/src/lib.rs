@@ -3,15 +3,20 @@
 mod demo;
 mod fonts;
 mod gpu;
+mod image;
 mod overlay;
 mod paint;
+mod stroke;
 mod text;
 
 pub use demo::demo_document;
 pub use fonts::{font_families, FontFamilyInfo, DEFAULT_FAMILY};
-pub use overlay::{build_overlay, Draft, Overlay, HANDLE_PX, SELECTION_BLUE};
+pub use overlay::{
+    build_overlay, Draft, GridMark, GuideMark, Overlay, GUIDE_ACTIVE, GUIDE_COLOR, HANDLE_PX, MEASURE_COLOR, SELECTION_BLUE, SNAP_COLOR,
+};
 pub use text::{fit_text_box, infer_auto_resize, measure_text, TextLayout, TextLayouter};
 pub use gpu::{offscreen_device, render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
+pub use image::{decode_image, DecodedImage, MAX_DRAW_SIDE};
 
 use kurbo::Affine;
 use rf_model::{local_path, BlendMode, Document, Node, NodeId, NodeProps};
@@ -60,22 +65,27 @@ pub fn build_scene_with(doc: &Document, view: &Viewport, text: &mut TextLayouter
             }
             for s in &node.strokes {
                 if let Some(brush) = paint::brush(&s.paint) {
-                    layout.draw_with_brush_transform(out, t, &brush, bt, &kurbo::Stroke::new(s.width));
+                    layout.draw_with_brush_transform(out, t, &brush, bt, &s.kurbo_style(s.width));
                 }
             }
             return;
         }
         let path = local_path(node);
-        for brush in node.fills.iter().filter_map(paint::brush) {
-            out.fill(Fill::NonZero, t, &brush, Some(unit), &path);
+        for p in &node.fills {
+            if p.image().is_some() {
+                image::fill(out, doc, t, node.size, &path, p);
+            } else if let Some(brush) = paint::brush(p) {
+                out.fill(Fill::NonZero, t, &brush, Some(unit), &path);
+            }
         }
         for s in &node.strokes {
             if let Some(brush) = paint::brush(&s.paint) {
-                out.stroke(&kurbo::Stroke::new(s.width), t, &brush, Some(unit), &path);
+                stroke::draw(out, t, &brush, unit, node, &path, s);
             }
         }
     });
     text.sweep_cache();
+    image::sweep();
 }
 
 /// Counts the fill and stroke paints `build_scene` draws (visible ones), and the layers it
@@ -84,7 +94,7 @@ pub fn scene_stats(doc: &Document, view: &Viewport) -> SceneStats {
     let mut stats = SceneStats::default();
     walk(doc, view, |step| {
         if let Walk::Node(_, node) = step {
-            stats.fills += node.fills.iter().filter(|p| paint::brush(p).is_some()).count();
+            stats.fills += node.fills.iter().filter(|p| paint::brush(p).is_some() || image::is_drawn(p)).count();
             stats.strokes += node.strokes.iter().filter(|s| paint::brush(&s.paint).is_some()).count();
             stats.layers += usize::from(needs_layer(node));
         }
@@ -139,3 +149,5 @@ fn walk<'a>(doc: &'a Document, view: &Viewport, mut visit: impl FnMut(Walk<'a>))
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod stroke_tests;

@@ -7,6 +7,7 @@ use rf_model::{
     MIN_POINT_COUNT, MIN_STAR_RATIO,
 };
 use rf_model::{Paint, MAX_GRADIENT_STOPS, MAX_PAINTS, MIN_GRADIENT_STOPS};
+use rf_model::{MAX_DASHES, MAX_MITER_LIMIT, MIN_DASHES, MIN_MITER_LIMIT};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
@@ -17,7 +18,9 @@ pub const FILE_EXTENSION: &str = "rf";
 
 const FORMAT_TAG: &str = "rf";
 const VERSION: u32 = 1;
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Files hold images as base64 (each image up to 32 MB encoded, about 43 MB as text): 128 MB
+/// fits a document with a few large photos while bounding what a load reads and parses.
+const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum IoError {
@@ -209,6 +212,14 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
         if !s.width.is_finite() || s.width < 0.0 {
             return Err(bad(format!("node {id:?}: invalid stroke width")));
         }
+        if !s.options_valid() {
+            return Err(bad(format!(
+                "node {id:?}: invalid stroke options (width and per-side widths in 0..={max}, miter limit in \
+                 {MIN_MITER_LIMIT}..={MAX_MITER_LIMIT}, dashes empty or {MIN_DASHES}..={MAX_DASHES} positive \
+                 lengths, finite dash offset)",
+                max = rf_model::MAX_STROKE_LENGTH
+            )));
+        }
     }
     validate_appearance(n)?;
     match &n.props {
@@ -268,6 +279,16 @@ fn validate_appearance(n: &Node) -> Result<(), IoError> {
     if !rf_model::valid_opacity(n.opacity) {
         return Err(bad(format!("node {id:?}: opacity must be in 0..=1")));
     }
+    if n.export_settings.len() > rf_model::MAX_EXPORT_SETTINGS || !n.export_settings.iter().all(rf_model::ExportSetting::is_valid) {
+        return Err(bad(format!(
+            "node {id:?}: at most {} export settings, each with a scale in {}..={} and a suffix of at most {} \
+             characters without path separators",
+            rf_model::MAX_EXPORT_SETTINGS,
+            rf_model::MIN_EXPORT_SCALE,
+            rf_model::MAX_EXPORT_SCALE,
+            rf_model::MAX_SUFFIX_CHARS
+        )));
+    }
     Ok(())
 }
 
@@ -299,11 +320,22 @@ fn validate(doc: &Document) -> Result<(), IoError> {
     if seen.len() != doc.len() {
         return Err(bad("document contains nodes unreachable from the root"));
     }
+    images::validate_images(doc)?;
+    for id in seen {
+        if let Some(missing) = doc.get(id).and_then(|n| n.image_refs().find(|i| doc.image(i).is_none())) {
+            return Err(bad(format!("node {id:?}: image fill refers to missing image {}", missing.0.chars().take(40).collect::<String>())));
+        }
+    }
     Ok(())
 }
 
 /// Encodes straight-alpha RGBA8 pixels as a PNG file (written atomically).
 pub fn write_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<(), IoError> {
+    atomic_write(path, &encode_png(width, height, rgba8)?)
+}
+
+/// Checks that `rgba8` is `width` × `height` RGBA8, both non-zero.
+fn check_rgba(width: u32, height: u32, rgba8: &[u8]) -> Result<(), IoError> {
     if width == 0 || height == 0 {
         return Err(IoError::Encode("image size must be non-zero".into()));
     }
@@ -314,6 +346,12 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<(
             rgba8.len()
         )));
     }
+    Ok(())
+}
+
+/// Encodes straight-alpha RGBA8 pixels as PNG bytes.
+pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Result<Vec<u8>, IoError> {
+    check_rgba(width, height, rgba8)?;
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, width, height);
@@ -326,15 +364,15 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<(
             .map_err(|e| IoError::Encode(e.to_string()))?;
         w.finish().map_err(|e| IoError::Encode(e.to_string()))?;
     }
-    atomic_write(path, &out)
+    Ok(out)
 }
 
-/// Union of world bounds of all visible nodes (root excluded); `None` if there are none.
-/// Nodes inside an invisible ancestor are skipped.
+/// Union of visual bounds (outline plus stroke extent) of all visible nodes (root
+/// excluded); `None` if there are none. Nodes inside an invisible ancestor are skipped.
 pub fn export_bounds(doc: &Document) -> Option<Rect> {
     rf_scene::draw_order(doc)
         .into_iter()
-        .filter_map(|id| rf_scene::world_bounds(doc, id))
+        .filter_map(|id| rf_scene::visual_bounds(doc, id))
         .reduce(|a, b| a.union(b))
 }
 
@@ -342,7 +380,8 @@ pub fn export_bounds(doc: &Document) -> Option<Rect> {
 
 const CLIPBOARD_TAG: &str = "rf-clipboard";
 /// Clipboard text above this size is refused (it is untrusted input).
-pub const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
+/// (64 MB: room for a copied layer with one large image as base64.)
+pub const MAX_CLIPBOARD_BYTES: usize = 64 * 1024 * 1024;
 /// At most this many nodes are pasted at once.
 pub const MAX_CLIPBOARD_NODES: usize = 10_000;
 
@@ -351,6 +390,9 @@ struct ClipboardRef<'a> {
     format: &'static str,
     version: u32,
     nodes: &'a [Node],
+    /// The images the nodes use (absent when none).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    images: std::collections::BTreeMap<&'a rf_model::ImageId, &'a rf_model::ImageBlob>,
 }
 
 /// Clipboard text for the subtrees under `clip`'s root (top nodes in world space, as
@@ -370,7 +412,8 @@ pub fn clipboard_to_string(clip: &Document) -> Result<String, IoError> {
         }
         nodes.push(n);
     }
-    serde_json::to_string(&ClipboardRef { format: CLIPBOARD_TAG, version: VERSION, nodes: &nodes })
+    let images = nodes.iter().flat_map(Node::image_refs).filter_map(|i| clip.images().get_key_value(i)).collect();
+    serde_json::to_string(&ClipboardRef { format: CLIPBOARD_TAG, version: VERSION, nodes: &nodes, images })
         .map_err(|e| IoError::Encode(e.to_string()))
 }
 
@@ -429,14 +472,30 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         locked: true,
         opacity: 1.0,
         blend_mode: rf_model::BlendMode::Normal,
+        export_settings: Vec::new(),
+        layout_grid: None,
     };
     nodes.push(root_node);
-    let repr = serde_json::json!({ "root": root, "nodes": nodes, "next_seq": 0, "session": root.session });
+    let images = value.get("images").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let repr = serde_json::json!({ "root": root, "nodes": nodes, "next_seq": 0, "session": root.session, "images": images });
     let mut doc: Document = serde_json::from_value(repr).map_err(|e| IoError::Parse(e.to_string()))?;
     validate(&doc)?;
     infer_text_modes(&mut doc, &legacy);
     Ok(Some(doc))
 }
 
+mod images;
+pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg, IMAGE_EXTENSIONS};
+mod svg_in;
+mod svg_out;
+pub use svg_in::{import_svg, import_svg_into, looks_like_svg, unsupported_summary, SvgImport, MAX_SVG_BYTES, MAX_SVG_NODES};
+pub use svg_out::export_svg;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod image_tests;
+#[cfg(test)]
+mod svg_tests;
+#[cfg(test)]
+mod stroke_tests;

@@ -44,6 +44,8 @@ pub(crate) fn brush(paint: &Paint) -> Option<Brush> {
             let a0 = a0.rem_euclid(TAU);
             Brush::Gradient(gradient(peniko::SweepGradientPosition::new(g.start, a0, a0 + TAU).into(), g, alpha))
         }
+        // Image fills are drawn by `image::fill`, which needs the document's blobs.
+        Paint::Image(_) => return None,
         Paint::Styled { .. } => return None, // never nested (validated)
     })
 }

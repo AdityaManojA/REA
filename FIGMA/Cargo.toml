@@ -17,3 +17,10 @@ pollster = "1"
 lto = "thin"
 strip = "symbols"
 # panic stays "unwind": the panic hook in rf-app/src/logging.rs relies on it.
+
+# Smaller debug and test builds: line numbers for our own crates, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

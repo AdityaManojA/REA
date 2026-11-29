@@ -78,6 +78,56 @@ pub fn pick_png(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
     d.save_file().map(|p| with_default_extension(p, "png"))
 }
 
+/// Images to place (several may be chosen).
+pub fn pick_images(parent: Option<&Window>) -> Vec<PathBuf> {
+    let mut d = FileDialog::new().set_title("Place image").add_filter("Images (GIF: first frame)", &rf_io::IMAGE_EXTENSIONS);
+    if let Some(w) = parent {
+        d = d.set_parent(w);
+    }
+    d.pick_files().unwrap_or_default()
+}
+
+/// SVG or image files to import.
+pub fn pick_import(parent: Option<&Window>) -> Vec<PathBuf> {
+    let mut exts = vec!["svg"];
+    exts.extend(rf_io::IMAGE_EXTENSIONS);
+    let mut d = FileDialog::new().set_title("Import").add_filter("SVG or image", &exts).add_filter("SVG", &["svg"]);
+    if let Some(w) = parent {
+        d = d.set_parent(w);
+    }
+    d.pick_files().unwrap_or_default()
+}
+
+/// A folder to export into.
+pub fn pick_folder(parent: Option<&Window>, title: &str) -> Option<PathBuf> {
+    let mut d = FileDialog::new().set_title(title);
+    if let Some(w) = parent {
+        d = d.set_parent(w);
+    }
+    d.pick_folder()
+}
+
+/// Import, export and clipboard-format commands (File menu, Export section, Edit menu).
+#[derive(Debug, Clone, PartialEq)]
+pub enum IoCmd {
+    /// Ctrl+Shift+K.
+    PlaceImage,
+    Import,
+    CopyAsPng,
+    CopyAsSvg,
+    /// Replace a node's export settings (one undo step).
+    SetExport(rf_model::NodeId, Vec<rf_model::ExportSetting>),
+    /// Export one node's settings into a folder the user picks.
+    ExportNode(rf_model::NodeId),
+    /// Set how the selected layer's image fill `fill` (index) fits its box.
+    ImageMode(usize, rf_model::ImageScaleMode),
+}
+
+/// The keyboard shortcut for an `IoCmd`, if any.
+pub fn io_shortcut(key: crate::input::KeyIn, mods: crate::input::Mods) -> Option<IoCmd> {
+    (mods.ctrl && mods.shift && !mods.alt && key == crate::input::KeyIn::Char('k')).then_some(IoCmd::PlaceImage)
+}
+
 fn message(parent: Option<&Window>, level: MessageLevel, text: &str, buttons: MessageButtons) -> MessageDialogResult {
     let mut d = MessageDialog::new().set_title(TITLE).set_level(level).set_description(text).set_buttons(buttons);
     if let Some(w) = parent {
@@ -139,6 +189,15 @@ mod tests {
         assert_eq!(default_file_name(None, "png"), "Untitled.png");
         assert_eq!(default_file_name(Some(Path::new("a/b/logo.rf")), "png"), "logo.png");
         assert_eq!(default_file_name(Some(Path::new("logo.rf")), "rf"), "logo.rf");
+    }
+
+    #[test]
+    fn ctrl_shift_k_places_an_image() {
+        use crate::input::{KeyIn, Mods};
+        let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+        assert_eq!(io_shortcut(KeyIn::Char('k'), m(true, true, false)), Some(IoCmd::PlaceImage));
+        assert_eq!(io_shortcut(KeyIn::Char('k'), m(true, false, false)), None);
+        assert_eq!(io_shortcut(KeyIn::Char('j'), m(true, true, false)), None);
     }
 
     #[test]

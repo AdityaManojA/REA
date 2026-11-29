@@ -27,12 +27,86 @@ pub struct StrokeIn {
     pub color: PaintIn,
     /// Stroke width in world units, 0..=10000.
     pub width: f64,
+    /// Where the stroke sits on closed shapes (default center; open paths are always center).
+    #[serde(default)]
+    pub align: Option<StrokeAlignIn>,
+    /// End caps of open paths (default round).
+    #[serde(default)]
+    pub cap: Option<StrokeCapIn>,
+    /// Corner joins (default round).
+    #[serde(default)]
+    pub join: Option<StrokeJoinIn>,
+    /// Dash pattern: [] = solid, or 2..=8 positive on/off lengths, e.g. [8, 4].
+    #[serde(default)]
+    pub dashes: Option<Vec<f64>>,
+    /// Arrowhead at the start of a line or open path (default none).
+    #[serde(default)]
+    pub start_arrow: Option<ArrowIn>,
+    /// Arrowhead at the end of a line or open path (default none).
+    #[serde(default)]
+    pub end_arrow: Option<ArrowIn>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeAlignIn {
+    Center,
+    Inside,
+    Outside,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeCapIn {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeJoinIn {
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowIn {
+    None,
+    Line,
+    Triangle,
+    Circle,
+    Square,
+}
+
+/// Stroke options that differ from the defaults (absent = default).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+pub struct StrokeOptionsOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<StrokeAlignIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap: Option<StrokeCapIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join: Option<StrokeJoinIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dashes: Option<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_arrow: Option<ArrowIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_arrow: Option<ArrowIn>,
+    /// Per-side widths [top, right, bottom, left] (set in the app).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sides: Option<[f64; 4]>,
 }
 
 /// A paint: `"#RRGGBB"` / `"#RRGGBBAA"`, or an object
-/// `{"type": "solid"|"linear"|"radial"|"angular", ...}`.
+/// `{"type": "solid"|"linear"|"radial"|"angular"|"image", ...}`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
+// The object form is the large one by design (a hex string is the compact case).
+#[allow(clippy::large_enum_variant)]
 pub enum PaintIn {
     Hex(String),
     Paint(PaintSpec),
@@ -79,6 +153,22 @@ pub enum PaintType {
     Linear,
     Radial,
     Angular,
+    /// Fills only.
+    Image,
+}
+
+/// How an image fills the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageModeIn {
+    /// Cover the box, cropping the overflow (default).
+    Fill,
+    /// Fit inside the box.
+    Fit,
+    /// Stretch over the box.
+    Crop,
+    /// Repeat at 1 unit per pixel.
+    Tile,
 }
 
 /// A paint object. Geometry is in fractions of the node's box (0..1), so it scales with it.
@@ -114,6 +204,19 @@ pub struct PaintSpec {
     /// false keeps the paint but hides it (default true).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
+    /// Image only, input: a PNG/JPEG/WebP/GIF file inside the document's folder (relative
+    /// path, at most 32 MB and 16384 px per side). Stored in the document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_path: Option<String>,
+    /// Image only: id of an image already in the document (as reported by get_nodes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Image only (default fill).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ImageModeIn>,
+    /// Image only, reported: pixel width and height (ignored on input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_size: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -300,6 +403,8 @@ pub struct StrokeOut {
     /// Hex for a plain solid colour, else a paint object.
     pub color: PaintIn,
     pub width: f64,
+    #[serde(flatten)]
+    pub options: StrokeOptionsOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -612,6 +717,47 @@ pub struct ExportPngParams {
     pub node: Option<String>,
     /// 0.1..=4 (default 2); reduced to fit 8192 px.
     pub scale: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormatIn {
+    Png,
+    Jpg,
+    Svg,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportParams {
+    /// Nodes to export together (default: the whole document).
+    #[serde(default)]
+    pub ids: Option<Vec<String>>,
+    pub format: ExportFormatIn,
+    /// 0.01..=8 (default 1); PNG/JPG reduced to fit 8192 px; SVG sets width/height.
+    #[serde(default)]
+    pub scale: Option<f64>,
+    /// File path relative to the document's folder, ending in .png, .jpg or .svg to match format.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSvgParams {
+    /// An .svg file inside the document's folder (relative path, at most 16 MB).
+    pub path: String,
+    /// Container for the imported group (default: the root).
+    #[serde(default)]
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct SvgImported {
+    /// The new group (named after the file), then its direct children.
+    pub ids: Vec<String>,
+    /// Skipped features, e.g. "imported with 2 unsupported features: clip path (1), text (1)".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]

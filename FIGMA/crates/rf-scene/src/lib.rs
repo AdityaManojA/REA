@@ -1,7 +1,9 @@
 //! Scene queries over an `rf_model::Document`: transforms, bounds, hit-testing, viewport.
 
 use kurbo::{Affine, ParamCurveNearest, Point, Rect, Shape, Vec2};
-use rf_model::{local_path, Document, NodeId, NodeKind, NodeProps};
+use rf_model::{local_path, stroke_contains, strokes_bounds, Document, NodeId, NodeKind, NodeProps};
+
+pub mod snap;
 
 const MIN_ZOOM: f64 = 0.02;
 const MAX_ZOOM: f64 = 256.0;
@@ -26,6 +28,17 @@ pub fn world_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     Some((t * local_path(doc.get(id)?)).bounding_box())
 }
 
+/// World bounds of everything the node itself draws: its outline plus the full extent of
+/// its visible strokes (alignment, caps, joins, arrowheads). Children excluded. Used for
+/// export regions; layout and selection use the geometric [`world_bounds`].
+pub fn visual_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
+    let t = world_transform(doc, id)?;
+    let node = doc.get(id)?;
+    let local = local_path(node).bounding_box();
+    let local = strokes_bounds(node).map_or(local, |b| b.union(local));
+    Some(t.transform_rect_bbox(local))
+}
+
 /// A `Frame` directly under the root: an artboard. Its interior is canvas, not a target.
 pub fn is_top_level_frame(doc: &Document, id: NodeId) -> bool {
     doc.get(id).is_some_and(|n| n.kind == NodeKind::Frame && n.parent == Some(doc.root()))
@@ -47,8 +60,10 @@ pub fn draw_order(doc: &Document) -> Vec<NodeId> {
 }
 
 /// Front-most visible, unlocked node hit by `world_point`. A node is hit when it has a visible fill
-/// (or is text: glyphs count as filled) and its outline contains the point, or when the point is within half a stroke width
-/// plus `tolerance` (world units) of the outline. Lines count as stroked even with no stroke.
+/// (or is text: glyphs count as filled) and its outline contains the point, or when the point is
+/// within `tolerance` (world units) of a stroke's drawn region (`rf_model::stroke_contains`:
+/// alignment, caps, dashes' envelope excluded, arrowheads), or of the outline itself when the node
+/// has strokes. Lines count as stroked even with no stroke.
 /// Top-level frames (artboards) are hit only on their outline, never by their interior, so
 /// pressing on an artboard's empty area reaches the canvas. The root is never returned.
 pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<NodeId> {
@@ -73,10 +88,17 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
         if !is_line && !artboard && filled && path.contains(p) {
             return Some(id);
         }
-        let stroke_w = node.strokes.iter().map(|s| s.width).fold(0.0_f64, f64::max);
-        if stroke_w > 0.0 || is_line || artboard || !node.strokes.is_empty() {
-            // Distance is measured in local space; convert the world tolerance to it.
-            let reach = stroke_w / 2.0 + tolerance / det.abs().sqrt();
+        // Distance is measured in local space; convert the world tolerance to it.
+        let slack = tolerance / det.abs().sqrt();
+        // Cheap reject before stroking: no stroke reaches further than this from the box.
+        // (Arrowheads reach 3 widths + 6, miter spikes `miter_limit` widths.)
+        let far = node.strokes.iter().map(|s| s.width.max(s.sides.map_or(0.0, |d| d.max())) * s.miter_limit.max(4.0) + 6.0).fold(0.0_f64, f64::max);
+        let near_box = path.bounding_box().inflate(far + slack, far + slack).contains(p);
+        if near_box && node.strokes.iter().any(|s| stroke_contains(node, s, p, slack)) {
+            return Some(id);
+        }
+        if is_line || artboard || !node.strokes.is_empty() {
+            let reach = slack;
             let dist_sq = path
                 .segments()
                 .map(|s| s.nearest(p, NEAREST_ACCURACY).distance_sq)
@@ -197,7 +219,7 @@ mod tests {
         let mut d = Document::new(1);
         let mut r = rect("r", 100.0, 100.0);
         r.fills = vec![fill().with_style(1.0, false)];
-        r.strokes = vec![Stroke { paint: fill(), width: 2.0 }];
+        r.strokes = vec![Stroke { paint: fill(), width: 2.0, ..Default::default() }];
         let r = d.insert(d.root(), 0, r).unwrap();
         assert_eq!(hit_test(&d, Point::new(50.0, 50.0), 0.0), None, "interior of a hidden fill");
         assert_eq!(hit_test(&d, Point::new(0.5, 50.0), 0.0), Some(r), "on the stroke");
@@ -272,7 +294,7 @@ mod tests {
         assert_eq!(hit_test(&d, Point::new(50.0, 15.0), 4.0), None);
         assert_eq!(hit_test(&d, Point::new(120.0, 10.0), 4.0), None);
         // stroke width widens the target
-        d.get_mut(l).unwrap().strokes.push(Stroke { paint: fill(), width: 10.0 });
+        d.get_mut(l).unwrap().strokes.push(Stroke { paint: fill(), width: 10.0, ..Default::default() });
         assert_eq!(hit_test(&d, Point::new(50.0, 15.0), 0.0), Some(l));
     }
 
@@ -316,7 +338,7 @@ mod tests {
         let mut d = Document::new(1);
         let g = d.insert(d.root(), 0, NewNode::new(NodeKind::Group, "g", kurbo::Size::new(50.0, 50.0))).unwrap();
         let mut e = NewNode::new(NodeKind::Ellipse, "e", kurbo::Size::new(20.0, 20.0));
-        e.strokes.push(Stroke { paint: fill(), width: 2.0 });
+        e.strokes.push(Stroke { paint: fill(), width: 2.0, ..Default::default() });
         let e = d.insert(g, 0, e).unwrap();
         assert_eq!(hit_test(&d, Point::new(10.0, 10.0), 0.0), None); // hollow center
         assert_eq!(hit_test(&d, Point::new(0.5, 10.0), 0.0), Some(e)); // on the ring
@@ -453,3 +475,6 @@ mod tests {
         assert_eq!(v, snap);
     }
 }
+
+#[cfg(test)]
+mod stroke_hit_tests;
