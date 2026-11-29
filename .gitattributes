@@ -1,0 +1,2 @@
+# Design files are compared byte for byte in tests: never convert their line endings.
+*.rf -text
