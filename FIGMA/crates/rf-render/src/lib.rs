@@ -1,11 +1,13 @@
 //! Turns an `rf_model::Document` into a vello scene and presents it with wgpu.
 
 mod demo;
+mod fonts;
 mod gpu;
 mod overlay;
 mod text;
 
 pub use demo::demo_document;
+pub use fonts::{font_families, FontFamilyInfo, DEFAULT_FAMILY};
 pub use overlay::{build_overlay, Draft, Overlay, HANDLE_PX, SELECTION_BLUE};
 pub use text::{measure_text, TextLayout, TextLayouter};
 pub use gpu::{render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};

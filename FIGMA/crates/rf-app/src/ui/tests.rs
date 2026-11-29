@@ -285,6 +285,38 @@ fn eye_and_lock_icons_toggle_and_double_click_renames() {
 }
 
 #[test]
+fn lock_icon_in_the_list_locks_and_deselects() {
+    let mut ed = Editor::new(demo_document());
+    let first = rows(ed.doc())[0].clone();
+    assert!(!first.locked);
+    ed.select_ids(&[first.id], false);
+    assert_eq!(ed.selection(), [first.id]);
+    // Scan the right edge of the list for a SetLocked click on the first row.
+    let scan = |ed: &Editor| {
+        let ctx = ctx();
+        let m = model(ed);
+        let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
+        for y in (canvas.y0 as i32..400).step_by(4) {
+            for x in (W as i32 - 40..W as i32).step_by(3) {
+                for a in click(&ctx, &m, Pos2::new(x as f32, y as f32)) {
+                    if let Action::SetLocked { id, locked } = a {
+                        return Some((id, locked));
+                    }
+                }
+            }
+        }
+        None
+    };
+    let (id, locked) = scan(&ed).expect("lock control in the first row");
+    assert_eq!((id, locked), (first.id, true));
+    assert!(ed.set_locked(id, locked));
+    assert!(ed.doc().get(first.id).unwrap().locked);
+    assert!(!ed.selection().contains(&first.id), "locking drops the node from the selection");
+    // Now locked: the same control asks to unlock.
+    assert_eq!(scan(&ed), Some((first.id, false)));
+}
+
+#[test]
 fn fill_checkbox_turns_a_fill_off() {
     let (mut ed, _) = with_text();
     let filled = rows(ed.doc()).into_iter().find(|r| ed.doc().get(r.id).is_some_and(|n| !n.fills.is_empty() && r.depth > 0)).unwrap();
@@ -304,4 +336,112 @@ fn fill_checkbox_turns_a_fill_off() {
         }
     }
     assert_eq!(found, Some(None));
+}
+
+// ---- typography: family, weight, italic ----
+
+/// Rect a widget recorded in the last frame (see `test_rect`).
+fn rect_of(ctx: &egui::Context, key: &str) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("rf-test-rect", key))))
+}
+
+/// Applies the `TextStyle` actions of `acts` the way the app does; returns how many.
+fn apply_styles(ed: &mut Editor, acts: &[Action]) -> usize {
+    let mut props = crate::props::Props::default();
+    let mut n = 0;
+    for a in acts {
+        if let Action::TextStyle { id, edit, dragging } = a {
+            props.set_text_style(ed, *id, edit.clone(), *dragging);
+            n += 1;
+        }
+    }
+    props.end(ed);
+    n
+}
+
+fn undo_depth(ed: &mut Editor) -> usize {
+    let mut n = 0;
+    while ed.undo() {
+        n += 1;
+    }
+    for _ in 0..n {
+        ed.redo();
+    }
+    n
+}
+
+fn style_of(ed: &Editor, t: NodeId) -> (String, u16, bool, kurbo::Size) {
+    let (p, s) = crate::text::text_props(ed, t).unwrap();
+    (p.family, p.weight, p.italic, s)
+}
+
+/// Clicks `key`'s widget (after a frame that lays it out) and returns the actions.
+fn click_widget(ctx: &egui::Context, m: &Model, key: &str) -> Vec<Action> {
+    frame(ctx, m, egui::vec2(W, H), vec![]);
+    let r = rect_of(ctx, key).unwrap_or_else(|| panic!("no widget {key}"));
+    click(ctx, m, r.center())
+}
+
+#[test]
+fn typography_controls_change_the_node_one_undo_step_each() {
+    let (mut ed, t) = with_text();
+    let size = egui::vec2(W, H);
+    let ctx = ctx();
+    let base = undo_depth(&mut ed);
+    let s0 = style_of(&ed, t);
+    assert_eq!((s0.0.as_str(), s0.1, s0.2), ("", 400, false));
+
+    // Family by search: open, type, Enter picks the first match.
+    let mut acts = click_widget(&ctx, &model(&ed), "font");
+    let m = model(&ed);
+    acts.extend(frame(&ctx, &m, size, vec![]).0.actions);
+    assert!(ctx.egui_wants_keyboard_input(), "the search field has the keyboard");
+    acts.extend(frame(&ctx, &m, size, vec![Event::Text("playf".into())]).0.actions);
+    acts.extend(frame(&ctx, &m, size, vec![key(egui::Key::Enter)]).0.actions);
+    acts.extend(frame(&ctx, &m, size, vec![]).0.actions);
+    acts.retain(|a| *a != Action::EndGesture);
+    assert_eq!(acts, [Action::TextStyle { id: t, edit: TextEdit::Family("Playfair Display".into()), dragging: false }]);
+    assert_eq!(apply_styles(&mut ed, &acts), 1);
+    let s1 = style_of(&ed, t);
+    assert_eq!(s1.0, "Playfair Display");
+    assert_ne!(s1.3, s0.3, "box re-measured");
+    assert_eq!(undo_depth(&mut ed), base + 1);
+
+    // Weight: open the picker, click Bold.
+    click_widget(&ctx, &model(&ed), "weight");
+    let acts = click_widget(&ctx, &model(&ed), "weight 700");
+    assert_eq!(acts, [Action::TextStyle { id: t, edit: TextEdit::Weight(700), dragging: false }]);
+    apply_styles(&mut ed, &acts);
+    assert_eq!(style_of(&ed, t).1, 700);
+    assert_eq!(undo_depth(&mut ed), base + 2);
+
+    // Italic toggle.
+    let acts = click_widget(&ctx, &model(&ed), "italic");
+    assert_eq!(acts, [Action::TextStyle { id: t, edit: TextEdit::Italic(true), dragging: false }]);
+    apply_styles(&mut ed, &acts);
+    assert!(style_of(&ed, t).2);
+    assert_eq!(undo_depth(&mut ed), base + 3);
+
+    // Family by clicking an entry in the list.
+    click_widget(&ctx, &model(&ed), "font");
+    let acts = click_widget(&ctx, &model(&ed), "family Roboto");
+    assert_eq!(acts, [Action::TextStyle { id: t, edit: TextEdit::Family("Roboto".into()), dragging: false }]);
+    apply_styles(&mut ed, &acts);
+    let s4 = style_of(&ed, t);
+    assert_eq!((s4.0.as_str(), s4.1, s4.2), ("Roboto", 700, true));
+    assert_eq!(undo_depth(&mut ed), base + 4);
+    frame(&ctx, &model(&ed), size, vec![]);
+    assert!(!ctx.egui_wants_keyboard_input(), "the popup closed");
+}
+
+#[test]
+fn single_weight_family_hides_the_weight_picker_and_disables_italic() {
+    let (mut ed, t) = with_text();
+    let mut props = crate::props::Props::default();
+    props.set_text_style(&mut ed, t, TextEdit::Family("Bebas Neue".into()), false);
+    let ctx = ctx();
+    let m = model(&ed);
+    frame(&ctx, &m, egui::vec2(W, H), vec![]);
+    assert!(rect_of(&ctx, "weight").is_none(), "one weight: no picker");
+    assert!(click_widget(&ctx, &m, "italic").is_empty(), "no italic face: toggle disabled");
 }

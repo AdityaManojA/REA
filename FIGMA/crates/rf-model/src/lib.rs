@@ -81,25 +81,56 @@ pub enum TextAlign {
     Right,
 }
 
+/// Inclusive font-weight range (CSS numeric weights; 400 regular, 700 bold).
+pub const MIN_FONT_WEIGHT: u16 = 100;
+pub const MAX_FONT_WEIGHT: u16 = 900;
+pub const DEFAULT_FONT_WEIGHT: u16 = 400;
+/// Maximum font family name length in chars.
+pub const MAX_FAMILY_CHARS: usize = 100;
+
+fn default_font_weight() -> u16 {
+    DEFAULT_FONT_WEIGHT
+}
+
 /// Plain, single-style text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextProps {
     pub content: String,
     pub font_size: f64,
     pub align: TextAlign,
+    /// Font family name; empty means the app's default family. Files written before this
+    /// field existed load with the default.
+    #[serde(default)]
+    pub family: String,
+    /// `MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT`.
+    #[serde(default = "default_font_weight")]
+    pub weight: u16,
+    #[serde(default)]
+    pub italic: bool,
 }
 
 impl TextProps {
+    /// Default family, regular weight, upright, left-aligned.
     pub fn new(content: impl Into<String>, font_size: f64) -> Self {
-        TextProps { content: content.into(), font_size, align: TextAlign::Left }
+        TextProps {
+            content: content.into(),
+            font_size,
+            align: TextAlign::Left,
+            family: String::new(),
+            weight: DEFAULT_FONT_WEIGHT,
+            italic: false,
+        }
     }
 
     /// Font size finite and within `MIN_FONT_SIZE..=MAX_FONT_SIZE`, content at most
-    /// `MAX_TEXT_CHARS` chars. Empty content is valid.
+    /// `MAX_TEXT_CHARS` chars, weight within `MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT`, family at
+    /// most `MAX_FAMILY_CHARS` chars. Empty content is valid.
     pub fn is_valid(&self) -> bool {
         self.font_size.is_finite()
             && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size)
             && self.content.chars().count() <= MAX_TEXT_CHARS
+            && (MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT).contains(&self.weight)
+            && self.family.chars().count() <= MAX_FAMILY_CHARS
     }
 }
 
@@ -599,6 +630,9 @@ mod tests {
             content: "Hello\nworld \u{e9}\u{1F600}".into(),
             font_size: 24.5,
             align: TextAlign::Center,
+            family: "Playfair Display".into(),
+            weight: 700,
+            italic: true,
         });
         t.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
         let t = d.insert(a, 3, t).unwrap();
@@ -606,6 +640,12 @@ mod tests {
         let back: Document = serde_json::from_str(&json).unwrap();
         assert_eq!(back, d);
         assert!(matches!(&back.get(t).unwrap().props, NodeProps::Text(p) if p.align == TextAlign::Center));
+    }
+
+    #[test]
+    fn text_props_without_font_fields_deserialize_with_defaults() {
+        let p: TextProps = serde_json::from_str(r#"{"content":"a","font_size":12.0,"align":"Right"}"#).unwrap();
+        assert_eq!(p, TextProps { align: TextAlign::Right, ..TextProps::new("a", 12.0) });
     }
 
     #[test]
@@ -617,6 +657,13 @@ mod tests {
         }
         assert!(TextProps::new("\u{e9}".repeat(MAX_TEXT_CHARS), 12.0).is_valid()); // chars, not bytes
         assert!(!TextProps::new("a".repeat(MAX_TEXT_CHARS + 1), 12.0).is_valid());
+        let base = TextProps::new("x", 12.0);
+        assert_eq!((base.family.as_str(), base.weight, base.italic), ("", 400, false));
+        for (w, ok) in [(99, false), (100, true), (900, true), (901, false), (0, false)] {
+            assert_eq!(TextProps { weight: w, ..base.clone() }.is_valid(), ok, "{w}");
+        }
+        let fam = |n: usize| TextProps { family: "\u{e9}".repeat(n), ..base.clone() };
+        assert!(fam(MAX_FAMILY_CHARS).is_valid() && !fam(MAX_FAMILY_CHARS + 1).is_valid());
         let mut d = Document::new(1);
         let n = NewNode::new(NodeKind::Text, "t", Size::new(30.0, 12.0));
         assert!(matches!(n.props, NodeProps::Text(_)));

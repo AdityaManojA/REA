@@ -15,7 +15,8 @@ use winit::window::Window;
 
 use crate::canvas::UiWants;
 use crate::input::{FileAction, Tool};
-use crate::layers::{kind_label, rows, Row};
+use crate::layers::{rows, Row};
+use rf_model::NodeKind;
 use crate::props::{summarize, Field, PaintEdit, Summary, TextEdit, Value};
 
 // ---- look ----
@@ -217,7 +218,7 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             if ui.button("Fit").on_hover_text("Fit the document in view").clicked() {
                 out.push(Action::Fit);
             }
-            if ui.button("100%").on_hover_text("Actual size").clicked() {
+            if ui.button("Reset").on_hover_text("Zoom to 100%").clicked() {
                 out.push(Action::Zoom100);
             }
             if ui.button("+").on_hover_text("Zoom in (Ctrl + wheel)").clicked() {
@@ -419,7 +420,124 @@ fn text_section(ui: &mut Ui, id: NodeId, props: &TextProps, focus: bool, out: &m
             }
         }
     });
+    typography(ui, id, props, out);
 }
+
+/// CSS weight steps and their names, for the weight picker.
+const WEIGHT_NAMES: [(u16, &str); 9] = [
+    (100, "Thin"),
+    (200, "ExtraLight"),
+    (300, "Light"),
+    (400, "Regular"),
+    (500, "Medium"),
+    (600, "SemiBold"),
+    (700, "Bold"),
+    (800, "ExtraBold"),
+    (900, "Black"),
+];
+
+fn weight_name(w: u16) -> String {
+    WEIGHT_NAMES.iter().find(|(v, _)| *v == w).map_or_else(|| w.to_string(), |(_, n)| (*n).to_owned())
+}
+
+/// Family picker (searchable; bundled families first), weight and italic of the single
+/// selected text node. Entries are drawn in the UI font, not previewed in their own face.
+fn typography(ui: &mut Ui, id: NodeId, props: &TextProps, out: &mut Vec<Action>) {
+    let shown = if props.family.is_empty() { rf_render::DEFAULT_FAMILY } else { props.family.as_str() };
+    let listed = crate::props::family_info(&props.family);
+    // An unlisted family renders in the default family, so offer the default's styles.
+    let info = listed.or_else(|| crate::props::family_info(""));
+    let style = |edit| Action::TextStyle { id, edit, dragging: false };
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Font").color(TEXT_WEAK));
+        let label = if listed.is_some() { shown.to_owned() } else { format!("{shown} (missing)") };
+        let opened = ui.make_persistent_id(("rf-font-open", id));
+        let combo = egui::ComboBox::from_id_salt(("rf-font", id))
+            .selected_text(label)
+            .width(ui.available_width())
+            .height(320.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                if let Some(name) = family_list(ui, opened, shown) {
+                    ui.close();
+                    if name != shown {
+                        out.push(style(TextEdit::Family(name)));
+                    }
+                }
+            });
+        test_rect(ui, "font", combo.response.rect);
+        if combo.inner.is_none() {
+            ui.data_mut(|d| d.remove::<String>(opened));
+        }
+    });
+    let Some(info) = info else { return };
+    ui.horizontal(|ui| {
+        if info.weights.len() > 1 {
+            ui.label(egui::RichText::new("Weight").color(TEXT_WEAK));
+            let combo = egui::ComboBox::from_id_salt(("rf-weight", id)).selected_text(weight_name(props.weight)).width(104.0).show_ui(ui, |ui| {
+                for &w in &info.weights {
+                    let r = ui.selectable_label(w == props.weight, weight_name(w));
+                    test_rect(ui, &format!("weight {w}"), r.rect);
+                    if r.clicked() && w != props.weight {
+                        out.push(style(TextEdit::Weight(w)));
+                    }
+                }
+            });
+            test_rect(ui, "weight", combo.response.rect);
+        }
+        let mut italic = props.italic;
+        let r = ui
+            .add_enabled(info.has_italic || props.italic, egui::Checkbox::new(&mut italic, "Italic"))
+            .on_disabled_hover_text("This family has no italic");
+        test_rect(ui, "italic", r.rect);
+        if r.changed() {
+            out.push(style(TextEdit::Italic(italic)));
+        }
+    });
+}
+
+/// The family popup: a search field (focused on open; Enter picks the first match) over
+/// the bundled then system families. Returns the clicked family. `state` holds the query.
+fn family_list(ui: &mut Ui, state: egui::Id, current: &str) -> Option<String> {
+    let first_frame = ui.data(|d| d.get_temp::<String>(state).is_none());
+    let mut query = ui.data_mut(|d| d.get_temp_mut_or_default::<String>(state).clone());
+    let field = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search fonts").desired_width(f32::INFINITY));
+    if first_frame {
+        field.request_focus();
+    }
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.data_mut(|d| d.insert_temp(state, query.clone()));
+    let needle = query.trim().to_lowercase();
+    let matches = rf_render::font_families().iter().filter(|f| needle.is_empty() || f.name.to_lowercase().contains(&needle));
+    if enter {
+        return matches.clone().next().map(|f| f.name.clone());
+    }
+    let mut picked = None;
+    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+        let mut heading = None;
+        for f in matches {
+            if heading != Some(f.bundled) {
+                heading = Some(f.bundled);
+                ui.label(egui::RichText::new(if f.bundled { "Bundled" } else { "System" }).small().color(TEXT_WEAK));
+            }
+            let r = ui.selectable_label(f.name == current, &f.name);
+            test_rect(ui, &format!("family {}", f.name), r.rect);
+            if r.clicked() {
+                picked = Some(f.name.clone());
+            }
+        }
+    });
+    picked
+}
+
+/// Tests find widgets by the rects recorded here; a no-op in the app.
+#[cfg(test)]
+fn test_rect(ui: &Ui, key: &str, rect: Rect) {
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("rf-test-rect", key)), rect));
+}
+
+#[cfg(not(test))]
+fn test_rect(_: &Ui, _: &str, _: Rect) {}
 
 fn layers(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let selection = m.editor.selection();
@@ -451,8 +569,9 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) {
     // Hidden nodes: the whole row dimmed.
     let (strong, weak) = if row.visible { (TEXT, TEXT_WEAK) } else { (TEXT_WEAK.gamma_multiply(0.7), TEXT_WEAK.gamma_multiply(0.5)) };
     let mut x = rect.left() + 4.0 + row.depth as f32 * INDENT;
-    let kind = p.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, kind_label(row.kind), FontId::proportional(11.0), weak);
-    x = kind.right() + 6.0;
+    let icon = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), egui::vec2(11.0, 11.0));
+    paint_kind_icon(p, icon, row.kind, weak);
+    x = icon.right() + 6.0;
     let rename_key = egui::Id::unique("rf-rename");
     match ui.data(|d| d.get_temp::<Renaming>(rename_key)).filter(|r| r.0 == row.id) {
         Some((_, mut name, fresh)) => {
@@ -476,15 +595,14 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) {
         }
         None => _ = ui.painter().text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, &row.name, FontId::proportional(12.5), strong),
     }
-    paint_eye(ui.painter(), eye, row.visible);
-    if row.locked {
-        paint_lock(ui.painter(), lock, TEXT_WEAK);
-    } else if lock_resp.hovered() {
-        paint_lock(ui.painter(), lock, TEXT_WEAK.gamma_multiply(0.4));
-    }
-    if eye_resp.on_hover_text(if row.visible { "Hide" } else { "Show" }).clicked() {
+    // Always visible: dim when shown / unlocked, bright when hidden / locked.
+    let (eye_resp, lock_resp) = (eye_resp.on_hover_text(if row.visible { "Hide" } else { "Show" }), lock_resp.on_hover_text(if row.locked { "Unlock" } else { "Lock" }));
+    let boost = |hovered: bool| if hovered { 0.8 } else { 0.45 };
+    paint_eye(ui.painter(), eye, row.visible, boost(eye_resp.hovered()));
+    paint_lock(ui.painter(), lock, if row.locked { TEXT } else { TEXT_WEAK.gamma_multiply(boost(lock_resp.hovered())) });
+    if eye_resp.clicked() {
         out.push(Action::SetVisible { id: row.id, visible: !row.visible });
-    } else if lock_resp.on_hover_text(if row.locked { "Unlock" } else { "Lock" }).clicked() {
+    } else if lock_resp.clicked() {
         out.push(Action::SetLocked { id: row.id, locked: !row.locked });
     } else if resp.clicked() {
         out.push(Action::Select { id: row.id, add: ui.input(|i| i.modifiers.shift) });
@@ -494,8 +612,8 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) {
     }
 }
 
-fn paint_eye(p: &egui::Painter, r: Rect, visible: bool) {
-    let color = if visible { TEXT_WEAK } else { TEXT_WEAK.gamma_multiply(0.6) };
+fn paint_eye(p: &egui::Painter, r: Rect, visible: bool, dim: f32) {
+    let color = if visible { TEXT_WEAK.gamma_multiply(dim) } else { TEXT };
     let s = Stroke::new(1.0, color);
     let c = r.center();
     let (w, h) = (r.width() / 2.0, r.height() * 0.3);
@@ -509,6 +627,27 @@ fn paint_eye(p: &egui::Painter, r: Rect, visible: bool) {
     p.circle_filled(c, 1.8, color);
     if !visible {
         p.line_segment([r.left_bottom(), r.right_top()], s);
+    }
+}
+
+/// A small drawn glyph per node kind, so the row text is just the name.
+fn paint_kind_icon(p: &egui::Painter, r: Rect, kind: NodeKind, color: Color32) {
+    let s = Stroke::new(1.2, color);
+    let c = r.center();
+    match kind {
+        NodeKind::Line => _ = p.line_segment([r.left_bottom(), r.right_top()], s),
+        NodeKind::Ellipse => _ = p.circle_stroke(c, r.width() / 2.0 - 0.5, s),
+        NodeKind::Text => _ = p.text(c, Align2::CENTER_CENTER, "T", FontId::proportional(12.0), color),
+        NodeKind::Frame => {
+            // Artboard: a hash.
+            for f in [0.35, 0.65] {
+                let (x, y) = (r.left() + r.width() * f, r.top() + r.height() * f);
+                p.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], s);
+                p.line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], s);
+            }
+        }
+        NodeKind::Group => _ = p.rect_stroke(r, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside),
+        _ => _ = p.rect_stroke(r.shrink(1.0), 1.5, s, egui::StrokeKind::Inside),
     }
 }
 

@@ -1,0 +1,83 @@
+# This file must be placed at <repo root>/.github/workflows/release.yml
+# (the Cargo workspace lives in the FIGMA/ sub-folder of the repository).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write # create the GitHub Release
+    defaults:
+      run:
+        shell: bash
+        working-directory: FIGMA
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: FIGMA
+
+      - name: Check the tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          ver=$(grep -m1 '^version' crates/rf-app/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          if [ "v$ver" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match rf-app version $ver"
+            exit 1
+          fi
+
+      # Hosted runners have no GPU. The tests that render on a GPU skip themselves when no
+      # adapter exists, but a software adapter (WARP) can exist and fail differently, so the
+      # GPU-dependent tests are left out here; they run on a developer machine.
+      - name: Test
+        run: cargo test --workspace --locked -- --skip offscreen --skip exports_the_bounds_region
+
+      - name: Build release exe
+        run: cargo build -p rf-app --release --locked
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Package (ZIP, installer, SHA-256)
+        shell: pwsh
+        run: ./installer/package.ps1 -RequireInstaller
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rf-windows-x64
+          path: |
+            FIGMA/dist/*.zip
+            FIGMA/dist/*-setup-windows-x64.exe
+            FIGMA/dist/*SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(dist/*.zip dist/*-setup-windows-x64.exe dist/*SHA256SUMS.txt)
+          notes="Unsigned build: Windows SmartScreen may show \"Windows protected your PC\". Click \"More info\", then \"Run anyway\". Check downloads against the SHA256SUMS file."
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
+              --title "rf ${GITHUB_REF_NAME#v}" --notes "$notes" --generate-notes "${flags[@]}"
+          fi

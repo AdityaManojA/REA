@@ -1052,6 +1052,72 @@ fn duplicate_and_delete_text() {
     assert!(e.doc().get(copy).is_some());
 }
 
+// ---- default names ----
+
+fn name_of(e: &Editor, id: NodeId) -> String {
+    e.doc().get(id).unwrap().name.clone()
+}
+
+#[test]
+fn default_names_are_numbered_per_base_and_survive_deletes() {
+    let (mut e, _, _) = artboard();
+    let r1 = e.add_shape(ShapeKind::Rectangle, Rect::new(110.0, 110.0, 140.0, 140.0)).unwrap();
+    let el = e.add_shape(ShapeKind::Ellipse, Rect::new(110.0, 110.0, 140.0, 140.0)).unwrap();
+    let l1 = e.add_line(Point::new(110.0, 110.0), Point::new(160.0, 110.0)).unwrap();
+    let l2 = e.add_shape(ShapeKind::Line, Rect::new(110.0, 110.0, 160.0, 160.0)).unwrap();
+    assert_eq!(
+        [name_of(&e, r1), name_of(&e, el), name_of(&e, l1), name_of(&e, l2)],
+        ["Rectangle 1", "Ellipse 1", "Line 1", "Line 2"]
+    );
+    // Deleting the middle one never reuses a number that is still taken.
+    e.select_ids(&[l1], false);
+    e.delete_selection();
+    let l3 = e.add_line(Point::new(110.0, 110.0), Point::new(160.0, 110.0)).unwrap();
+    assert_eq!(name_of(&e, l3), "Line 3");
+    // Deleting the highest one frees its number.
+    e.select_ids(&[l3], false);
+    e.delete_selection();
+    e.select_ids(&[l2], false);
+    e.delete_selection();
+    let l = e.add_line(Point::new(110.0, 110.0), Point::new(160.0, 110.0)).unwrap();
+    assert_eq!(name_of(&e, l), "Line 1");
+    let t = e.add_text(Point::new(150.0, 150.0), tp("hi"), Size::new(60.0, 24.0)).unwrap();
+    assert_eq!(name_of(&e, t), "Text 1");
+}
+
+#[test]
+fn default_names_continue_after_a_loaded_document() {
+    let (mut e, a, ..) = artboard();
+    let mut old = NewNode::new(NodeKind::Line, "Line 7", Size::new(10.0, 0.0));
+    old.strokes.push(Stroke { paint: Paint::Solid(grey()), width: 1.0 });
+    let idx = e.doc().children(a).len();
+    e.doc.insert(a, idx, old).unwrap();
+    let l = e.add_line(Point::new(110.0, 110.0), Point::new(160.0, 110.0)).unwrap();
+    assert_eq!(name_of(&e, l), "Line 8");
+    // Unnumbered or look-alike names do not count and are never renamed.
+    let mut odd = NewNode::new(NodeKind::Ellipse, "Ellipse 9x", Size::new(10.0, 10.0));
+    odd.fills.push(Paint::Solid(grey()));
+    e.doc.insert(a, idx + 2, odd).unwrap();
+    let el = e.add_shape(ShapeKind::Ellipse, Rect::new(110.0, 110.0, 140.0, 140.0)).unwrap();
+    assert_eq!(name_of(&e, el), "Ellipse 1");
+}
+
+#[test]
+fn duplicates_get_the_next_number() {
+    let (mut e, _, _) = artboard();
+    let r = e.add_shape(ShapeKind::Rectangle, Rect::new(110.0, 110.0, 140.0, 140.0)).unwrap();
+    e.duplicate_selection();
+    let c1 = e.selection()[0];
+    assert_eq!((name_of(&e, r), name_of(&e, c1)), ("Rectangle 1".into(), "Rectangle 2".into()));
+    e.duplicate_selection();
+    assert_eq!(name_of(&e, e.selection()[0]), "Rectangle 3");
+    // A custom name is kept as is.
+    assert!(e.rename(r, "Logo".into()));
+    e.select_ids(&[r], false);
+    e.duplicate_selection();
+    assert_eq!(name_of(&e, e.selection()[0]), "Logo");
+}
+
 // ---- panel commands ----
 
 #[test]

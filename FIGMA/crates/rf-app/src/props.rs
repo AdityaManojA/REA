@@ -5,7 +5,8 @@
 //!   `begin_resize`, `update_drag` with the total change, `end_drag` when the gesture ends.
 //! - Paint, corner radius and rotation run inside the editor's property-edit session
 //!   (`begin_paint_edit` / `end_paint_edit`), which folds the gesture into one step.
-//! - Font size and alignment of a text node run inside a text-edit session.
+//! - Font size, alignment, family, weight and italic of a text node run inside a text-edit
+//!   session (one undo step per change unless a typing session is already open).
 
 use kurbo::{Rect, Vec2};
 use rf_editor::{Editor, Handle};
@@ -134,10 +135,16 @@ pub enum PaintEdit {
 }
 
 /// A text-style change for the single selected text node.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TextEdit {
     FontSize(f64),
     Align(TextAlign),
+    /// A family name (empty: the default family). A listed family also moves the weight to
+    /// the nearest one it has and turns italic off when it has none.
+    Family(String),
+    /// `MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT` (clamped).
+    Weight(u16),
+    Italic(bool),
 }
 
 /// In-progress property gesture, if any.
@@ -234,6 +241,12 @@ impl Props {
         match edit {
             TextEdit::FontSize(v) => props.font_size = v.clamp(rf_model::MIN_FONT_SIZE, rf_model::MAX_FONT_SIZE),
             TextEdit::Align(a) => props.align = a,
+            TextEdit::Family(f) => {
+                props.family = f;
+                fit_style_to_family(&mut props);
+            }
+            TextEdit::Weight(w) => props.weight = w.clamp(rf_model::MIN_FONT_WEIGHT, rf_model::MAX_FONT_WEIGHT),
+            TextEdit::Italic(i) => props.italic = i,
         }
         if dragging && ed.text_editing().is_none() && ed.begin_text_edit(id) {
             self.text = true;
@@ -282,6 +295,26 @@ impl Props {
 
     pub fn is_active(&self) -> bool {
         self.geometry.is_some() || self.paint.is_some() || self.text
+    }
+}
+
+/// The listed family for `name` (empty: the default family).
+pub fn family_info(name: &str) -> Option<&'static rf_render::FontFamilyInfo> {
+    let name = if name.is_empty() { rf_render::DEFAULT_FAMILY } else { name };
+    rf_render::font_families().iter().find(|f| f.name == name)
+}
+
+/// After a family change: the nearest weight the family has, and no italic if it has none.
+/// An unlisted family keeps both (it renders in the default family).
+fn fit_style_to_family(props: &mut TextProps) {
+    let Some(info) = family_info(&props.family) else { return };
+    if !info.weights.contains(&props.weight) {
+        if let Some(w) = info.weights.iter().min_by_key(|w| w.abs_diff(props.weight)) {
+            props.weight = *w;
+        }
+    }
+    if !info.has_italic {
+        props.italic = false;
     }
 }
 
@@ -591,5 +624,50 @@ mod tests {
         ed.commit_text_edit();
         assert_eq!(undo_depth(&mut ed), base + 2);
         assert_eq!(summarize(&ed).unwrap().text.unwrap().1.align, TextAlign::Right);
+    }
+
+    #[test]
+    fn family_weight_and_italic_are_one_step_each_and_refit_the_box() {
+        let (mut ed, _, _) = setup();
+        let t = text::create(&mut ed, kurbo::Point::new(300.0, 300.0), None).unwrap();
+        ed.commit_text_edit();
+        let base = undo_depth(&mut ed);
+        let mut p = Props::default();
+        let state = |ed: &Editor| {
+            let (tp, size) = text::text_props(ed, t).unwrap();
+            assert!(text::is_auto_width(&tp, size), "auto width kept: {tp:?} {size:?}");
+            (tp.family, tp.weight, tp.italic, size)
+        };
+        let s0 = state(&ed);
+        assert_eq!((s0.0.as_str(), s0.1, s0.2), ("", 400, false));
+        p.set_text_style(&mut ed, t, TextEdit::Weight(900), false);
+        let s1 = state(&ed);
+        assert_eq!(s1.1, 900);
+        assert!(s1.3.width > s0.3.width, "bolder is wider: {:?} -> {:?}", s0.3, s1.3);
+        p.set_text_style(&mut ed, t, TextEdit::Italic(true), false);
+        assert!(state(&ed).2);
+        p.set_text_style(&mut ed, t, TextEdit::Family("Playfair Display".into()), false);
+        let s3 = state(&ed);
+        assert_eq!((s3.0.as_str(), s3.1, s3.2), ("Playfair Display", 900, true));
+        assert_ne!(s3.3, s1.3, "re-measured");
+        assert!(!p.is_active() && ed.text_editing().is_none());
+        assert_eq!(undo_depth(&mut ed), base + 3);
+        // A family with one upright weight snaps weight and drops italic, still one step.
+        p.set_text_style(&mut ed, t, TextEdit::Family("Bebas Neue".into()), false);
+        let s4 = state(&ed);
+        assert_eq!((s4.0.as_str(), s4.1, s4.2), ("Bebas Neue", 400, false));
+        assert_eq!(undo_depth(&mut ed), base + 4);
+        // Same value again: no step. Out-of-range weight is clamped.
+        p.set_text_style(&mut ed, t, TextEdit::Family("Bebas Neue".into()), false);
+        assert_eq!(undo_depth(&mut ed), base + 4);
+        p.set_text_style(&mut ed, t, TextEdit::Weight(5), false);
+        assert_eq!(state(&ed).1, 100);
+        ed.undo();
+        ed.undo();
+        assert_eq!(state(&ed), s3);
+        ed.undo();
+        ed.undo();
+        ed.undo();
+        assert_eq!(state(&ed), s0);
     }
 }

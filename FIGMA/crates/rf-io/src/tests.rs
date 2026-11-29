@@ -262,11 +262,51 @@ fn text_value(props: TextProps) -> Value {
 #[test]
 fn text_round_trips() {
     for (content, fs, align) in [("Hi\nthere \u{e9}", 1.0, TextAlign::Right), ("", 2000.0, TextAlign::Center)] {
-        let d = text_doc(TextProps { content: content.into(), font_size: fs, align });
+        let d = text_doc(TextProps { content: content.into(), font_size: fs, align, ..TextProps::new("", 1.0) });
         assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
     }
     let max = text_doc(TextProps::new("\u{e9}".repeat(rf_model::MAX_TEXT_CHARS), 12.0));
     assert!(document_from_str(&document_to_string(&max).unwrap()).is_ok(), "limit counts chars, not bytes");
+    let styled = TextProps { family: "Source Serif 4".into(), weight: 900, italic: true, ..TextProps::new("x", 12.0) };
+    let d = text_doc(styled);
+    assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
+}
+
+#[test]
+fn text_font_fields_rejected_on_load() {
+    for w in [0, 99, 901, 1000] {
+        let mut v = text_value(TextProps::new("x", 12.0));
+        nodes_mut(&mut v)[1]["props"]["Text"]["weight"] = w.into();
+        assert_invalid(load_value(&v));
+    }
+    for (field, bad) in [("weight", Value::from(-1)), ("weight", Value::from(70000)), ("italic", Value::from("yes")), ("family", Value::from(3))] {
+        let mut v = text_value(TextProps::new("x", 12.0));
+        nodes_mut(&mut v)[1]["props"]["Text"][field] = bad;
+        assert!(matches!(load_value(&v), Err(IoError::Parse(_))), "{field}");
+    }
+    let mut v = text_value(TextProps::new("x", 12.0));
+    nodes_mut(&mut v)[1]["props"]["Text"]["family"] = "f".repeat(rf_model::MAX_FAMILY_CHARS + 1).into();
+    assert_invalid(load_value(&v));
+    // An unknown family name is valid data: rendering falls back to the default family.
+    let mut v = text_value(TextProps::new("x", 12.0));
+    nodes_mut(&mut v)[1]["props"]["Text"]["family"] = "No Such Family".into();
+    assert!(load_value(&v).is_ok());
+    let d = text_doc(TextProps { weight: 50, ..TextProps::new("x", 12.0) });
+    assert!(matches!(document_to_string(&d), Err(IoError::Invalid(_))));
+}
+
+/// A version-1 text node saved before family/weight/italic existed loads with the defaults.
+#[test]
+fn v1_text_without_font_fields_loads_with_defaults() {
+    let mut v = text_value(TextProps { align: TextAlign::Center, ..TextProps::new("old", 18.0) });
+    let t = nodes_mut(&mut v)[1]["props"]["Text"].as_object_mut().unwrap();
+    for f in ["family", "weight", "italic"] {
+        assert!(t.remove(f).is_some(), "{f} is saved");
+    }
+    let d = load_value(&v).unwrap();
+    let n = d.get(d.children(d.root())[0]).unwrap();
+    let expect = TextProps { align: TextAlign::Center, ..TextProps::new("old", 18.0) };
+    assert_eq!(n.props, NodeProps::Text(expect));
 }
 
 #[test]

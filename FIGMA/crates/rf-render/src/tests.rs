@@ -139,7 +139,7 @@ fn font_layouter() -> Option<TextLayouter> {
 }
 
 fn props(content: &str, size: f64, align: TextAlign) -> TextProps {
-    TextProps { content: content.into(), font_size: size, align }
+    TextProps { content: content.into(), font_size: size, align, ..TextProps::new("", size) }
 }
 
 #[test]
@@ -178,8 +178,22 @@ fn text_alignment_shifts_glyphs() {
 /// Black "IIII" at 100px on white: each I's stem is dark, outside the box is background.
 #[test]
 fn offscreen_text_pixels() {
+    offscreen_text_pixels_for(props("IIII", 100.0, TextAlign::Left));
+}
+
+/// The same in a bundled non-default family, bold italic.
+#[test]
+fn offscreen_text_pixels_bundled_family() {
+    offscreen_text_pixels_for(TextProps {
+        family: "JetBrains Mono".into(),
+        weight: 700,
+        italic: true,
+        ..props("IIII", 100.0, TextAlign::Left)
+    });
+}
+
+fn offscreen_text_pixels_for(p: TextProps) {
     let Some(mut l) = font_layouter() else { return };
-    let p = props("IIII", 100.0, TextAlign::Left);
     let size = measure_text(&p, f64::INFINITY);
     let mut doc = Document::new(1);
     let mut n = NewNode::new(NodeKind::Text, "t", size);

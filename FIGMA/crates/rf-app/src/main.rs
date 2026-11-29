@@ -4,6 +4,11 @@
 //!
 //! Redraws happen only when input changes something, the window changes, or the UI asks.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[macro_use]
+mod logging;
+
 mod canvas;
 mod export;
 mod files;
@@ -33,9 +38,11 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Icon, Window, WindowId};
 
-const USAGE: &str = "usage: rf [--backend auto|vulkan|dx12|gl]";
+const USAGE: &str = "usage: rf [--backend auto|vulkan|dx12|gl] [FILE.rf]";
+/// Window and taskbar icon: 64x64 RGBA made by `assets/icon/make_icon.py`.
+const ICON_RGBA: &[u8] = include_bytes!("../../../assets/icon/rf-64.rgba");
 /// Canvas area before the first UI frame has measured it (only its origin matters).
 const NO_PANELS: Rect = Rect::new(0.0, 0.0, 1200.0, 800.0);
 /// Logical pixels scrolled per wheel notch.
@@ -88,6 +95,7 @@ impl App {
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, msg: String) {
+        rlog!("rf: failing: {msg}");
         self.error = Some(msg);
         event_loop.exit();
     }
@@ -109,6 +117,7 @@ impl App {
     }
 
     fn error_dialog(&mut self, text: String) {
+        rlog!("rf: error: {}", text.replace('\n', " "));
         let w = self.dialog_parent();
         files::show_error(w.as_deref(), &text);
     }
@@ -379,17 +388,18 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("rf")
+            .with_window_icon(Icon::from_rgba(ICON_RGBA.to_vec(), 64, 64).ok())
             .with_inner_size(LogicalSize::new(1200.0, 800.0));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("could not create a window: {e}")),
         };
-        eprintln!("rf: window created");
+        rlog!("rf: window created");
         self.scale = window.scale_factor();
         let size = window.inner_size();
         match Renderer::new(window.clone(), size.width, size.height, self.backend) {
             Ok(r) => {
-                eprintln!("rf: rendering with {}", r.adapter_info());
+                rlog!("rf: rendering with {}", r.adapter_info());
                 self.gui = Some(Gui::new(&window, r.device(), r.surface_format()));
                 self.renderer = Some(r);
             }
@@ -520,51 +530,88 @@ impl ApplicationHandler for App {
     }
 }
 
-fn parse_args() -> Result<BackendChoice, String> {
-    let mut backend = BackendChoice::Auto;
-    let mut args = std::env::args().skip(1);
+/// Command line: the backend and the file to open (the first argument that is not a flag;
+/// this is what a double-clicked `.rf` file passes).
+#[derive(Debug, PartialEq)]
+struct Cli {
+    backend: BackendChoice,
+    open: Option<PathBuf>,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
+    let mut cli = Cli { backend: BackendChoice::Auto, open: None };
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let value = match arg.as_str() {
             "--backend" => args.next().ok_or("--backend needs a value")?,
             "-h" | "--help" => return Err(String::new()),
-            _ => match arg.strip_prefix("--backend=") {
+            _ if arg.starts_with('-') && arg.len() > 1 => match arg.strip_prefix("--backend=") {
                 Some(v) => v.to_string(),
                 None => return Err(format!("unknown argument: {arg}")),
             },
+            _ => {
+                if cli.open.is_some() {
+                    return Err(format!("more than one file given: {arg}"));
+                }
+                cli.open = Some(PathBuf::from(arg));
+                continue;
+            }
         };
-        backend = BackendChoice::parse(&value).ok_or(format!("unknown backend: {value}"))?;
+        cli.backend = BackendChoice::parse(&value).ok_or(format!("unknown backend: {value}"))?;
     }
-    Ok(backend)
+    Ok(cli)
 }
 
 fn main() -> ExitCode {
-    let backend = match parse_args() {
-        Ok(b) => b,
+    logging::init();
+    logging::install_panic_hook();
+    let cli = match parse_args(std::env::args().skip(1)) {
+        Ok(c) => c,
         Err(msg) => {
             if !msg.is_empty() {
-                eprintln!("rf: {msg}");
+                rlog!("rf: {msg}");
             }
-            eprintln!("{USAGE}");
+            rlog!("{USAGE}");
+            if logging::WINDOWED {
+                logging::show_dialog(&format!("{}{USAGE}", if msg.is_empty() { String::new() } else { format!("{msg}\n\n") }));
+            }
             return if msg.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) };
         }
     };
-    // Startup progress goes to stderr so a hard crash can be located from the log.
-    eprintln!("rf: starting ({backend:?})");
+    let backend = cli.backend;
+    // Startup progress is logged so a hard crash can be located (see `logging.rs`).
+    rlog!("rf: starting {} ({backend:?})", env!("CARGO_PKG_VERSION"));
     let event_loop = match EventLoop::new() {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("rf: error: could not start the window system: {e}");
+            logging::fatal(&format!("Could not start the window system: {e}"));
             return ExitCode::FAILURE;
         }
     };
     let mut app = App::new(backend);
+    if let Some(path) = cli.open {
+        match rf_io::load_document(&path) {
+            Ok(doc) => {
+                rlog!("rf: opened {}", path.display());
+                app.install(doc, Some(path));
+            }
+            Err(e) => {
+                // Not fatal: the editor starts with its default document.
+                let text = format!("Could not open {}:\n\n{e}", path.display());
+                rlog!("rf: error: {}", text.replace('\n', " "));
+                if logging::WINDOWED {
+                    logging::show_dialog(&text);
+                }
+            }
+        }
+    }
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("rf: error: {e}");
+        logging::fatal(&format!("The event loop failed: {e}"));
         return ExitCode::FAILURE;
     }
     match app.error {
         Some(e) => {
-            eprintln!("rf: error: {e}");
+            logging::fatal(&e);
             ExitCode::FAILURE
         }
         None => ExitCode::SUCCESS,
@@ -624,5 +671,21 @@ mod tests {
         assert_eq!(scroll_delta(tilt, 1.0, true), Vec2::new(LINE_PX, 0.0));
         let pad = MouseScrollDelta::PixelDelta(PhysicalPosition::new(6.0, -4.0));
         assert_eq!(scroll_delta(pad, 2.0, true), Vec2::new(3.0, -2.0));
+    }
+
+    #[test]
+    fn first_non_flag_argument_is_the_file_to_open() {
+        let args = |a: &[&str]| parse_args(a.iter().map(|s| s.to_string()));
+        assert_eq!(args(&[]).unwrap(), Cli { backend: BackendChoice::Auto, open: None });
+        let c = args(&[r"C:\Users\me\My Design.rf"]).unwrap();
+        assert_eq!(c.open, Some(PathBuf::from(r"C:\Users\me\My Design.rf")));
+        let c = args(&["--backend", "dx12", "a.rf"]).unwrap();
+        assert_eq!((c.backend, c.open), (BackendChoice::Dx12, Some(PathBuf::from("a.rf"))));
+        let c = args(&["b.rf", "--backend=gl"]).unwrap();
+        assert_eq!((c.backend, c.open), (BackendChoice::Gl, Some(PathBuf::from("b.rf"))));
+        assert!(args(&["a.rf", "b.rf"]).is_err());
+        assert!(args(&["--nope"]).is_err());
+        assert!(args(&["--backend"]).is_err());
+        assert_eq!(args(&["--help"]), Err(String::new()));
     }
 }

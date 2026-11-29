@@ -17,4 +17,4 @@ findings.
 ## Status
 
 - Research: desktop shell analysed. The editor engine was not observable from the installed app.
-- Build: all four planned phases are in `FIGMA/`: canvas, editing tools, text, save/open/export, and an interface with toolbar, properties panel and layers list. The interface and text have not yet been confirmed on screen.
+- Build: `FIGMA/` holds the editor: canvas, editing tools, text with nine bundled open-licensed font families, save/open/export, and an interface with toolbar, properties panel and layers list. Windows packaging (icon, installer script, release workflow) is written but not yet verified on Windows.

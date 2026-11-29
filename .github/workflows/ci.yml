@@ -1,0 +1,48 @@
+# This file must be placed at <repo root>/.github/workflows/ci.yml
+# (the Cargo workspace lives in the FIGMA/ sub-folder of the repository).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: FIGMA
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: FIGMA
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Hosted runners have no GPU: leave out the tests that render on one (see release.yml).
+      - name: Test
+        run: cargo test --workspace --locked -- --skip offscreen --skip exports_the_bounds_region

@@ -147,6 +147,15 @@ fn set_flags(doc: &mut Document, id: NodeId, f: Flags) {
     }
 }
 
+/// `k` when `name` is exactly "<base> <k>" with k all digits.
+fn numbered_suffix(name: &str, base: &str) -> Option<u64> {
+    let rest = name.strip_prefix(base)?.strip_prefix(' ')?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
 fn set_name(doc: &mut Document, id: NodeId, name: &str) {
     if let Some(n) = doc.get_mut(id) {
         n.name = name.to_string();
@@ -822,12 +831,13 @@ impl Editor {
         if r.width() < MIN_SIZE && r.height() < MIN_SIZE {
             return None;
         }
-        let (node_kind, name) = match kind {
+        let (node_kind, base) = match kind {
             ShapeKind::Rectangle => (NodeKind::RoundedRectangle, "Rectangle"),
             ShapeKind::Ellipse => (NodeKind::Ellipse, "Ellipse"),
             // A line across the box, top-left to bottom-right.
             ShapeKind::Line => return self.add_line(r.origin(), Point::new(r.x1, r.y1)),
         };
+        let name = self.next_default_name(base);
         let mut new = NewNode::new(node_kind, name, Size::new(r.width(), r.height()));
         new.transform = Affine::translate((r.x0, r.y0));
         new.fills.push(Paint::Solid(Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }));
@@ -844,11 +854,30 @@ impl Editor {
         if !(from.x.is_finite() && from.y.is_finite() && v.hypot().is_finite()) || v.hypot() < MIN_SIZE {
             return None;
         }
-        let mut new = NewNode::new(NodeKind::Line, "Line", Size::new(v.hypot(), 0.0));
+        let mut new = NewNode::new(NodeKind::Line, self.next_default_name("Line"), Size::new(v.hypot(), 0.0));
         new.transform = Affine::translate(from.to_vec2()) * Affine::rotate(v.atan2());
         let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
         new.strokes.push(Stroke { paint: Paint::Solid(black), width: 2.0 });
         self.insert_new(from, new)
+    }
+
+    /// "<base> <n>" where n is one more than the highest number already used with that
+    /// base name anywhere in the document (names stay unique after deletes and loads).
+    fn next_default_name(&self, base: &str) -> String {
+        format!("{base} {}", self.highest_numbered(base) + 1)
+    }
+
+    fn highest_numbered(&self, base: &str) -> u64 {
+        let mut max = 0;
+        let mut stack = vec![self.doc.root()];
+        while let Some(id) = stack.pop() {
+            let Some(n) = self.doc.get(id) else { continue };
+            stack.extend(n.children.iter().copied());
+            if let Some(k) = numbered_suffix(&n.name, base) {
+                max = max.max(k);
+            }
+        }
+        max
     }
 
     /// Inserts `new` (transform given in world space) on top of the top-most top-level
@@ -883,7 +912,7 @@ impl Editor {
         if !(world_origin.x.is_finite() && world_origin.y.is_finite()) {
             return None;
         }
-        let mut new = NewNode::new(NodeKind::Text, "Text", size);
+        let mut new = NewNode::new(NodeKind::Text, self.next_default_name("Text"), size);
         new.transform = Affine::translate(world_origin.to_vec2());
         new.props = NodeProps::Text(props);
         new.fills.push(Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
@@ -977,7 +1006,15 @@ impl Editor {
             let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else { continue };
             let Some(pos) = self.doc.children(parent).iter().position(|c| *c == id) else { continue };
             let offset = pw.inverse() * Affine::translate((10.0, 10.0)) * pw;
+            // A default-numbered name ("Line 3") gets the next free number; others stay.
+            let renamed = self.doc.get(id).and_then(|n| {
+                let base = n.name.rsplit_once(' ')?.0;
+                numbered_suffix(&n.name, base).map(|_| self.next_default_name(base))
+            });
             let Some(copy) = self.copy_subtree(id, parent, pos + 1, offset) else { continue };
+            if let (Some(name), Some(c)) = (renamed, self.doc.get_mut(copy)) {
+                c.name = name;
+            }
             let mut nodes = Vec::new();
             let mut stack = vec![copy];
             while let Some(cur) = stack.pop() {

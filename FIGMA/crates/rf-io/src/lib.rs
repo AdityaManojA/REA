@@ -1,7 +1,10 @@
 //! File I/O for rf documents: validated JSON load/save and PNG encoding.
 
 use kurbo::{PathEl, Rect};
-use rf_model::{Document, Node, NodeId, NodeProps, MAX_FONT_SIZE, MAX_TEXT_CHARS, MIN_FONT_SIZE};
+use rf_model::{
+    Document, Node, NodeId, NodeProps, MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_TEXT_CHARS,
+    MIN_FONT_SIZE, MIN_FONT_WEIGHT,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
@@ -204,8 +207,9 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
         }
         NodeProps::Text(t) if !t.is_valid() => {
             return Err(bad(format!(
-                "node {id:?}: text needs a font size in {MIN_FONT_SIZE}..={MAX_FONT_SIZE} \
-                 and at most {MAX_TEXT_CHARS} chars"
+                "node {id:?}: text needs a font size in {MIN_FONT_SIZE}..={MAX_FONT_SIZE}, \
+                 at most {MAX_TEXT_CHARS} chars, a weight in {MIN_FONT_WEIGHT}..={MAX_FONT_WEIGHT} \
+                 and a family name of at most {MAX_FAMILY_CHARS} chars"
             )));
         }
         _ => {}

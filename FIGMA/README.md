@@ -65,6 +65,25 @@ the panel, not on the canvas (no caret there), in one style per node with the de
 sans-serif font; a box is "auto width" while its width equals its unwrapped text width.
 Rotation is set per node about its own centre. Cursor coordinates show only while dragging.
 
+## Releasing
+
+Local build (Windows 11, MSVC toolchain): double-click `build-release.cmd`. It builds with
+`cargo +stable-x86_64-pc-windows-msvc build -p rf-app --release --locked` and writes to `dist\`:
+`rf-<version>-windows-x64.zip` (portable), `rf-<version>-SHA256SUMS.txt`, and, if Inno Setup
+(free, `winget install JRSoftware.InnoSetup`) is installed, `rf-<version>-setup-windows-x64.exe`
+(per-user install, registers `.rf`). Log: `dist\build-release-log.txt`.
+
+GitHub release: raise `version` in `crates/rf-app/Cargo.toml`, commit, then
+`git tag v0.1.0 && git push origin v0.1.0`. The workflow in `.github-repo-root/workflows/`
+(copy to `<repo root>/.github/workflows/`) tests, builds, packages and publishes the files;
+the tag must equal the Cargo version.
+
+Windows 11 SmartScreen: the build is unsigned, so the first start shows "Windows protected
+your PC". Click "More info", then "Run anyway".
+
+The app logs to `%LOCALAPPDATA%\rf\rf.log` (release builds have no console window).
+`THIRD-PARTY-LICENSES.html` is generated with `cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html`.
+
 ## Not verified
 
 - File dialogs, the unsaved-changes prompt and PNG export have not been run on Windows

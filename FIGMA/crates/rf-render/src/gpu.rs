@@ -74,8 +74,16 @@ impl<T: rwh::HasWindowHandle + rwh::HasDisplayHandle + fmt::Debug + Send + Sync 
 {
 }
 
+/// Tries `request(false)` (a real GPU), then `request(true)` (a software fallback adapter).
+/// Returns the first adapter found and whether it came from the fallback request.
+fn first_adapter<T>(mut request: impl FnMut(bool) -> Option<T>) -> Option<(T, bool)> {
+    [false, true].into_iter().find_map(|fallback| request(fallback).map(|a| (a, fallback)))
+}
+
 struct Gpu {
     adapter: wgpu::Adapter,
+    /// The adapter is a software fallback (found only by the second request).
+    fallback: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     vello: vello::Renderer,
@@ -87,13 +95,18 @@ impl Gpu {
         backend: BackendChoice,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, RenderError> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: surface,
-            ..Default::default()
-        }))
-        .map_err(|_| RenderError::NoAdapter(backend))?;
+        // First the requested backend(s) with a real GPU; if none, once more allowing a software
+        // adapter (e.g. WARP on Windows) so the app still starts on machines without a usable GPU.
+        let (adapter, fallback) = first_adapter(|force_fallback_adapter| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter,
+                compatible_surface: surface,
+                ..Default::default()
+            }))
+            .ok()
+        })
+        .ok_or(RenderError::NoAdapter(backend))?;
         let wanted = wgpu::Features::CLEAR_TEXTURE | wgpu::Features::PIPELINE_CACHE;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rf"),
@@ -112,7 +125,7 @@ impl Gpu {
             },
         )
         .map_err(|e| RenderError::Vello(e.to_string()))?;
-        Ok(Self { adapter, device, queue, vello })
+        Ok(Self { adapter, fallback, device, queue, vello })
     }
 
     /// Storage texture vello renders into (it cannot write to most surface textures directly).
@@ -222,7 +235,8 @@ impl Renderer {
     /// Human-readable adapter description, e.g. for a startup log line.
     pub fn adapter_info(&self) -> String {
         let i = self.gpu.adapter.get_info();
-        format!("{} ({:?})", i.name, i.backend)
+        let kind = if self.gpu.fallback { ", software fallback adapter" } else { "" };
+        format!("{} ({:?}{kind})", i.name, i.backend)
     }
 
     /// Call on window resize. A zero size (minimised window) is ignored.
@@ -373,4 +387,33 @@ pub fn render_offscreen(
         out.extend_from_slice(&data[start..start + row as usize]);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::first_adapter;
+
+    #[test]
+    fn real_gpu_is_preferred_and_fallback_is_not_asked_for() {
+        let mut asked = Vec::new();
+        let got = first_adapter(|f| {
+            asked.push(f);
+            Some("gpu")
+        });
+        assert_eq!(got, Some(("gpu", false)));
+        assert_eq!(asked, [false]);
+    }
+
+    #[test]
+    fn falls_back_once_then_gives_up() {
+        let got = first_adapter(|f| f.then_some("warp"));
+        assert_eq!(got, Some(("warp", true)));
+        let mut asked = Vec::new();
+        let none: Option<(u8, bool)> = first_adapter(|f| {
+            asked.push(f);
+            None
+        });
+        assert_eq!(none, None);
+        assert_eq!(asked, [false, true]);
+    }
 }

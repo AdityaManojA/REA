@@ -26,7 +26,8 @@ pub fn rows(doc: &Document) -> Vec<Row> {
     out
 }
 
-/// Short label for a kind.
+/// Short label for a kind (the layers list draws an icon instead).
+#[cfg(test)]
 pub fn kind_label(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Frame => "Frame",
