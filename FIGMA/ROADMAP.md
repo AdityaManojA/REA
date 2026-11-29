@@ -78,63 +78,102 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Components, instances, overrides, variants | L | Done (main components, instances on any page synced in one undo step, overrides, nested instances, detach, swap, reset, Assets list, MCP tools; minimal variants: "Prop=Value" mains in a set frame with a dropdown per property); component properties planned |
 | Variables with modes | L | Done (colour, number, string and boolean variables in collections with modes; bind solid fill and stroke colours, width, height, gap, padding, corner radius, opacity, stroke width, font size, text and visibility; a mode per frame, inherited by what is inside; Variables window; MCP tools; no aliases between variables, no opacity or number units, no variable-driven prototypes) |
 
-## Wave 5 — developer handoff ("code")
+## Wave 5 — fixes and developer handoff
+
+Quick wins first, then inspect and code export.
+
+| Feature | Effort | Status | Reference |
+|---|---|---|---|
+| Exact curve booleans: replace the flatten-and-refit `i_overlay` path | S–M | Planned | `linesweeper` 0.5 (MIT/Apache, same kurbo 0.13 as rf) |
+| PDF export (vectors, gradients, images, clips, masks, selectable text, effects as rasters) | M | Planned | `krilla` 0.8 (MIT/Apache); FigCraft `crates/pdf` |
+| Inspect mode: a read-only canvas, sizes, positions from the parent frame, spacing, colours (hex, RGB, HSL), typography, with their styles and variables | M | Planned | FigCraft `docs/dev-mode-parity.md` |
+| Redlines on hover between the selection and another layer, its parent or a guide; auto layout padding and gaps | S | Planned | |
+| Copy as CSS (px or rem, layered backgrounds for several fills, rotation, blend modes, gradients) | S | Copy as SVG and PNG done; CSS planned | |
+| Code export for a frame (HTML and CSS); auto layout as flexbox | M | Planned | |
+| Assets list for handoff: layers with export settings, icons as SVG, images as PNG | S | Planned | |
+| Annotations and dev links (a note, a URL) on layers | S | Planned | |
+| Ready-for-handoff status on top-level frames, "changed since" marker | S | Planned | |
+
+## Wave 6 — prototyping
 
 | Feature | Effort | Status |
 |---|---|---|
-| Inspect panel: sizes, spacing, colours, typography of the selection | M | Planned |
-| Copy as CSS; copy as SVG | S | Copy as SVG and PNG done; CSS planned |
-| Code export for a frame (HTML and CSS) | M | Planned |
-| Prototype links between frames with a click-through preview | L | Planned |
+| Connections drawn on the canvas, interaction editor, several actions per interaction | M | Planned |
+| Triggers: click, drag, hover, press, mouse enter/leave/down/up, after delay, key | M | Planned |
+| Actions: navigate, back, scroll to, open link, open/swap/close overlay, change to (variants) | M | Planned |
+| Transitions (instant, dissolve, smart animate, move, push, slide) and easing (presets, cubic bezier, springs) | M | Planned |
+| Overlays (position, background, close on outside click), scrolling frames (fixed and sticky layers) | M | Planned |
+| Flows and starting points; presenter window with device frames and scale | M | Planned |
+| Interactive components (instances play their variant's interactions) | S | Planned |
+| Set variable, set variable mode, conditionals with expressions | M | Planned |
+
+## Wave 7 — depth on waves 3 and 4
+
+| Feature | Effort | Status |
+|---|---|---|
+| Component properties: boolean, text, instance swap (preferred values), variant; exposed nested instances; descriptions | M | Planned |
+| Push instance changes to the main; go to main; restore a deleted main | S | Planned |
+| Variable aliases, scopes, groups; variables inside styles | M | Planned |
+| Variables import and export as JSON (design tokens) | S | Planned |
+| Auto layout: vertical wrap, auto gap (space between), text baseline alignment, on-canvas padding and gap handles, strokes included in layout | M | Planned |
+| Grid auto layout (fixed / hug / `fr` tracks, spans) | M | Planned |
+| Layout grid styles; column and row layout grids | S | Planned |
+| Sections | S | Planned |
+| Background blur drawn (stored today, not drawn) | M | Planned |
+| Arcs, pies and donuts on ellipses (from wave 1) | S | Planned |
+
+## Wave 8 — interchange
+
+| Feature | Effort | Status | Reference |
+|---|---|---|---|
+| Figma REST API file JSON import (documented public format) | M | Planned | `craft-figma-rest` |
+| `.fig` import, best effort | L | Planned; legal question open, decide before starting | `craft-fig`, `craft-kiwi` (clean-room) |
+| Sketch import | M | Planned | `craft-sketch` |
+| Penpot import and export | M | Planned | `craft-penpot` |
+| Fuller SVG import (text, clip paths, masks, filters, patterns) | M | Planned | `craft-svg`, VectorCraft `crates/svg` |
+| EPS, AI (PDF-compatible), DXF, EMF/WMF, PSD, Affinity import | L | Planned | `craft-eps`, `craft-ps`, `craft-dxf`, `craft-metafile`, `craft-psd`, `craft-affinity` |
+
+## Wave 9 — polish before release
+
+| Feature | Effort | Status | Reference |
+|---|---|---|---|
+| Spell check in text layers | M | Planned | `craft-proof` (Hunspell dictionaries) |
+| Crash-safe saves | S | Planned | `craft-atomic` |
+| Colour picker models: HSL, HSB, OKLCH; eyedropper | S | Planned | |
+| Select-layer menu (every layer under the pointer); rotation origin handle | S | Planned | |
+| Rename several layers at once (match, numbering) | S | Planned | |
+| Light and dark themes; resizable panels | S | Planned | |
+| Keyboard access and screen readers | M | Planned | AccessKit |
+| Print | S | Planned | `craft-print` |
+| One command registry shared by menus, shortcuts, the quick-actions palette and MCP, so every UI action is scriptable | M | Planned | FigCraft `crates/engine` |
 
 ## Lowest priority
 
 Vector networks, variable-width strokes, pencil and brush tools, glass, noise and texture
-effects, video fills, a `.fig` importer (undocumented format; legal question open),
-scripting and plugins.
+effects, video fills, text on a path, pattern fills, scripting and plugins (sandboxed
+WebAssembly), Lottie export, Android vector drawable export.
 
-## External crates to evaluate later
+## Reference projects
 
-[craft-libs](https://github.com/storytold/craft-libs) (MIT / Apache-2.0) — Rust workspace of shared libraries for design apps. Worth revisiting when the features they cover come up:
+Three MIT/Apache-2.0 Rust projects from the same group, read 2026-11-30. Rows in the waves
+above name what to reuse or read.
 
-| Crate | What it does | When to evaluate |
-|---|---|---|
-| `craft-pdf` | PDF parsing, rasterization, guarded authoring | Wave 5 — PDF export (currently missing from export settings) |
-| `craft-print` | CUPS and Windows printing with printer discovery | Post-wave 5 — print support |
-| `craft-atomic` | Crash-safe file writes with fsync and lock retry | Post-wave 5 — hardening `.rf` saves |
+- [FigCraft](https://github.com/storytold/figcraft): the same product category as rf
+  (alpha, about 2.3k commits, ~53% "ready for real work" by its own estimate). Its
+  `docs/*-parity.md` files list Figma's features area by area with status; use them as the
+  checklist when starting each wave. Its canvas renders on the CPU (tiny-skia); rf's GPU
+  renderer is an advantage to keep.
+- [VectorCraft](https://github.com/storytold/vectorcraft): an Illustrator-class editor.
+  Reference for file importers and bidi text.
+- [craft-libs](https://github.com/storytold/craft-libs): about 250 crates. Pin any git
+  dependency to one `rev`; check each crate's own licence and dependencies before adding.
 
-[VectorCraft](https://github.com/storytold/vectorcraft) (MIT / Apache-2.0) — open-source Rust vector illustration app (Illustrator-class, not Figma-class). Different product and UI, but lower-level code may be extractable:
-
-| Area | What they have | rf gap it fills | When to evaluate |
-|---|---|---|---|
-| Exact curve booleans | Boolean ops on curves without flattening | rf flattens to polylines and refits (~0.02 unit error) | Now / wave 5 — biggest precision issue |
-| PDF export | Full PDF writing | rf has no PDF export | Wave 5 — export settings |
-| Bidi text | Full Hebrew/Arabic bidirectional layout | rf bidi is basic | Wave 5 or post — text improvements |
-| AI/EPS import | Opens `.ai` and EPS files | rf can't open Illustrator files | Post-wave 5 — file interchange |
-| DXF import/export | Opens and writes DXF (CAD exchange) | rf has no CAD format support | Post-wave 5 — if users need it |
-| PSD export | Writes `.psd` files | rf can't export to Photoshop | Post-wave 5 — file interchange |
-| Affinity import | Opens `.afdesign`, `.afpub`, `.afphoto` | rf can't open Affinity files | Post-wave 5 — file interchange |
-| SVG coverage | Broader SVG import (text, clips, masks, filters, patterns) | rf skips these on SVG import | Wave 5 — SVG fidelity |
-
-[FigCraft](https://github.com/storytold/figcraft) (MIT / Apache-2.0) — open-source Rust interface design and prototyping tool, the same product category as rf (alpha, ~2.3k commits). The closest reference project; check it before building each remaining feature:
-
-| Area | What they have | rf gap it fills | When to evaluate |
-|---|---|---|---|
-| Exact booleans | `linesweeper` crate | Replaces rf's flatten-and-refit `i_overlay` path; a standalone crate, so likely the easiest win on this list | Now — known technical risk |
-| Dev Mode | Measurements and inspect | Inspect panel | Wave 5 |
-| Prototypes | Prototype links and preview | Click-through preview | Wave 5 |
-| PDF export | PDF import and export | No PDF export | Wave 5 |
-| Figma REST API JSON import | Reads designs exported through Figma's public API | No way to bring Figma work into rf; documented format, so a cleaner legal footing than `.fig` | Post-wave 5 — interchange |
-| `.fig` import | Best-effort clean-room reader | rf's `.fig` importer is lowest priority with a legal question open; their approach is a reference | Post-wave 5 |
-| Vector networks | Vector networks | rf allows one path per vector node | Lowest priority item |
-| Variants and component properties | Components with variants | rf has minimal variants; component properties planned | Post-wave 5 |
-| Command registry | One registry of 400+ commands shared by UI, CLI, JSON control channel and MCP | rf's MCP tools and UI actions are separate code paths | Architecture idea — when the MCP surface grows |
-| Text shaping | `skrifa` + `HarfRust` | Alternative if parley's shaping or bidi falls short | If text bugs appear |
-| Accessibility | AccessKit on desktop | rf has none | Post-wave 5 |
-| Plugins | Sandboxed WebAssembly plugins | Scripting and plugins are lowest priority | Lowest priority |
+Ways of working worth copying from FigCraft: behaviour tests written from Figma's public
+documentation, one case per documented rule; a generated menu-coverage checklist.
 
 ## Known technical risks
 
 - Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
-- Boolean operations use `i_overlay` on flattened outlines; the result's curves are refitted, so a boolean of curves is close to, not exactly, the original curves (within about 0.02 units).
-- Auto layout and components are each large pieces of custom work.
+- Boolean operations use `i_overlay` on flattened outlines; the result's curves are refitted, so a boolean of curves is close to, not exactly, the original curves (within about 0.02 units). Planned fix: `linesweeper` (wave 5).
+- Prototyping (wave 6) is the largest remaining piece: a presenter, an animation engine and a model for interactions.
+- `.fig` import needs a legal decision before work starts.

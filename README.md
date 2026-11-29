@@ -66,7 +66,7 @@ Requires Rust stable (MSVC toolchain on Windows). See `FIGMA/README.md` for full
 
 ## Status
 
-822 tests passing, CI green on Ubuntu and Windows. Waves 1–4 of the roadmap are complete. Wave 5 (inspect panel, code export, prototyping) is next.
+822 tests passing, CI green on Ubuntu and Windows. Waves 1–4 of the roadmap are complete. Wave 5 (exact booleans, PDF export, inspect and code export) is next, then prototyping, depth on components and variables, file interchange and polish (waves 6–9). See `FIGMA/ROADMAP.md`.
 
 ## License
 
