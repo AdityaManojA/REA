@@ -8,9 +8,13 @@
 //! clip paths. Text is real text: the glyph runs of the canvas layout (`rf_render`), with the
 //! font subsets embedded and a ToUnicode map, so it can be selected and searched.
 //!
-//! Not exported, and reported in [`PdfExport::warnings`]: shadows and layer blur (PDF has no
-//! such effects; rasterising them is left out), text outline strokes other than centred,
-//! and images that are missing from the document.
+//! Shadows and blurs (PDF has no such effects) are images: each kind of a layer's effects is
+//! rendered alone by `rf_render` at `EFFECT_SCALE` pixels per point, in the layer's own space,
+//! and placed where the canvas draws it (a layer blur stands for the layer and its children).
+//!
+//! Not exported, and reported in [`PdfExport::warnings`]: effects when they cannot be rendered
+//! (no graphics adapter), text outline strokes other than centred, and images that are
+//! missing from the document.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,8 +29,12 @@ use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use krilla::Data;
 use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
 use rf_model::{BlendMode, Color, Document, Node, NodeId, NodeKind, NodeProps, Paint, StrokeAlign, StrokeClip};
+use rf_render::EffectPart;
 
 use crate::{bad, IoError};
+
+/// Pixels per point of the images that stand for effects (216 dpi).
+const EFFECT_SCALE: f64 = 3.0;
 
 /// A written PDF and what it leaves out.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,7 +62,7 @@ pub fn export_pdf_page(doc: &Document, page: NodeId) -> Result<PdfExport, IoErro
 /// is reported.
 fn write_pdf(doc: &Document, pages: Vec<Vec<NodeId>>, named: bool) -> Result<PdfExport, IoError> {
     let mut out = krilla::Document::new();
-    let mut w = Writer { doc, fonts: HashMap::new(), images: HashMap::new(), warnings: Vec::new(), effects: Vec::new() };
+    let mut w = Writer { doc, fonts: HashMap::new(), images: HashMap::new(), warnings: Vec::new(), effects: Vec::new(), effect_error: None };
     let mut written = 0;
     for tops in pages {
         let tops: Vec<NodeId> = tops.into_iter().filter(|id| doc.get(*id).is_some_and(|n| n.visible)).collect();
@@ -96,7 +104,7 @@ fn write_pdf(doc: &Document, pages: Vec<Vec<NodeId>>, named: bool) -> Result<Pdf
 
 /// World bounds of what `id` draws: its outline with strokes and its visible descendants',
 /// except that a frame that clips content shows nothing beyond its own outline. A group's own
-/// box is not drawn. Effects are not exported, so they add nothing.
+/// box is not drawn. Shadows and layer blur grow it.
 fn drawn_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     let n = doc.get(id)?;
     let kids: Vec<Rect> =
@@ -116,8 +124,10 @@ struct Writer<'a> {
     fonts: HashMap<FontKey, Option<Font>>,
     images: HashMap<String, Option<Image>>,
     warnings: Vec<String>,
-    /// (effect name, layers) skipped.
+    /// (effect name, layers) left out because they could not be rendered.
     effects: Vec<(&'static str, usize)>,
+    /// Why effects cannot be rendered (set by the first failure; later ones are not tried).
+    effect_error: Option<String>,
 }
 
 impl Writer<'_> {
@@ -130,7 +140,8 @@ impl Writer<'_> {
     fn effect_warnings(&mut self) {
         for (name, n) in std::mem::take(&mut self.effects) {
             let layers = if n == 1 { "1 layer".to_string() } else { format!("{n} layers") };
-            self.warn(format!("{name} on {layers} was left out: PDF export does not render effects"));
+            let why = self.effect_error.clone().unwrap_or_default();
+            self.warn(format!("{name} on {layers} was left out: effects could not be rendered ({why})"));
         }
     }
 
@@ -164,12 +175,11 @@ impl Writer<'_> {
         if !n.visible {
             return;
         }
-        for e in n.effects.iter().filter(|e| e.visible() && !matches!(e, rf_model::Effect::BackgroundBlur { .. })) {
-            let name = e.kind().name();
-            match self.effects.iter_mut().find(|(k, _)| *k == name) {
-                Some((_, c)) => *c += 1,
-                None => self.effects.push((name, 1)),
-            }
+        // A background blur goes over what is behind, inside the outline, before the layer.
+        if n.effects.iter().any(|e| e.visible() && EffectPart::BackgroundBlur.has(e)) {
+            s.push_transform(&transform(parent * n.transform));
+            self.effect(s, n, EffectPart::BackgroundBlur);
+            s.pop();
         }
         // The node and its children are one layer: blended and faded together.
         let mut pops = 0;
@@ -190,9 +200,26 @@ impl Writer<'_> {
         }
         s.push_transform(&transform(parent * n.transform));
         pops += 1;
+        self.effect(s, n, EffectPart::DropShadows);
+        if self.effect(s, n, EffectPart::LayerBlur) {
+            // The blurred image stands for the node and its children.
+            for _ in 0..pops {
+                s.pop();
+            }
+            return;
+        }
         match &n.props {
-            NodeProps::Text(_) => self.text(s, n),
-            _ => self.shape(s, n),
+            NodeProps::Text(_) => {
+                self.text(s, n);
+                self.effect(s, n, EffectPart::InnerShadows);
+            }
+            _ => {
+                self.fills(s, n);
+                if n.kind != NodeKind::Group {
+                    self.effect(s, n, EffectPart::InnerShadows);
+                }
+                self.strokes(s, n);
+            }
         }
         // Clip content: the children inside the frame's outline.
         let clip = (rf_scene::clips(n) && !n.children.is_empty()).then(|| kpath(&rf_model::local_path(n))).flatten();
@@ -205,14 +232,54 @@ impl Writer<'_> {
         if clip.is_some() || !(rf_scene::clips(n) && !n.children.is_empty()) {
             self.siblings(s, &kids);
         }
+        if n.kind == NodeKind::Group {
+            // A group's inner shadows go over its children.
+            self.effect(s, n, EffectPart::InnerShadows);
+        }
         for _ in 0..pops {
             s.pop();
         }
     }
 
-    fn shape(&mut self, s: &mut Surface, n: &Node) {
-        let path = rf_model::local_path(n);
-        let outline = kpath(&path);
+    /// `part` of `n`'s effects as an image in `n`'s local space (the surface's current one);
+    /// true when one was drawn. A failure to render is reported once per effect kind.
+    fn effect(&mut self, s: &mut Surface, n: &Node, part: EffectPart) -> bool {
+        if !n.effects.iter().any(|e| e.visible() && part.has(e)) {
+            return false;
+        }
+        let result = match &self.effect_error {
+            Some(_) => Err(None),
+            None => rf_render::render_effect(self.doc, n.id, part, EFFECT_SCALE, rf_render::BackendChoice::Auto).map_err(Some),
+        };
+        let img = match result {
+            Ok(img) => img,
+            Err(e) => {
+                if let Some(e) = e {
+                    self.effect_error = Some(match e {
+                        rf_render::RenderError::NoAdapter(_) => "no graphics adapter".into(),
+                        e => e.to_string(),
+                    });
+                }
+                for e in n.effects.iter().filter(|e| e.visible() && part.has(e)) {
+                    let name = e.kind().name();
+                    match self.effects.iter_mut().find(|(k, _)| *k == name) {
+                        Some((_, c)) => *c += 1,
+                        None => self.effects.push((name, 1)),
+                    }
+                }
+                return false;
+            }
+        };
+        let Some(img) = img else { return false };
+        let Some(size) = Size::from_wh(img.rect.width() as f32, img.rect.height() as f32) else { return false };
+        s.push_transform(&transform(Affine::translate(img.rect.origin().to_vec2())));
+        s.draw_image(Image::from_rgba8(img.rgba, img.width, img.height), size);
+        s.pop();
+        true
+    }
+
+    fn fills(&mut self, s: &mut Surface, n: &Node) {
+        let outline = kpath(&rf_model::local_path(n));
         for p in n.fills.iter().filter(|p| p.visible() && p.opacity() > 0.0) {
             if let Some(ip) = p.image() {
                 self.image_fill(s, n, p.opacity(), ip, outline.as_ref());
@@ -220,6 +287,11 @@ impl Writer<'_> {
                 fill(s, o, paint, opacity);
             }
         }
+    }
+
+    fn strokes(&mut self, s: &mut Surface, n: &Node) {
+        let path = rf_model::local_path(n);
+        let outline = kpath(&path);
         for st in n.strokes.iter().filter(|st| st.paint.visible() && st.paint.opacity() > 0.0 && st.width > 0.0) {
             let Some((stroke_paint, opacity)) = self.paint(&st.paint, n) else { continue };
             let parts = rf_model::stroke_parts(n, st, 0.05);

@@ -1254,6 +1254,19 @@ impl Editor {
         });
     }
 
+    /// Sets the arc of the selected ellipses: each `Some` value (start and sweep in degrees,
+    /// inner-radius ratio) replaces that one, the others are kept; clamped as
+    /// `rf_model::ellipse_props` does. Ignored when a given value is not finite.
+    pub fn set_ellipse_arc(&mut self, start: Option<f64>, sweep: Option<f64>, inner_ratio: Option<f64>) {
+        if [start, sweep, inner_ratio].iter().flatten().any(|v| !v.is_finite()) {
+            return;
+        }
+        self.edit_shape_props(|n| {
+            let (s, w, r) = rf_model::ellipse_arc(&n.props)?;
+            Some(rf_model::ellipse_props(start.unwrap_or(s), sweep.unwrap_or(w), inner_ratio.unwrap_or(r)))
+        });
+    }
+
     /// Replaces the props of each selected node with `f(node)` where that is `Some` and
     /// different, as a property edit (folds into an open property-edit session).
     fn edit_shape_props(&mut self, f: impl Fn(&Node) -> Option<NodeProps>) {

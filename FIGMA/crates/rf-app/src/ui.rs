@@ -661,8 +661,33 @@ fn properties(ui: &mut Ui, m: &Model, s: &Summary, focus_text: bool, out: &mut V
     effects_panel::section(ui, &s.effects, out);
 }
 
-/// Independent corner radii (behind a toggle) and polygon / star counts and ratio.
+/// Independent corner radii (behind a toggle), ellipse arcs and polygon / star counts and ratio.
 fn shape_section(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
+    if s.arc_start != Value::None {
+        // Start in degrees; sweep and ratio in percent, as Figma shows them.
+        ui.horizontal_wrapped(|ui| {
+            let fields = [
+                ("start", "Start°", s.arc_start, 1.0),
+                ("sweep", "Sweep %", s.arc_sweep.map(|v| v / 3.6), 0.5),
+                ("ratio", "Ratio %", s.arc_ratio.map(|v| v * 100.0), 0.5),
+            ];
+            for (i, (key, label, value, speed)) in fields.into_iter().enumerate() {
+                let edit = move |v: f64| match i {
+                    0 => PaintEdit::EllipseArc(Some(v), None, None),
+                    1 => PaintEdit::EllipseArc(None, Some(v * 3.6), None),
+                    _ => PaintEdit::EllipseArc(None, None, Some(v / 100.0)),
+                };
+                ui.label(egui::RichText::new(label).color(TEXT_WEAK));
+                let (v, mixed) = match value {
+                    Value::Same(v) => (v, false),
+                    _ => (0.0, true),
+                };
+                let min = if i == 0 { f64::MIN } else { 0.0 };
+                let r = number_with_rect(ui, v, mixed, speed, min, |v, dragging| Action::Paint { edit: edit(v), dragging }, out);
+                test_rect(ui, &format!("arc {key}"), r);
+            }
+        });
+    }
     if let Value::Same(radii) = s.radii {
         let key = egui::Id::unique("rf-independent-corners");
         let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);

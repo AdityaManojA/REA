@@ -238,16 +238,64 @@ fn layers_clips_masks_and_strokes_export() {
 }
 
 #[test]
-fn effects_are_reported_not_hidden() {
+fn ellipse_arcs_export_as_their_outline() {
+    let mut d = Document::new(1);
+    let page = d.first_page();
+    let pie = add(&mut d, page, NodeKind::Ellipse, (0.0, 0.0, 60.0, 60.0), vec![solid(1.0, 0.0, 0.0)]);
+    d.get_mut(pie).unwrap().props = rf_model::ellipse_props(0.0, 90.0, 0.0);
+    let r = export_pdf(&d, &[pie]).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(page_sizes(&r.bytes), vec![(30.0, 30.0)], "the quarter pie's own extent");
+}
+
+#[test]
+fn effects_are_drawn_as_images() {
     let mut d = Document::new(1);
     let page = d.first_page();
     let a = add(&mut d, page, NodeKind::RoundedRectangle, (0.0, 0.0, 40.0, 40.0), vec![solid(1.0, 0.0, 0.0)]);
-    let b = add(&mut d, page, NodeKind::RoundedRectangle, (50.0, 0.0, 40.0, 40.0), vec![solid(0.0, 1.0, 0.0)]);
+    let b = add(&mut d, page, NodeKind::Ellipse, (50.0, 0.0, 40.0, 40.0), vec![solid(0.0, 1.0, 0.0)]);
+    let c = add(&mut d, page, NodeKind::RoundedRectangle, (20.0, 10.0, 50.0, 20.0), vec![]);
     d.get_mut(a).unwrap().effects = vec![Effect::new(EffectKind::DropShadow), Effect::new(EffectKind::LayerBlur)];
-    d.get_mut(b).unwrap().effects = vec![Effect::new(EffectKind::DropShadow)];
-    let r = export_pdf(&d, &[a, b]).unwrap();
+    d.get_mut(b).unwrap().effects = vec![Effect::new(EffectKind::DropShadow), Effect::new(EffectKind::InnerShadow)];
+    d.get_mut(c).unwrap().effects = vec![Effect::new(EffectKind::BackgroundBlur)];
+    let r = export_pdf(&d, &[]).unwrap();
     assert!(r.bytes.starts_with(b"%PDF"));
-    assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
-    assert!(r.warnings.iter().any(|w| w.contains("Drop shadow") && w.contains("2 layers")), "{:?}", r.warnings);
-    assert!(r.warnings.iter().any(|w| w.contains("Layer blur") && w.contains("1 layer")), "{:?}", r.warnings);
+    if !r.warnings.is_empty() {
+        // Without a graphics adapter they are left out and said so, once per kind.
+        println!("SKIPPED: no GPU adapter; effect images not checked");
+        assert_eq!(r.warnings.len(), 4, "{:?}", r.warnings);
+        assert!(r.warnings.iter().any(|w| w.contains("Drop shadow") && w.contains("2 layers")), "{:?}", r.warnings);
+        assert!(r.warnings.iter().all(|w| w.contains("could not be rendered")), "{:?}", r.warnings);
+        return;
+    }
+    // Drop shadows (2), the layer blur standing for the red square, the inner shadow and the
+    // background blur: five images, each with its alpha as a soft mask; the red square's own
+    // vector fill is not drawn.
+    let text = String::from_utf8_lossy(&r.bytes);
+    assert_eq!(text.matches("/Subtype/Image").count(), 10);
+    assert_eq!(text.matches("/SMask").count(), 5);
+    let content: Vec<u8> = streams(&r.bytes).concat();
+    assert!(find(&content, b"1 0 0 rg").is_none(), "the blurred square is an image, not a red vector fill");
+    assert!(find(&content, b"0 1 0 rg").is_some(), "the ellipse is still a vector");
+}
+
+#[test]
+fn effect_images_sit_where_the_canvas_draws_them() {
+    let mut d = Document::new(1);
+    let page = d.first_page();
+    let a = add(&mut d, page, NodeKind::Ellipse, (100.0, 50.0, 40.0, 30.0), vec![solid(1.0, 0.0, 0.0)]);
+    let shadow = Effect::DropShadow { color: BLACK, offset: kurbo::Vec2::new(10.0, 0.0), blur: 0.0, spread: 0.0, visible: true, show_behind: false };
+    d.get_mut(a).unwrap().effects = vec![shadow];
+    let r = export_pdf(&d, &[a]).unwrap();
+    if !r.warnings.is_empty() {
+        return println!("SKIPPED: no GPU adapter; effect images not checked");
+    }
+    // The page is the ellipse and its shadow: 50 × 30; the image covers all of it.
+    assert_eq!(page_sizes(&r.bytes), vec![(50.0, 30.0)]);
+    let content = String::from_utf8_lossy(&streams(&r.bytes).concat()).to_string();
+    let at = content.find(" cm/x0 Do").expect("the image is drawn");
+    let m: Vec<f64> = content[..at].split_whitespace().rev().take(6).map(|v| v.parse().unwrap()).collect();
+    // a b c d e f = 50 0 0 30 0 0: the whole page.
+    let want = [0.0, 0.0, 30.0, 0.0, 0.0, 50.0];
+    assert!(m.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "image matrix (reversed) {m:?}");
 }

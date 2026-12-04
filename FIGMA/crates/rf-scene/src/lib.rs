@@ -25,10 +25,16 @@ pub fn world_transform(doc: &Document, id: NodeId) -> Option<Affine> {
     }
 }
 
-/// Bounding box in world space of the node's own outline (children excluded).
+/// Bounding box in world space of the node's own outline (children excluded). An ellipse cut
+/// to an arc keeps its whole ellipse's box (as in Figma), so its size reads and edits as the
+/// ellipse's.
 pub fn world_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     let t = world_transform(doc, id)?;
-    Some((t * local_path(doc.get(id)?)).bounding_box())
+    let n = doc.get(id)?;
+    if matches!(n.props, NodeProps::EllipseArc { .. }) {
+        return Some(t.transform_rect_bbox(Rect::from_origin_size(Point::ZERO, n.size)));
+    }
+    Some((t * local_path(n)).bounding_box())
 }
 
 /// World bounds of everything the node itself draws: its outline plus the full extent of
@@ -441,6 +447,19 @@ mod tests {
         let e = d.insert(g, 0, e).unwrap();
         assert_eq!(hit_test(&d, Point::new(10.0, 10.0), 0.0), None); // hollow center
         assert_eq!(hit_test(&d, Point::new(0.5, 10.0), 0.0), Some(e)); // on the ring
+    }
+
+    #[test]
+    fn arcs_are_hit_inside_their_outline_and_keep_the_ellipse_box() {
+        let mut d = Document::new(1);
+        let mut e = NewNode::new(NodeKind::Ellipse, "e", kurbo::Size::new(40.0, 40.0));
+        e.props = rf_model::ellipse_props(0.0, 270.0, 0.5);
+        e.fills.push(fill());
+        let e = d.insert(d.first_page(), 0, e).unwrap();
+        assert_eq!(hit_test(&d, Point::new(35.0, 20.0), 0.0), Some(e), "on the ring");
+        assert_eq!(hit_test(&d, Point::new(20.0, 20.0), 0.0), None, "the donut's hole");
+        assert_eq!(hit_test(&d, Point::new(30.0, 8.0), 0.0), None, "the missing quarter");
+        assert_eq!(world_bounds(&d, e), Some(Rect::new(0.0, 0.0, 40.0, 40.0)));
     }
 
     #[test]
