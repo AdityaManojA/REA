@@ -364,6 +364,9 @@ fn validate_refs(doc: &Document, refs: wave4::Refs) -> Result<(), IoError> {
     }
     let mut nodes: Vec<&Node> = seen.iter().filter_map(|id| doc.get(*id)).collect();
     nodes.sort_by_key(|n| n.id);
+    if let Some(n) = nodes.iter().find(|n| !n.handoff.is_valid()) {
+        return Err(bad(format!("node {:?}: invalid handoff data (annotations, dev links)", n.id)));
+    }
     wave4::validate_wave4(doc, &nodes, refs)
 }
 
@@ -578,6 +581,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         overrides: Vec::new(),
         bindings: Default::default(),
         var_modes: Default::default(),
+        handoff: Default::default(),
     };
     nodes.push(root_node);
     unique_style_ids(value.get("styles"))?;
@@ -598,8 +602,15 @@ pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg
 mod svg_in;
 mod svg_effects;
 mod svg_out;
+mod pdf_out;
 pub use svg_in::{import_svg, import_svg_into, looks_like_svg, unsupported_summary, SvgImport, MAX_SVG_BYTES, MAX_SVG_NODES};
 pub use svg_out::export_svg;
+// Wave 5: CSS for one node and HTML + CSS export of a frame.
+mod css;
+mod html_out;
+pub use css::{css_color, css_ident, format_color, image_file_name, node_css, ColorFormat, CssNames, CssUnit, Decl, NodeCss};
+pub use html_out::{export_code, write_code_export, CodeExport};
+pub use pdf_out::{export_pdf, export_pdf_page, PdfExport};
 
 #[cfg(test)]
 mod tests;

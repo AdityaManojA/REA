@@ -15,9 +15,14 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 png = "0.18"
 # Image decoding (fills) and JPEG export: only the four formats rf accepts, no threads.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# PDF export: pages, vector paths, shading, images (embedded as they are: PNG, JPEG, GIF,
+# WebP) and font subsets. No text shaping: rf lays text out itself.
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 # SVG import: parsing and simplification only (no text shaping, fonts, svgz or rendering).
 usvg = { version = "0.50", default-features = false }
 
 [dev-dependencies]
+# Inflates the PDF streams the tests read text back from (already built for krilla).
+flate2 = "1"
 vello.workspace = true
 roxmltree = "0.21"

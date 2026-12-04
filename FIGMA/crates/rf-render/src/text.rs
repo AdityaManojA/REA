@@ -317,7 +317,7 @@ fn push_run(b: &mut RangedBuilder<'_, RunFill>, range: Range<usize>, s: &RunStyl
 /// differ from the content's, the pairs (content offset, displayed offset) at every content
 /// char boundary, both ends included. Case is applied per character, so every character
 /// maps to its own piece of the displayed string.
-fn display_text(p: &TextProps) -> (Cow<'_, str>, Option<Vec<(usize, usize)>>) {
+pub(crate) fn display_text(p: &TextProps) -> (Cow<'_, str>, Option<Vec<(usize, usize)>>) {
     if p.case == TextCase::Original {
         return (Cow::Borrowed(&p.content), None);
     }

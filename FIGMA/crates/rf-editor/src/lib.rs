@@ -47,6 +47,7 @@ mod boolean;
 mod mask;
 mod pen;
 mod vector_edit;
+mod handoff;
 pub use boolean::{boolean_path, BoolOp, ShapeError};
 pub use pen::{Pen, PenPress};
 pub use vector_edit::{Anchor, Part, PointRef, SegmentHit, SubPath, VectorPath};

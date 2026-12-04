@@ -108,7 +108,10 @@ impl App {
     fn export_to_folder(&mut self, ids: &[rf_model::NodeId]) {
         let w = self.dialog_parent();
         let Some(folder) = files::pick_folder(w.as_deref(), "Export to folder") else { return };
-        let (written, failed) = export::export_nodes(self.input.editor.doc(), ids, &folder, self.backend);
+        let export::ExportReport { written, failed, warnings } = export::export_nodes(self.input.editor.doc(), ids, &folder, self.backend);
+        if !warnings.is_empty() {
+            self.input.notice = Some(format!("Not exported: {}", warnings.join("; ")));
+        }
         if failed.is_empty() {
             let n = written.len();
             files::show_info(w.as_deref(), &format!("Exported {n} file{} to {}", if n == 1 { "" } else { "s" }, folder.display()));

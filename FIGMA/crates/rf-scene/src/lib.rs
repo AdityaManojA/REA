@@ -4,6 +4,7 @@ use kurbo::{Affine, ParamCurveNearest, Point, Rect, Shape, Vec2};
 use rf_model::{local_path, stroke_contains, strokes_bounds, Document, Node, NodeId, NodeKind, NodeProps};
 
 pub mod snap;
+pub mod measure;
 mod mask;
 pub use mask::{masked_out, masks_of};
 

@@ -565,6 +565,9 @@ pub struct NodeInfo {
     /// Sizing in auto layout (auto-layout frames, nodes inside one, nodes with settings).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<crate::ItemIo>,
+    /// Developer handoff: annotations, dev links, ready status (top-level frames).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<crate::HandoffOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -718,6 +721,9 @@ pub struct UpdateParams {
     /// Sizing in auto layout: width / height fixed, hug (auto-layout frames, text) or fill
     /// (inside an auto-layout frame), min / max sizes, absolute.
     pub item: Option<crate::ItemIo>,
+    /// Developer handoff: annotations and links (each list given replaces the node's), ready
+    /// (top-level frames: mark ready as now, or clear).
+    pub handoff: Option<crate::HandoffIn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -858,19 +864,21 @@ pub enum ExportFormatIn {
     Png,
     Jpg,
     Svg,
+    Pdf,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportParams {
-    /// Nodes to export together (default: the whole document).
+    /// Nodes to export together (default: the whole document). PDF: one page per node.
     #[serde(default)]
     pub ids: Option<Vec<String>>,
     pub format: ExportFormatIn,
-    /// 0.01..=8 (default 1); PNG/JPG reduced to fit 8192 px; SVG sets width/height.
+    /// 0.01..=8 (default 1); PNG/JPG reduced to fit 8192 px; SVG sets width/height; PDF is
+    /// vector and ignores it.
     #[serde(default)]
     pub scale: Option<f64>,
-    /// File path relative to the document's folder, ending in .png, .jpg or .svg to match format.
+    /// File path relative to the document's folder, ending in .png, .jpg, .svg or .pdf to match format.
     pub path: String,
 }
 
@@ -899,6 +907,9 @@ pub struct Exported {
     pub width: u32,
     pub height: u32,
     pub scale: f64,
+    /// What the file leaves out (PDF: effects, unavailable fonts or images); absent when complete.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]

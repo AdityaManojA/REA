@@ -41,7 +41,7 @@ const BACKGROUNDS: [(&str, Color); 4] = [
 pub(super) fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let (split_key, drag_key) = (egui::Id::unique("rf-side-split"), egui::Id::unique("rf-side-split-drag"));
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("Properties").strong());
+    ui.label(egui::RichText::new(if m.inspect { "Inspect" } else { "Properties" }).strong());
     ui.add_space(2.0);
     let total = ui.available_height();
     let max_top = (total - MIN_REGION - DIVIDER_H - 24.0).max(MIN_REGION);
@@ -94,6 +94,9 @@ pub(super) fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
 }
 
 fn properties_region(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
+    if m.inspect {
+        return super::inspect_panel::inspect_region(ui, m, out);
+    }
     styles_panel::publish(ui, m.editor);
     match summarize(m.editor) {
         None => nothing_selected(ui, m, out),

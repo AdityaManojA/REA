@@ -1,7 +1,7 @@
 //! Boolean operations, flatten, outline stroke and masks.
 
 use super::*;
-use kurbo::{Circle, Rect};
+use kurbo::{Circle, PathEl, Point, Rect};
 use rf_model::{Color, Document, Paint, Stroke, TextProps};
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> BezPath {
@@ -242,3 +242,56 @@ fn masks_toggle_as_one_step_and_refuse_what_has_no_outline() {
     assert!(copy != e && ed.doc().get(copy).unwrap().is_mask);
 }
 
+fn count(p: &BezPath) -> (usize, usize) {
+    let curves = p.elements().iter().filter(|e| matches!(e, PathEl::CurveTo(..) | PathEl::QuadTo(..))).count();
+    let lines = p.elements().iter().filter(|e| matches!(e, PathEl::LineTo(..))).count();
+    (curves, lines)
+}
+
+#[test]
+fn curves_stay_curves_and_areas_are_analytic() {
+    // Two circles of radius 50, centres 50 apart: lens = 2r²acos(d/2r) - d/2·sqrt(4r²-d²).
+    let (a, b) = (Circle::new((0.0, 0.0), 50.0).to_path(0.01), Circle::new((50.0, 0.0), 50.0).to_path(0.01));
+    let lens = 2.0 * 2500.0 * 0.5_f64.acos() - 25.0 * (10_000.0_f64 - 2500.0).sqrt();
+    let disc = std::f64::consts::PI * 2500.0;
+    let u = boolean_path(BoolOp::Union, &[a.clone(), b.clone()]).unwrap();
+    close(area_of(&u), 2.0 * disc - lens, 1e-3);
+    let (curves, lines) = count(&u);
+    assert!(curves >= 2 && lines == 0 && u.elements().len() <= 16, "{curves} curves, {lines} lines, {} elements", u.elements().len());
+    let i = boolean_path(BoolOp::Intersect, &[a.clone(), b.clone()]).unwrap();
+    close(area_of(&i), lens, 1e-3);
+    assert!(count(&i).1 == 0 && i.elements().len() <= 12);
+    let x = boolean_path(BoolOp::Exclude, &[a, b]).unwrap();
+    close(area_of(&x), 2.0 * (disc - lens), 1e-3);
+}
+
+#[test]
+fn subtracting_a_circle_from_a_square_keeps_both_kinds_of_segment() {
+    let s = boolean_path(BoolOp::Subtract, &[rect(0.0, 0.0, 100.0, 100.0), Circle::new((100.0, 50.0), 30.0).to_path(0.01)]).unwrap();
+    // The square minus the half disc that sticks into it.
+    close(area_of(&s), 10_000.0 - std::f64::consts::PI * 900.0 / 2.0, 1e-3);
+    let (curves, lines) = count(&s);
+    assert!(curves >= 1 && lines >= 3 && s.elements().len() <= 16, "{curves} curves, {lines} lines");
+    assert!(inside(&s, 10.0, 50.0) && !inside(&s, 95.0, 50.0) && inside(&s, 95.0, 5.0));
+}
+
+#[test]
+fn a_ring_from_two_circles_is_two_curved_contours() {
+    let ring = boolean_path(BoolOp::Subtract, &[Circle::new((0.0, 0.0), 50.0).to_path(0.01), Circle::new((0.0, 0.0), 30.0).to_path(0.01)])
+        .unwrap();
+    close(area_of(&ring), std::f64::consts::PI * (2500.0 - 900.0), 1e-3);
+    assert!(count(&ring).1 == 0 && ring.elements().len() <= 14, "{} elements", ring.elements().len());
+    assert!(!inside(&ring, 0.0, 0.0) && inside(&ring, 40.0, 0.0));
+}
+
+#[test]
+fn open_and_degenerate_inputs_are_filled_like_closed_ones() {
+    let mut open = BezPath::new();
+    open.move_to((0.0, 0.0));
+    open.line_to((10.0, 0.0));
+    open.line_to((10.0, 10.0));
+    open.line_to((0.0, 10.0));
+    open.move_to((50.0, 50.0));
+    let u = boolean_path(BoolOp::Union, &[open, rect(5.0, 5.0, 20.0, 20.0)]).unwrap();
+    close(area_of(&u), 100.0 + 225.0 - 25.0, 1e-9);
+}

@@ -72,7 +72,7 @@ pub(super) fn export_section(ui: &mut Ui, ed: &Editor, out: &mut Vec<Action>) {
             };
             let mut scale = setting.scale;
             let r = ui.add_sized([52.0, 20.0], DragValue::new(&mut scale).range(0.1..=MAX_EXPORT_SCALE).speed(0.0).max_decimals(2).suffix("x"))
-                .on_hover_text("Scale: click and type, e.g. 0.5, 2 or 3 (up to 8)");
+                .on_hover_text("Scale: click and type, e.g. 0.5, 2 or 3 (up to 8). PDF pages are vector: no scale");
             test_rect(ui, &format!("export scale {i}"), r.rect);
             if r.changed() && scale != setting.scale {
                 out.push(edit(&|s| s.scale = scale));
@@ -111,7 +111,7 @@ pub(super) fn export_section(ui: &mut Ui, ed: &Editor, out: &mut Vec<Action>) {
         });
     }
     if settings.is_empty() {
-        ui.label(RichText::new("Add a setting to export this layer as PNG, JPG or SVG").color(TEXT_WEAK).small());
+        ui.label(RichText::new("Add a setting to export this layer as PNG, JPG, SVG or PDF").color(TEXT_WEAK).small());
     } else {
         let name: String = node.name.chars().take(24).collect();
         let r = ui.button(format!("Export {name}"));

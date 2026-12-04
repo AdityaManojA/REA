@@ -200,6 +200,8 @@ pub enum Action {
     ComponentEdit(ComponentEdit),
     /// Variables and modes (wave 4, part 4; `variables_panel`).
     VariableEdit(VariableEdit),
+    /// Inspect mode and developer handoff (wave 5; `inspect`, `inspect_panel`).
+    Inspect(crate::inspect::InspectCmd),
 }
 
 /// What the panels show: read once per frame from the app.
@@ -219,6 +221,8 @@ pub struct Model<'a> {
     pub marks: crate::rulers::Marks,
     /// Assistant access is on: its address and calls served.
     pub assistant: Option<crate::mcp_server::Indicator>,
+    /// Inspect mode: the side panel inspects instead of editing.
+    pub inspect: bool,
 }
 
 pub struct FrameOut {
@@ -296,6 +300,12 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         edit_menu(ui, m, out);
         view_menu(ui, m, out);
         pages_panel::help_menu(ui, out);
+        let tip = "Inspect mode for developers: read-only canvas, measurements, CSS, annotations and dev links (Shift+D)";
+        let r = ui.add(egui::Button::new("Inspect").selected(m.inspect)).on_hover_text(tip);
+        test_rect(ui, "inspect toggle", r.rect);
+        if r.clicked() {
+            out.push(Action::Inspect(crate::inspect::InspectCmd::Toggle));
+        }
         if let Some(a) = &m.assistant {
             let dot = egui::Button::new(egui::RichText::new("● Assistant").color(Color32::from_rgb(76, 175, 80))).frame(false);
             let r = ui.add(dot).on_hover_text(a.tooltip());
@@ -367,6 +377,12 @@ fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
                 out.push(Action::Io(cmd));
                 ui.close();
             }
+        }
+        let r = ui.add_enabled(any, egui::Button::new("Copy as CSS"));
+        test_rect(ui, "edit Copy as CSS", r.rect);
+        if r.clicked() {
+            out.push(Action::Inspect(crate::inspect::InspectCmd::CopyCss(rf_io::CssUnit::Px)));
+            ui.close();
         }
     });
     test_rect(ui, "edit", menu.response.rect);
@@ -1268,6 +1284,7 @@ mod structure_panel;
 pub use structure_panel::StructureEdit;
 // Wave 4 sections; each owns its file.
 mod components_panel;
+mod inspect_panel;
 mod layout_panel;
 mod styles_panel;
 mod variables_panel;

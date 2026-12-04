@@ -122,6 +122,7 @@ fn model(ed: &Editor, assistant: Option<Indicator>) -> Model<'_> {
         entered: None,
         marks: Default::default(),
         assistant,
+        inspect: false,
     }
 }
 

@@ -8,8 +8,8 @@ license.workspace = true
 kurbo.workspace = true
 rf-model = { path = "../rf-model" }
 rf-scene = { path = "../rf-scene" }
-# Boolean operations (union, subtract, intersect, exclude) on flattened outlines.
-i_overlay = { version = "9.2", default-features = false }
+# Boolean operations (union, subtract, intersect, exclude) directly on Bezier outlines.
+linesweeper = "0.5"
 
 [dev-dependencies]
 # Clipboard round trips through the real (validated) JSON format.

@@ -885,3 +885,6 @@ mod components;
 
 /// Wave 4, part 1: `layout` and `item` on create, update and get_nodes.
 mod layout;
+
+/// Wave 5: inspect, export_code and `handoff` on get_nodes and update.
+mod inspect;

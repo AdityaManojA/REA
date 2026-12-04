@@ -8,6 +8,7 @@ use rf_editor::{AlignMode, Axis, BoolOp, Editor, StyleSlot, ZOrder};
 use rf_model::NodeId;
 
 use crate::files::IoCmd;
+use crate::inspect::InspectCmd;
 use crate::input::{AppCommand, EditCmd, FileAction, KeyIn, Mods, Tool, ViewToggle};
 use crate::ui::{Action, PageCmd, StyleEdit};
 
@@ -101,6 +102,8 @@ pub fn commands() -> Vec<Command> {
         c("file.import", "Import…", "", Always, A::Io(IoCmd::Import)),
         c("edit.copy_png", "Copy as PNG", "", Selection, A::Io(IoCmd::CopyAsPng)),
         c("edit.copy_svg", "Copy as SVG", "", Selection, A::Io(IoCmd::CopyAsSvg)),
+        c("edit.copy_css", "Copy as CSS", "", Selection, A::Inspect(InspectCmd::CopyCss(rf_io::CssUnit::Px))),
+        c("file.export_code", "Export code (HTML + CSS)…", "", Selection, A::Inspect(InspectCmd::ExportCode(rf_io::CssUnit::Px))),
         c("edit.undo", "Undo", "Ctrl+Z", CanUndo, A::Undo),
         c("edit.redo", "Redo", "Ctrl+Shift+Z", CanRedo, A::Redo),
         c("edit.cut", "Cut", "Ctrl+X", Selection, A::Command(AppCommand::Cut)),
@@ -174,6 +177,7 @@ pub fn commands() -> Vec<Command> {
         c("help.shortcuts", "Keyboard shortcuts", "F1", Always, A::Panel(PanelAction::Shortcuts)),
         c("view.variables", "Variables…", "", Always, A::Panel(PanelAction::Variables)),
         c("view.assistant", "Assistant access on or off", "", Always, A::AssistantAccess),
+        c("view.inspect", "Inspect mode on or off", "Shift+D", Always, A::Inspect(InspectCmd::Toggle)),
     ]
 }
 

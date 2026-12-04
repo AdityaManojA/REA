@@ -36,7 +36,7 @@ fn list_tools_names_schemas_and_modes() {
     let headless: Vec<&str> = list_tools(Mode::Headless).iter().map(|t| t.name).collect();
     let live: Vec<&str> = list_tools(Mode::Live).iter().map(|t| t.name).collect();
     // 22 core tools (24 live) plus whatever the wave-4 tool groups offer.
-    let grouped: usize = [crate::layout::tools, crate::styles::tools, crate::components::tools, crate::variables::tools]
+    let grouped: usize = [crate::layout::tools, crate::styles::tools, crate::components::tools, crate::variables::tools, crate::inspect::tools]
         .iter()
         .map(|tools| tools(Mode::Headless).len())
         .sum();

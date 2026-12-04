@@ -19,7 +19,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Appearance | Fills and strokes (solid, linear, radial, angular gradients; up to 16 each), layer opacity, blend modes |
 | Text | Nine bundled font families, font picker, weight, italic, size, alignment, wrapping |
 | Interface | Toolbar, top bar, properties panel, layers list (select, hide, lock, rename) |
-| Files | Save and open `.rf`, PNG/JPG/SVG export and export settings, image and SVG import, open a file passed on the command line |
+| Files | Save and open `.rf`, PNG/JPG/SVG/PDF export and export settings, image and SVG import, open a file passed on the command line |
 | Packaging | Icon, log file, software-graphics fallback, installer script, CI on Windows and Linux |
 
 ## Wave 1 — daily-use basics
@@ -53,7 +53,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Per-side stroke widths on square-cornered rectangles | S | Done (not dashed) |
 | Image import and image fills (fill, fit, crop, tile) | M | Done (place, drop, paste; crop has no on-canvas handles yet) |
 | SVG import as editable vectors; SVG export | M | Done (text, clip paths, masks, filters, patterns skipped on import) |
-| Export settings per node: scales, JPG, PDF | M | Done except PDF |
+| Export settings per node: scales, JPG, PDF | M | Done (PDF is vector with real text; shadows and blur are left out and reported as warnings) |
 | Find and replace, quick-actions palette, local version snapshots | S | Done (plain text, no regex) |
 | Live MCP server inside the app (edits appear on the canvas) | M | Done (`rf-mcp --connect` bridge for stdio clients) |
 
@@ -80,19 +80,19 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 
 ## Wave 5 — fixes and developer handoff
 
-Quick wins first, then inspect and code export.
+Done 2026-12-05.
 
 | Feature | Effort | Status | Reference |
 |---|---|---|---|
-| Exact curve booleans: replace the flatten-and-refit `i_overlay` path | S–M | Planned | `linesweeper` 0.5 (MIT/Apache, same kurbo 0.13 as rf) |
-| PDF export (vectors, gradients, images, clips, masks, selectable text, effects as rasters) | M | Planned | `krilla` 0.8 (MIT/Apache); FigCraft `crates/pdf` |
-| Inspect mode: a read-only canvas, sizes, positions from the parent frame, spacing, colours (hex, RGB, HSL), typography, with their styles and variables | M | Planned | FigCraft `docs/dev-mode-parity.md` |
-| Redlines on hover between the selection and another layer, its parent or a guide; auto layout padding and gaps | S | Planned | |
-| Copy as CSS (px or rem, layered backgrounds for several fills, rotation, blend modes, gradients) | S | Copy as SVG and PNG done; CSS planned | |
-| Code export for a frame (HTML and CSS); auto layout as flexbox | M | Planned | |
-| Assets list for handoff: layers with export settings, icons as SVG, images as PNG | S | Planned | |
-| Annotations and dev links (a note, a URL) on layers | S | Planned | |
-| Ready-for-handoff status on top-level frames, "changed since" marker | S | Planned | |
+| Exact curve booleans: replace the flatten-and-refit `i_overlay` path | S–M | Done; `i_overlay` removed | `linesweeper` 0.5 (MIT/Apache, same kurbo 0.13 as rf) |
+| PDF export (vectors, gradients, images, clips, masks, selectable text, effects as rasters) | M | Done except effects (shadows and blur are reported as left out) | `krilla` 0.8 (MIT/Apache); FigCraft `crates/pdf` |
+| Inspect mode: a read-only canvas, sizes, positions from the parent frame, spacing, colours (hex, RGB, HSL), typography, with their styles and variables | M | Done (Shift+D) | FigCraft `docs/dev-mode-parity.md` |
+| Redlines on hover between the selection and another layer, its parent or a guide; auto layout padding and gaps | S | Done except guides | |
+| Copy as CSS (px or rem, layered backgrounds for several fills, rotation, blend modes, gradients) | S | Done | |
+| Code export for a frame (HTML and CSS); auto layout as flexbox | M | Done; vectors and booleans go out as SVG images, masks are left out | |
+| Assets list for handoff: layers with export settings, icons as SVG, images as PNG | S | Done (images keep their original format) | |
+| Annotations and dev links (a note, a URL) on layers | S | Done; links can't be opened by clicking yet | |
+| Ready-for-handoff status on top-level frames, "changed since" marker | S | Done | |
 
 ## Wave 6 — prototyping
 
@@ -121,6 +121,7 @@ Quick wins first, then inspect and code export.
 | Sections | S | Planned |
 | Background blur drawn (stored today, not drawn) | M | Planned |
 | Arcs, pies and donuts on ellipses (from wave 1) | S | Planned |
+| PDF export: shadows and blur as images; dev links open in the browser on click (from wave 5) | S | Planned |
 
 ## Wave 8 — interchange
 
@@ -180,6 +181,6 @@ documentation, one case per documented rule; a generated menu-coverage checklist
 ## Known technical risks
 
 - Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
-- Boolean operations use `i_overlay` on flattened outlines; the result's curves are refitted, so a boolean of curves is close to, not exactly, the original curves (within about 0.02 units). Planned fix: `linesweeper` (wave 5).
+- Boolean operations use `linesweeper` directly on the Bezier outlines, so results keep the inputs' curves (cut where they cross) instead of refitted polylines.
 - Prototyping (wave 6) is the largest remaining piece: a presenter, an animation engine and a model for interactions.
 - `.fig` is an unstable internal format; the importer will need upkeep when Figma changes it.

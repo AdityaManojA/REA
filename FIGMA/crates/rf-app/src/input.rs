@@ -13,6 +13,8 @@ use crate::text;
 
 mod vector;
 mod text_input;
+mod inspect;
+pub use inspect::READ_ONLY;
 pub use text_input::{ImeIn, TextKey};
 
 /// A press that moves less than this (screen pixels) is a click.
@@ -357,6 +359,10 @@ pub struct Input {
     vector: vector::VectorState,
     /// On-canvas text editing: blink, selecting drags, multi-clicks (`input/text_input.rs`).
     text: text_input::CanvasText,
+    /// Inspect mode (`input/inspect.rs`): the canvas only selects, hovers, zooms and pans.
+    pub inspect: bool,
+    /// Inspect mode: the layer under the pointer.
+    hover: Option<NodeId>,
 }
 
 impl Input {
@@ -382,6 +388,8 @@ impl Input {
             views: std::collections::HashMap::new(),
             vector: vector::VectorState::default(),
             text: text_input::CanvasText::default(),
+            inspect: false,
+            hover: None,
         }
     }
 
@@ -415,6 +423,10 @@ impl Input {
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
+        if self.inspect && tool != Tool::Select {
+            self.notice = Some(READ_ONLY.into());
+            return;
+        }
         self.end_text_edit();
         if tool != Tool::Pen {
             self.finish_pen();
@@ -514,6 +526,9 @@ impl Input {
             o.measures.push(m.line);
             labels.push(Label { at: m.line.midpoint(), text: length_text(m.value), kind: LabelKind::Measure });
         }
+        if self.inspect {
+            self.inspect_marks(&mut o, &mut labels);
+        }
         if let Some(v) = self.vector_marks() {
             // Edit mode shows the points instead of the selection box.
             if self.vector_editing().is_some() {
@@ -524,17 +539,19 @@ impl Input {
         (o, labels)
     }
 
-    /// Alt held over another node (or the selection's parent container), nothing dragged:
-    /// the distances between the selection's box and its box.
+    /// Alt held (always in Inspect mode) over another node (or the selection's parent
+    /// container), nothing dragged: the distances between the selection's box and its box.
     fn measurements(&self) -> Vec<snap::Measure> {
-        if !self.mods.alt || self.gesture != Gesture::Idle || self.tool != Tool::Select {
+        if !(self.mods.alt || self.inspect) || self.gesture != Gesture::Idle || self.tool != Tool::Select {
             return Vec::new();
         }
         let Some(sel) = self.editor.selection_bounds() else { return Vec::new() };
         let doc = self.editor.doc();
         let world = self.world(self.cursor);
         let selection = self.editor.selection();
-        let other = self.target(world, self.mods.ctrl).filter(|id| !selection.contains(id)).or_else(|| {
+        // Inspect mode measures to the hovered (deepest) layer, the one outlined.
+        let under = if self.inspect { self.hover } else { self.target(world, self.mods.ctrl) };
+        let other = under.filter(|id| !selection.contains(id)).or_else(|| {
             let parent = doc.get(*selection.first()?)?.parent?;
             (!is_page_or_root(doc, parent) && node_bounds(doc, parent)?.contains(world)).then_some(parent)
         });
@@ -925,6 +942,9 @@ impl Input {
             self.gesture = Gesture::Pan(button);
             return false;
         }
+        if self.inspect {
+            return self.inspect_press(screen, mods);
+        }
         let world = self.world(screen);
         self.guide_sel = None;
         if self.ruler_axis(screen).is_none() {
@@ -996,8 +1016,15 @@ impl Input {
             }
         }
         match self.gesture {
-            // Alt measurements follow the pointer.
-            Gesture::Idle => self.mods.alt && !self.editor.selection().is_empty(),
+            // Alt measurements follow the pointer; Inspect mode follows the hovered layer.
+            Gesture::Idle => self.inspect_hover() || (self.mods.alt || self.inspect) && !self.editor.selection().is_empty(),
+            Gesture::Left { start, press: Press::Move { .. } | Press::Resize(_), .. } if self.inspect => {
+                let refuse = (screen - start).hypot() > CLICK_SLOP_PX && self.notice.is_none();
+                if refuse {
+                    self.notice = Some(READ_ONLY.into());
+                }
+                refuse
+            }
             Gesture::Pan(_) => {
                 self.view.pan += screen - last;
                 true
@@ -1111,6 +1138,9 @@ impl Input {
     /// Double-click with Select: on a selected group or frame, steps into it (selects its
     /// child under `world`); otherwise `open_text_at`.
     fn double_click_at(&mut self, world: Point) {
+        if self.inspect {
+            return self.inspect_double_click(world);
+        }
         if self.enter_vector_edit_at(Some(world)) {
             return;
         }
@@ -1135,11 +1165,11 @@ impl Input {
     /// Enter: into the single selected group or frame (its child under the cursor, else all
     /// its visible, unlocked children); on a text node, edits it on the canvas (all selected).
     fn step_in(&mut self) {
-        if self.enter_vector_edit_at(None) {
+        if !self.inspect && self.enter_vector_edit_at(None) {
             return;
         }
         let &[one] = self.editor.selection() else { return };
-        if text::text_props(&self.editor, one).is_some() {
+        if !self.inspect && text::text_props(&self.editor, one).is_some() {
             self.begin_text_at(one, None);
             return;
         }
@@ -1245,6 +1275,9 @@ impl Input {
     pub fn key(&mut self, key: KeyIn, mods: Mods) -> bool {
         self.end_text_edit();
         self.notice = None;
+        if let Some(redraw) = self.inspect_key(key, mods) {
+            return redraw;
+        }
         if let Some(redraw) = self.vector_key(key, mods) {
             return redraw;
         }

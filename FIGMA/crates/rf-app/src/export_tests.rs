@@ -48,8 +48,8 @@ fn nodes_with_settings_are_found_and_exported_with_unique_names() {
     assert_eq!(ids, vec![board, red]);
     let dir = std::env::temp_dir().join(format!("rf-export-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let (written, failed) = export_nodes(&d, &ids, &dir, BackendChoice::Auto);
-    assert!(failed.is_empty(), "{failed:?}");
+    let ExportReport { written, failed, warnings } = export_nodes(&d, &ids, &dir, BackendChoice::Auto);
+    assert!(failed.is_empty() && warnings.is_empty(), "{failed:?} {warnings:?}");
     let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["Board@2x.svg", "Icon_red.svg", "Icon_red 2.svg"]);
     let svg = std::fs::read_to_string(dir.join("Icon_red.svg")).unwrap();
@@ -82,7 +82,7 @@ fn a_node_exports_alone_without_its_artboard_or_siblings() {
 fn jpg_export_has_no_alpha_and_a_white_background() {
     let (d, _, red) = doc();
     let bytes = match encode_node(&d, red, &setting(ExportFormat::Jpg, 2.0, ""), BackendChoice::Auto) {
-        Ok(b) => b,
+        Ok((b, _)) => b,
         Err(e) if e.contains("adapter") => return println!("SKIPPED: {e}"),
         Err(e) => panic!("{e}"),
     };
@@ -116,4 +116,22 @@ fn png_export_includes_shadows() {
     assert_eq!(px(10, 10), [0, 0, 255, 255], "the dot");
     assert_eq!(px(30, 10), [0, 0, 0, 255], "its shadow");
     assert_eq!(px(1, 1)[3], 0, "transparent corner");
+}
+
+#[test]
+fn pdf_settings_write_a_pdf_and_report_what_it_leaves_out() {
+    let (mut d, board, red) = doc();
+    assert_eq!(export_file_name("Logo", &setting(ExportFormat::Pdf, 1.0, "")), "Logo.pdf");
+    d.get_mut(red).unwrap().export_settings = vec![setting(ExportFormat::Pdf, 1.0, "")];
+    d.get_mut(board).unwrap().export_settings = vec![setting(ExportFormat::Pdf, 1.0, "")];
+    d.get_mut(board).unwrap().effects = vec![rf_model::Effect::new(rf_model::EffectKind::DropShadow)];
+    let dir = std::env::temp_dir().join(format!("rf-export-pdf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let report = export_nodes(&d, &[board, red], &dir, BackendChoice::Auto);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(std::fs::read(dir.join("Icon_red.pdf")).unwrap().starts_with(b"%PDF"));
+    assert!(std::fs::read(dir.join("Board.pdf")).unwrap().starts_with(b"%PDF"));
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].starts_with("Board.pdf: Drop shadow"), "{:?}", report.warnings);
+    let _ = std::fs::remove_dir_all(dir);
 }

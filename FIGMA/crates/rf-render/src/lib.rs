@@ -10,6 +10,7 @@ mod overlay;
 mod paint;
 mod stroke;
 mod text;
+mod text_runs;
 mod vector_overlay;
 pub use vector_overlay::VectorMarks;
 mod text_caret;
@@ -20,6 +21,7 @@ pub use overlay::{
     build_overlay, Draft, GridMark, GuideMark, Overlay, GUIDE_ACTIVE, GUIDE_COLOR, HANDLE_PX, MEASURE_COLOR, SELECTION_BLUE, SNAP_COLOR,
 };
 pub use text::{fit_text_box, infer_auto_resize, measure_text, TextLayout, TextLayouter};
+pub use text_runs::{node_glyph_runs, GlyphRun, RunGlyph};
 pub use text_caret::{build_text_edit_overlay, with_node_layout, CaretMove, TextEditMarks};
 pub use gpu::{offscreen_device, render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
 pub use image::{decode_image, DecodedImage, MAX_DRAW_SIDE};

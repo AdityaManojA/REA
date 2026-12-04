@@ -87,6 +87,13 @@ pub use variable::{
     MAX_MODES, MAX_VARIABLES, MAX_VARIABLE_NAME_CHARS,
 };
 
+// Wave 5: developer handoff (annotations, dev links, ready for handoff).
+mod handoff;
+pub use handoff::{
+    can_mark_ready, fingerprint, handoff_status, valid_url, Annotation, DevLink, Handoff, HandoffStatus, CALLOUT_PROPERTIES, MAX_ANNOTATIONS,
+    MAX_DEV_LINKS, MAX_LINK_TITLE_CHARS, MAX_NOTE_CHARS, MAX_URL_CHARS,
+};
+
 mod stroke;
 pub use stroke::{
     effective_align, format_dashes, is_open_path, parse_dashes, stroke_contains, stroke_outline, stroke_parts,
@@ -399,6 +406,9 @@ pub struct Node {
     /// collection; written as `[collection, mode]` pairs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "pairs")]
     pub var_modes: BTreeMap<CollectionId, ModeId>,
+    /// Developer handoff: annotations, dev links, ready mark (`handoff`). Absent when empty.
+    #[serde(default, skip_serializing_if = "Handoff::is_empty")]
+    pub handoff: Handoff,
 }
 
 impl Node {
@@ -732,6 +742,7 @@ impl Document {
             overrides: Vec::new(),
             bindings: BTreeMap::new(),
             var_modes: BTreeMap::new(),
+            handoff: Handoff::default(),
         }
     }
 

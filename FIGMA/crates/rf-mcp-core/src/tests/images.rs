@@ -130,3 +130,18 @@ fn export_writes_png_jpg_and_svg_inside_the_folder_only() {
     let e = s.export(&ExportParams { ids: None, format: ExportFormatIn::Png, scale: Some(9.0), path: "x.png".into() }).unwrap_err();
     assert!(e.message.contains("scale"), "{e:?}");
 }
+
+#[test]
+fn export_writes_a_pdf_with_one_page_per_node_and_reports_what_it_leaves_out() {
+    let mut s = session();
+    let (a, b) = (rect(&mut s, 10.0, 10.0), rect(&mut s, 30.0, 20.0));
+    let pdf = s.export(&ExportParams { ids: Some(vec![a.clone(), b]), format: ExportFormatIn::Pdf, scale: None, path: "out.pdf".into() }).unwrap();
+    let bytes = std::fs::read(&pdf.path).unwrap();
+    assert!(bytes.starts_with(b"%PDF"));
+    assert_eq!(String::from_utf8_lossy(&bytes).matches("/Type/Page/").count(), 2);
+    assert!(pdf.warnings.is_empty(), "{:?}", pdf.warnings);
+    let whole = s.export(&ExportParams { ids: None, format: ExportFormatIn::Pdf, scale: None, path: "all.pdf".into() }).unwrap();
+    assert!(std::fs::read(&whole.path).unwrap().starts_with(b"%PDF"));
+    let e = s.export(&ExportParams { ids: Some(vec![a]), format: ExportFormatIn::Pdf, scale: None, path: "out.png".into() }).unwrap_err();
+    assert!(e.message.contains("does not end in .pdf"), "{e:?}");
+}

@@ -1,29 +1,22 @@
 //! Boolean operations (union, subtract, intersect, exclude), flatten and outline stroke.
 //! Destructive: the result replaces the inputs as one vector node (one undo step).
 //!
-//! The path maths uses `i_overlay` on outlines flattened to polylines (curves within
-//! `FLATTEN` world units); the result's smooth runs are fitted with cubic curves again
-//! (kurbo's `simplify_bezpath`), so it stays editable with few points.
+//! The path maths uses `linesweeper` directly on the Bezier outlines: the result keeps the
+//! inputs' curves (cut where they cross), so it stays exact and editable with few points.
 
 use std::fmt;
 
-use i_overlay::core::fill_rule::FillRule;
-use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::float::single::SingleFloatOverlay;
-use kurbo::{Affine, BezPath, PathEl, Point, Shape, Size};
+use kurbo::{Affine, BezPath, PathEl, Shape, Size};
+use linesweeper::{BinaryOp, FillRule};
 use rf_model::{local_path, stroke_outline, NewNode, Node, NodeId, NodeKind, NodeProps, StrokeAlign};
 use rf_scene::{is_artboard, is_page_or_root, world_transform};
 
 use crate::{invertible, subtree, Editor, Op};
 
-/// Curves are flattened to within this many world units.
+/// Lines shorter than this many world units are crossing snap artefacts, not geometry.
+const SLIVER: f64 = 1e-6;
+/// Stroke outlines are offset within this many world units.
 const FLATTEN: f64 = 0.01;
-/// A result's smooth runs are refitted within this many world units.
-const REFIT: f64 = 0.02;
-/// Corners sharper than this (tangent of the turn) stay corners when refitting.
-const CORNER: f64 = 0.3;
-
-type Contours = Vec<Vec<[f64; 2]>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BoolOp {
@@ -50,12 +43,12 @@ impl BoolOp {
         }
     }
 
-    fn rule(self) -> OverlayRule {
+    fn op(self) -> BinaryOp {
         match self {
-            BoolOp::Union => OverlayRule::Union,
-            BoolOp::Subtract => OverlayRule::Difference,
-            BoolOp::Intersect => OverlayRule::Intersect,
-            BoolOp::Exclude => OverlayRule::Xor,
+            BoolOp::Union => BinaryOp::Union,
+            BoolOp::Subtract => BinaryOp::Difference,
+            BoolOp::Intersect => BinaryOp::Intersection,
+            BoolOp::Exclude => BinaryOp::Xor,
         }
     }
 }
@@ -94,87 +87,70 @@ impl fmt::Display for ShapeError {
     }
 }
 
-/// `path` as closed polylines (open subpaths are closed, as when filled).
-fn contours(path: &BezPath) -> Contours {
-    let mut out: Contours = Vec::new();
-    let mut cur: Vec<[f64; 2]> = Vec::new();
-    let mut flush = |cur: &mut Vec<[f64; 2]>| {
-        if cur.len() >= 3 {
-            out.push(std::mem::take(cur));
+/// `path` with every subpath closed (open subpaths are closed, as when filled) and
+/// subpaths that draw nothing dropped.
+fn closed(path: &BezPath) -> BezPath {
+    let mut out = BezPath::new();
+    let mut cur = BezPath::new();
+    let mut flush = |cur: &mut BezPath| {
+        if cur.elements().len() > 1 {
+            cur.close_path();
+            out.extend(cur.elements().iter().copied());
         }
-        cur.clear();
+        *cur = BezPath::new();
     };
-    kurbo::flatten(path, FLATTEN, |el| match el {
-        PathEl::MoveTo(p) => {
-            flush(&mut cur);
-            cur.push([p.x, p.y]);
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(_) => {
+                flush(&mut cur);
+                cur.push(*el);
+            }
+            PathEl::ClosePath => flush(&mut cur),
+            el => cur.push(el),
         }
-        PathEl::LineTo(p) => cur.push([p.x, p.y]),
-        PathEl::ClosePath => flush(&mut cur),
-        PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
-    });
+    }
     flush(&mut cur);
     out
 }
 
-/// The area `a` covers combined with `b` by `rule` (non-zero winding), as contours with
-/// outer boundaries counter-clockwise and holes clockwise.
-fn overlay(a: &Contours, b: &Contours, rule: OverlayRule) -> Contours {
-    a.overlay(b, rule, FillRule::NonZero).into_iter().flatten().filter(|c| c.len() >= 3).collect()
+/// The area `a` covers combined with `b` by `op` (non-zero winding), as a path: outer
+/// boundaries and holes of the exact curve pieces, trimmed where the inputs cross. `None`
+/// if the sweep refuses the input (NaN or infinite coordinates).
+fn overlay(a: &BezPath, b: &BezPath, op: BinaryOp) -> Option<BezPath> {
+    let contours = linesweeper::binary_op(&closed(a), &closed(b), FillRule::NonZero, op).ok()?;
+    let mut out = BezPath::new();
+    for c in contours.into_contours() {
+        // The sweep snaps crossings, which can leave a lone line of ~1e-10 between two
+        // curves; it would only be a stray point to edit.
+        let mut last = kurbo::Point::ZERO;
+        for el in c.path.elements() {
+            match *el {
+                PathEl::LineTo(p) if p.distance(last) < SLIVER => {}
+                el => out.push(el),
+            }
+            if let Some(p) = el.end_point() {
+                last = p;
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The area `path` fills (non-zero), cleaned up.
-fn area(path: &BezPath) -> Contours {
-    overlay(&contours(path), &Vec::new(), OverlayRule::Subject)
-}
-
-/// Contours as a path; smooth runs are refitted with curves, near-straight curves become lines.
-fn to_path(c: &Contours) -> BezPath {
-    let poly = to_polyline(c);
-    let opts = kurbo::simplify::SimplifyOptions::default().angle_thresh(CORNER).opt_level(kurbo::simplify::SimplifyOptLevel::Optimize);
-    let fitted = kurbo::simplify::simplify_bezpath(poly.elements().iter().copied(), REFIT, &opts);
-    straighten(&fitted)
-}
-
-/// Cubic segments whose handles lie on their chord (within `REFIT`) as lines.
-fn straighten(path: &BezPath) -> BezPath {
-    let mut out = BezPath::new();
-    let mut last = Point::ZERO;
-    for el in path.elements() {
-        match *el {
-            PathEl::CurveTo(a, b, p) => {
-                let chord = kurbo::Line::new(last, p);
-                let flat = |c: Point| {
-                    let t = kurbo::ParamCurveNearest::nearest(&chord, c, 1e-9);
-                    t.distance_sq.sqrt() <= REFIT && t.t > 0.0 && t.t < 1.0
-                };
-                if flat(a) && flat(b) {
-                    out.line_to(p);
-                } else {
-                    out.push(*el);
-                }
-            }
-            e => out.push(e),
-        }
-        if let Some(p) = el.end_point() {
-            last = p;
-        }
-        if let PathEl::MoveTo(p) = *el {
-            last = p;
-        }
-    }
-    out
+fn area(path: &BezPath) -> Option<BezPath> {
+    overlay(path, &BezPath::new(), BinaryOp::Union)
 }
 
 /// The result of `op` on the areas filled by `paths` (world space, bottom-most first), or
-/// `None` when it covers nothing.
+/// `None` when it covers nothing. Curves stay curves: pieces of the inputs are kept as they
+/// were, so the result has no more points than the crossings add.
 pub fn boolean_path(op: BoolOp, paths: &[BezPath]) -> Option<BezPath> {
-    let mut areas = paths.iter().map(area);
-    let mut acc = areas.next()?;
-    for a in areas {
-        acc = overlay(&acc, &a, op.rule());
+    let mut paths = paths.iter();
+    let mut acc = area(paths.next()?)?;
+    for p in paths {
+        acc = overlay(&acc, p, op.op())?;
     }
-    (!acc.is_empty()).then(|| to_path(&acc))
+    (!acc.elements().is_empty()).then_some(acc)
 }
 
 /// The world outline of `id` and everything inside it: a group's is its children's (each
@@ -184,31 +160,15 @@ fn world_outline(doc: &rf_model::Document, id: NodeId) -> Result<BezPath, ShapeE
     if matches!(n.props, NodeProps::Text(_)) {
         return Err(ShapeError::Text);
     }
-    let mut parts = Vec::new();
+    let mut all = BezPath::new();
     if n.kind != NodeKind::Group {
         let t = world_transform(doc, id).ok_or(ShapeError::Unavailable)?;
-        parts.push(area(&(t * local_path(n))));
+        all.extend(area(&(t * local_path(n))).ok_or(ShapeError::Unavailable)?.elements().iter().copied());
     }
     for c in n.children.iter().filter(|c| doc.get(**c).is_some_and(|c| c.visible)) {
-        parts.push(area(&world_outline(doc, *c)?));
+        all.extend(area(&world_outline(doc, *c)?).ok_or(ShapeError::Unavailable)?.elements().iter().copied());
     }
-    let all: Contours = parts.into_iter().flatten().collect();
-    Ok(to_polyline(&overlay(&all, &Vec::new(), OverlayRule::Subject)))
-}
-
-fn to_polyline(c: &Contours) -> BezPath {
-    let mut p = BezPath::new();
-    for contour in c {
-        for (i, [x, y]) in contour.iter().enumerate() {
-            if i == 0 {
-                p.move_to((*x, *y));
-            } else {
-                p.line_to((*x, *y));
-            }
-        }
-        p.close_path();
-    }
-    p
+    area(&all).ok_or(ShapeError::Unavailable)
 }
 
 /// The first node in `id`'s subtree (back to front) that paints something: the source of a
@@ -260,8 +220,12 @@ impl Editor {
         let index = pos - gone;
         let mut ops = Vec::new();
         for id in inputs.iter().rev() {
-            let Some(p) = self.doc.get(*id).and_then(|n| n.parent) else { continue };
-            let Some(at) = self.doc.children(p).iter().position(|c| c == id) else { continue };
+            let Some(p) = self.doc.get(*id).and_then(|n| n.parent) else {
+                continue;
+            };
+            let Some(at) = self.doc.children(p).iter().position(|c| c == id) else {
+                continue;
+            };
             if let Ok(nodes) = self.doc.remove(*id) {
                 ops.push(Op::Remove { nodes, index: at });
             }
@@ -324,17 +288,18 @@ impl Editor {
                 continue;
             }
             let t = world_transform(&self.doc, id).ok_or(ShapeError::Unavailable)?;
-            let shape = area(&(t * local_path(n)));
+            let shape = area(&(t * local_path(n))).ok_or(ShapeError::Unavailable)?;
             let mut outlines = Vec::new();
             for s in strokes {
-                let band = area(&(t * stroke_outline(n, &s, FLATTEN)));
+                let band = area(&(t * stroke_outline(n, &s, FLATTEN))).ok_or(ShapeError::Unavailable)?;
                 let kept = match rf_model::effective_align(n, &s) {
-                    StrokeAlign::Inside => overlay(&band, &shape, OverlayRule::Intersect),
-                    StrokeAlign::Outside => overlay(&band, &shape, OverlayRule::Difference),
-                    StrokeAlign::Center => band,
-                };
-                if !kept.is_empty() {
-                    outlines.push((to_path(&kept), s.paint));
+                    StrokeAlign::Inside => overlay(&band, &shape, BinaryOp::Intersection),
+                    StrokeAlign::Outside => overlay(&band, &shape, BinaryOp::Difference),
+                    StrokeAlign::Center => Some(band),
+                }
+                .ok_or(ShapeError::Unavailable)?;
+                if !kept.elements().is_empty() {
+                    outlines.push((kept, s.paint));
                 }
             }
             jobs.push((id, outlines, n.fills.is_empty()));
@@ -345,9 +310,15 @@ impl Editor {
         let mut ops = Vec::new();
         let mut made = Vec::new();
         for (id, outlines, remove) in jobs {
-            let Some(parent) = self.doc.get(id).and_then(|n| n.parent) else { continue };
-            let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else { continue };
-            let Some(mut index) = self.doc.children(parent).iter().position(|c| *c == id) else { continue };
+            let Some(parent) = self.doc.get(id).and_then(|n| n.parent) else {
+                continue;
+            };
+            let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else {
+                continue;
+            };
+            let Some(mut index) = self.doc.children(parent).iter().position(|c| *c == id) else {
+                continue;
+            };
             let name = self.doc.get(id).map_or_else(String::new, |n| n.name.clone());
             let old_strokes = self.doc.get(id).map_or_else(Vec::new, |n| n.strokes.clone());
             for (world, paint) in outlines {

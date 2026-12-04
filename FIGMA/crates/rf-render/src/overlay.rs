@@ -1,5 +1,6 @@
 //! Editor overlay: selection outline and handles, marquee, in-progress shape, ruler guides,
-//! layout grids, snapping lines and Alt distance measurements. Never part of an export.
+//! layout grids, snapping lines, Alt distance measurements and Inspect mode's hover outline
+//! and spacing bands. Never part of an export.
 //!
 //! Inputs are in world space; everything is drawn in screen space so line widths and
 //! handle sizes stay constant at any zoom.
@@ -23,6 +24,8 @@ pub const GUIDE_ACTIVE: Color = Color::from_rgba8(255, 140, 0, 255);
 pub const SNAP_COLOR: Color = Color::from_rgba8(255, 0, 170, 255);
 /// Alt distance measurements.
 pub const MEASURE_COLOR: Color = Color::from_rgba8(242, 72, 34, 255);
+/// Inspect mode's padding and gap bands.
+const SPACING_FILL: Color = Color::from_rgba8(242, 72, 34, 56);
 /// Half-length of the end ticks on gap and measurement lines, screen pixels.
 const TICK_PX: f64 = 3.0;
 /// Guides are drawn this far either side of the origin, screen pixels (past any window).
@@ -71,6 +74,10 @@ pub struct Overlay {
     pub measures: Vec<Line>,
     /// The pen's path in progress or vector edit mode's points.
     pub vector: Option<crate::vector_overlay::VectorMarks>,
+    /// Inspect mode: the hovered layer's outline.
+    pub hover: Option<Rect>,
+    /// Inspect mode: an auto-layout frame's padding and gaps, as translucent bands.
+    pub spacing: Vec<Rect>,
 }
 
 /// A world segment in screen space; horizontal and vertical ones sit on pixel centres so
@@ -180,6 +187,12 @@ pub fn build_overlay(overlay: &Overlay, view: &Viewport, out: &mut Scene) {
     }
     for l in &overlay.gaps {
         ticked(out, view, *l, SNAP_COLOR);
+    }
+    for r in &overlay.spacing {
+        out.fill(Fill::NonZero, id, SPACING_FILL, None, &view.to_affine().transform_rect_bbox(*r));
+    }
+    if let Some(h) = overlay.hover {
+        out.stroke(&line, id, SELECTION_BLUE, None, &to_screen(view, h));
     }
     for l in &overlay.measures {
         ticked(out, view, *l, MEASURE_COLOR);

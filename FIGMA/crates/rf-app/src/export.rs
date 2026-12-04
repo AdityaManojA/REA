@@ -3,8 +3,9 @@
 //! `rf_io::write_png` wants, so pixels pass through unchanged (proved by the
 //! `offscreen_output_is_straight_alpha` test in rf-render).
 //!
-//! Export settings: nodes carry `ExportSetting`s (PNG, JPG or SVG at a scale, with a file
-//! name suffix); `export_nodes` writes one file per setting.
+//! Export settings: nodes carry `ExportSetting`s (PNG, JPG, SVG or PDF at a scale, with a file
+//! name suffix); `export_nodes` writes one file per setting. A PDF is vector (its scale does
+//! not apply) and reports what it leaves out as warnings.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -112,17 +113,19 @@ pub fn render_nodes(doc: &Document, ids: &[NodeId], scale: f64, backend: Backend
     render_at(&clip, clip.first_page(), scale, backend)
 }
 
-/// File contents for one export setting of `id`.
-pub fn encode_node(doc: &Document, id: NodeId, setting: &ExportSetting, backend: BackendChoice) -> Result<Vec<u8>, String> {
+/// File contents for one export setting of `id`, and what the file leaves out (PDF only;
+/// empty when it is complete).
+pub fn encode_node(doc: &Document, id: NodeId, setting: &ExportSetting, backend: BackendChoice) -> Result<(Vec<u8>, Vec<String>), String> {
     match setting.format {
-        ExportFormat::Svg => rf_io::export_svg(doc, &[id], setting.scale).map(String::into_bytes).map_err(|e| e.to_string()),
+        ExportFormat::Svg => rf_io::export_svg(doc, &[id], setting.scale).map(|s| (s.into_bytes(), Vec::new())).map_err(|e| e.to_string()),
+        ExportFormat::Pdf => rf_io::export_pdf(doc, &[id]).map(|p| (p.bytes, p.warnings)).map_err(|e| e.to_string()),
         ExportFormat::Png | ExportFormat::Jpg => {
             let img = render_nodes(doc, &[id], setting.scale, backend).map_err(|e| e.to_string())?;
             let enc = match setting.format {
                 ExportFormat::Jpg => rf_io::encode_jpeg(img.width, img.height, &img.rgba, 90),
                 _ => rf_io::encode_png(img.width, img.height, &img.rgba),
             };
-            enc.map_err(|e| e.to_string())
+            enc.map(|bytes| (bytes, Vec::new())).map_err(|e| e.to_string())
         }
     }
 }
@@ -151,10 +154,20 @@ pub fn nodes_with_settings(doc: &Document) -> Vec<NodeId> {
     all.filter(|id| doc.get(*id).is_some_and(|n| !n.export_settings.is_empty())).collect()
 }
 
+/// What `export_nodes` did.
+#[derive(Debug, Default)]
+pub struct ExportReport {
+    pub written: Vec<PathBuf>,
+    /// One line per file that failed.
+    pub failed: Vec<String>,
+    /// One line per kind of content a file leaves out ("<file>: <what>").
+    pub warnings: Vec<String>,
+}
+
 /// Writes every export setting of every node in `ids` into `folder`; names used twice get
-/// " 2", " 3"… Returns the files written and one line per failure.
-pub fn export_nodes(doc: &Document, ids: &[NodeId], folder: &Path, backend: BackendChoice) -> (Vec<PathBuf>, Vec<String>) {
-    let (mut written, mut failed) = (Vec::new(), Vec::new());
+/// " 2", " 3"…
+pub fn export_nodes(doc: &Document, ids: &[NodeId], folder: &Path, backend: BackendChoice) -> ExportReport {
+    let mut report = ExportReport::default();
     let mut used = std::collections::HashSet::new();
     for &id in ids {
         let Some(n) = doc.get(id) else { continue };
@@ -167,13 +180,18 @@ pub fn export_nodes(doc: &Document, ids: &[NodeId], folder: &Path, backend: Back
                 k += 1;
             }
             let path = folder.join(&name);
-            match encode_node(doc, id, setting, backend).and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string())) {
-                Ok(()) => written.push(path),
-                Err(e) => failed.push(format!("{name}: {e}")),
+            let written = encode_node(doc, id, setting, backend)
+                .and_then(|(bytes, warnings)| std::fs::write(&path, bytes).map(|()| warnings).map_err(|e| e.to_string()));
+            match written {
+                Ok(warnings) => {
+                    report.written.push(path);
+                    report.warnings.extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
+                }
+                Err(e) => report.failed.push(format!("{name}: {e}")),
             }
         }
     }
-    (written, failed)
+    report
 }
 
 #[cfg(test)]

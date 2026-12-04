@@ -19,6 +19,7 @@ mod clip;
 mod export;
 mod files;
 mod import;
+mod inspect;
 mod io_app;
 mod find;
 mod input;
@@ -279,6 +280,9 @@ impl App {
         if !is_text_action(&action) {
             self.input.end_text_edit();
         }
+        if self.refused_in_inspect(&action) {
+            return true;
+        }
         let ed = &mut self.input.editor;
         if !matches!(action, Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture | Action::TextStyle { .. } | Action::LayoutEdit(_)) {
             self.props.end(ed);
@@ -345,6 +349,7 @@ impl App {
             Action::VariableEdit(e) => self.input.notice = e.apply(ed).err().map(|e| format!("Variables: {e}")),
             Action::Io(cmd) => return self.run_io(cmd),
             Action::AssistantAccess => return self.toggle_assistant(),
+            Action::Inspect(cmd) => return self.inspect(cmd),
             Action::Page(cmd) => return self.page_cmd(cmd),
             Action::EndGesture => {
                 let active = self.props.is_active();
@@ -410,6 +415,7 @@ impl App {
             entered: self.input.scope_bounds().map(|b| self.input.view.to_affine().transform_rect_bbox(b)),
             marks,
             assistant: self.assistant.indicator(),
+            inspect: self.input.inspect,
         };
         gui.ime_caret = self.input.text_caret_rect();
         let (frame, repaint) = gui.run(window, &model);
@@ -668,6 +674,10 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                 self.input.wheel(d, self.modifiers.control_key())
             }
             WindowEvent::PinchGesture { delta, .. } if self.route(Routed::Wheel) => self.input.pinch(delta),
+            WindowEvent::DroppedFile(_) if self.input.inspect => {
+                self.input.notice = Some(input::READ_ONLY.into());
+                true
+            }
             WindowEvent::DroppedFile(path) => {
                 self.drop_file(path);
                 false

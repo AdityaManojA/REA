@@ -13,10 +13,11 @@ in its first release, running fully offline.
 - **Text**: on-canvas editing with mixed styles, nine bundled open-licensed font families plus system fonts
 - **Appearance**: multiple fills and strokes, gradients, image fills, blend modes, stroke options and arrowheads
 - **Effects**: drop shadow, inner shadow, layer blur (background blur stored, not drawn yet)
-- **Booleans**: union, subtract, intersect, exclude; flatten and outline stroke
+- **Booleans**: union, subtract, intersect, exclude on the exact curves; flatten and outline stroke
 - **Auto layout**: direction, wrap, gap, padding, alignment, hug / fill / fixed, min / max
 - **Reuse**: components and instances with overrides, paint / text / effect styles, variables with modes
-- **Files**: native `.rf`, PNG / JPG / SVG export, SVG and image import
+- **Files**: native `.rf`, PNG / JPG / SVG / PDF export (PDF with selectable text), SVG and image import
+- **Inspect mode** (Shift+D): read-only canvas with distances on hover, sizes, colours, typography and CSS for each layer; HTML and CSS export for a frame; assets list; annotations, dev links and a ready-for-handoff mark
 - **MCP server**: create and edit designs from Claude or any MCP client, headless or live in the app
 - **GPU rendering**: wgpu + vello
 
@@ -36,8 +37,8 @@ in its first release, running fully offline.
 
 ## Status
 
-822 tests passing, CI green on Ubuntu and Windows. Waves 1 to 4 of [the roadmap](ROADMAP.md)
-are done; wave 5 (exact booleans, PDF export, inspect and code export) is next.
+865 tests passing, CI green on Ubuntu and Windows. Waves 1 to 5 of [the roadmap](ROADMAP.md)
+are done; wave 6 (prototyping) is next.
 
 ## Interface in detail
 
@@ -124,6 +125,7 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Arrow keys (Shift = ×10) | Nudge 1 world unit |
 | Move, resize, draw (hold Ctrl = no snapping) | Snap edges and centres to siblings, the parent frame, guides and its layout grid within 5 px (magenta lines; equal gaps in a row or column show their size), then to whole units |
 | Alt + hover with a selection | Red distances to the hovered layer or the parent frame |
+| Shift+D; Inspect (top bar) | Inspect mode for developers: the canvas only selects, hovers, zooms and pans (edits are refused with a note); hovering shows distances to the selection and an auto-layout frame's padding and gaps; the right panel shows size, position in the frame around the layer, auto layout, colours (hex / RGB / HSL) with their styles and variables, typography, effects and the CSS (px or rem, Copy), annotations and dev links (add, edit, remove), Ready for handoff on top-level frames (Changed after later edits), an Assets list (export settings, SVG icons, image files) and Export code… (HTML + CSS folder). Copy as CSS: Edit menu |
 | Shift+R; drag out of a ruler; Ctrl+; ; Ctrl+' | Rulers (zero = the selection's artboard); a guide (drag it back or Delete when clicked to remove); show guides; show layout grids. View menu: these and snapping |
 | `1`–`9`, `0` | Layer opacity 10%–90%, 100% (fill colours: swatches in the Fill section) |
 | Middle drag, Space + drag | Pan (Space takes priority over tools) |

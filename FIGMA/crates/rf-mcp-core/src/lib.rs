@@ -11,6 +11,7 @@
 mod components;
 mod dispatch;
 mod effects;
+mod inspect;
 mod layout;
 mod pages;
 mod paints;
@@ -49,6 +50,7 @@ pub use styles::{
     StylesOut, TextStyleIo, UpdateStyleParams,
 };
 pub use layout::{CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo};
+pub use inspect::{AnnotationIo, CodeOut, CssUnitIo, ColorFormatIo, DevLinkIo, ExportCodeParams, HandoffIn, HandoffOut, InspectOut, InspectParams, ReadyIo};
 pub use text_runs::TextRun;
 pub use types::*;
 
@@ -854,6 +856,7 @@ impl Ctx<'_> {
             overrides: components::overrides_out(n),
             layout: n.layout.as_ref().map(layout::layout_out),
             item: layout::item_out(&*self.ed, id),
+            handoff: inspect::handoff_out(doc, n),
         })
     }
 
@@ -1097,10 +1100,10 @@ impl Ctx<'_> {
             || p.layout.is_some()
             || p.item.is_some()
             || text.is_some();
-        if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() {
+        if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() && p.handoff.is_none() {
             return err(
                 "nothing to update",
-                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item",
+                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff",
             );
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
@@ -1192,6 +1195,9 @@ impl Ctx<'_> {
                 s.ed.rename(id, n);
             }
             layout::apply(s.ed, id, p.layout.as_ref().map(Option::as_ref), p.item.as_ref())?;
+            if let Some(h) = &p.handoff {
+                inspect::apply_handoff(s.ed, id, h)?;
+            }
             if let Some(v) = p.visible {
                 s.ed.set_visible(id, v);
             }
@@ -1434,7 +1440,7 @@ impl Ctx<'_> {
         let (rgba, w, h, scale) = self.host.render_rgba(self.ed.doc(), self.ed.current_page(), bounds, scale, render::EXPORT_MAX_SIDE)?;
         rf_io::write_png(&target, w, h, &rgba)
             .map_err(|e| ToolError::new(format!("could not write the PNG: {e}"), "check the folder exists and is writable"))?;
-        Ok(Exported { path: target.display().to_string(), width: w, height: h, scale: round3(scale) })
+        Ok(Exported { path: target.display().to_string(), width: w, height: h, scale: round3(scale), warnings: Vec::new() })
     }
 
     /// `fills_param` after storing the images named by `image_path` (files inside the
@@ -1492,12 +1498,13 @@ impl Ctx<'_> {
         })
     }
 
-    /// Exports nodes (or the whole document) as PNG, JPG or SVG into the document's folder.
+    /// Exports nodes (or the whole document) as PNG, JPG, SVG or PDF into the document's folder.
     pub fn export(&mut self, p: &ExportParams) -> ToolResult<Exported> {
         let ext = match p.format {
             ExportFormatIn::Png => "png",
             ExportFormatIn::Jpg => "jpg",
             ExportFormatIn::Svg => "svg",
+            ExportFormatIn::Pdf => "pdf",
         };
         let target = render::resolve_output_path(&self.dir()?, &p.path, ext)?;
         let scale = check_range("scale", p.scale.unwrap_or(1.0), 0.01, 8.0)?;
@@ -1513,7 +1520,13 @@ impl Ctx<'_> {
             let tops = if ids.is_empty() { self.doc().children(self.ed.current_page()).to_vec() } else { ids.clone() };
             let svg = rf_io::export_svg(self.doc(), &tops, scale).map_err(|e| ToolError::new(format!("{e}"), "pass visible nodes"))?;
             write(svg.as_bytes())?;
-            return Ok(Exported { path: target.display().to_string(), width: 0, height: 0, scale: round3(scale) });
+            return Ok(Exported { path: target.display().to_string(), width: 0, height: 0, scale: round3(scale), warnings: Vec::new() });
+        }
+        if p.format == ExportFormatIn::Pdf {
+            let pdf = if ids.is_empty() { rf_io::export_pdf_page(self.doc(), self.ed.current_page()) } else { rf_io::export_pdf(self.doc(), &ids) }
+                .map_err(|e| ToolError::new(format!("{e}"), "pass visible nodes"))?;
+            write(&pdf.bytes)?;
+            return Ok(Exported { path: target.display().to_string(), width: 0, height: 0, scale: round3(scale), warnings: pdf.warnings });
         }
         let isolated;
         let doc = if ids.is_empty() {
@@ -1535,7 +1548,7 @@ impl Ctx<'_> {
         }
         .map_err(|e| ToolError::new(format!("encoding failed: {e}"), "retry with a smaller scale"))?;
         write(&bytes)?;
-        Ok(Exported { path: target.display().to_string(), width: w, height: h, scale: round3(used) })
+        Ok(Exported { path: target.display().to_string(), width: w, height: h, scale: round3(used), warnings: Vec::new() })
     }
 
     // ---- batch ----

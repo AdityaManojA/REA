@@ -244,10 +244,11 @@ pub enum ExportFormat {
     Png,
     Jpg,
     Svg,
+    Pdf,
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 3] = [ExportFormat::Png, ExportFormat::Jpg, ExportFormat::Svg];
+    pub const ALL: [ExportFormat; 4] = [ExportFormat::Png, ExportFormat::Jpg, ExportFormat::Svg, ExportFormat::Pdf];
 
     /// File extension ("png").
     pub fn ext(self) -> &'static str {
@@ -255,6 +256,7 @@ impl ExportFormat {
             ExportFormat::Png => "png",
             ExportFormat::Jpg => "jpg",
             ExportFormat::Svg => "svg",
+            ExportFormat::Pdf => "pdf",
         }
     }
 
@@ -263,6 +265,7 @@ impl ExportFormat {
             ExportFormat::Png => "PNG",
             ExportFormat::Jpg => "JPG",
             ExportFormat::Svg => "SVG",
+            ExportFormat::Pdf => "PDF",
         }
     }
 }
@@ -405,6 +408,18 @@ mod tests {
         assert_eq!(p(ImageScaleMode::Fit) * kurbo::Point::new(10.0, 10.0), kurbo::Point::new(150.0, 100.0));
         assert_eq!(p(ImageScaleMode::Tile) * kurbo::Point::new(10.0, 10.0), kurbo::Point::new(10.0, 10.0));
         assert_eq!(p(ImageScaleMode::Crop) * kurbo::Point::new(10.0, 10.0), kurbo::Point::new(200.0, 100.0));
+    }
+
+    #[test]
+    fn pdf_is_an_export_format_and_old_settings_still_load() {
+        assert!(ExportFormat::ALL.contains(&ExportFormat::Pdf));
+        assert_eq!((ExportFormat::Pdf.ext(), ExportFormat::Pdf.name()), ("pdf", "PDF"));
+        for f in ExportFormat::ALL {
+            let json = serde_json::to_string(&ExportSetting::new(f, 2.0)).unwrap();
+            assert_eq!(serde_json::from_str::<ExportSetting>(&json).unwrap().format, f);
+        }
+        let old = r#"{"format":"Svg","scale":1.0}"#;
+        assert_eq!(serde_json::from_str::<ExportSetting>(old).unwrap().format, ExportFormat::Svg);
     }
 
     #[test]
