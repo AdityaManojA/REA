@@ -14,14 +14,17 @@ use rf_scene::world_transform;
 use crate::css::{
     css_ident, image_file_name, root_block, rule, CssNames, CssUnit, Cx, Decl, Place, Shape,
 };
+use crate::react_out::{component_name, tailwind};
 use crate::{bad, IoError};
 
 /// A frame exported as a small web page.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CodeExport {
-    /// `index.html`.
+    /// The main file's name: `index.html`, or `<Component>.jsx` for React + Tailwind.
+    pub main_file: String,
+    /// The main file's text: the page (HTML) or the component (React).
     pub html: String,
-    /// `styles.css`.
+    /// `styles.css`; for React only the `:root` custom properties (empty: no file).
     pub css: String,
     /// Files under `assets/`: (path relative to the export folder, contents).
     pub assets: Vec<(String, Vec<u8>)>,
@@ -31,6 +34,15 @@ pub struct CodeExport {
 
 /// Exports node `id` (usually a frame) and its visible subtree.
 pub fn export_code(doc: &Document, id: NodeId, unit: CssUnit) -> Result<CodeExport, IoError> {
+    export(doc, id, unit, false)
+}
+
+/// Like [`export_code`], but as a React function component styled with Tailwind classes.
+pub fn export_react(doc: &Document, id: NodeId, unit: CssUnit) -> Result<CodeExport, IoError> {
+    export(doc, id, unit, true)
+}
+
+fn export(doc: &Document, id: NodeId, unit: CssUnit, react: bool) -> Result<CodeExport, IoError> {
     let n = doc
         .get(id)
         .filter(|n| n.kind != NodeKind::Page && id != doc.root())
@@ -45,8 +57,12 @@ pub fn export_code(doc: &Document, id: NodeId, unit: CssUnit) -> Result<CodeExpo
         rules: String::new(),
         classes: Vec::new(),
         assets: Vec::new(),
+        react,
     };
     w.cx.assets = "assets/";
+    if react {
+        return Ok(w.component(id, &n.name));
+    }
     w.element(id, Place::Root, 2);
     let title = escape(&n.name);
     let mut html =
@@ -70,6 +86,7 @@ pub fn export_code(doc: &Document, id: NodeId, unit: CssUnit) -> Result<CodeExpo
     css.push_str("* {\n  box-sizing: border-box;\n  margin: 0;\n}\n\n");
     css.push_str(&w.rules);
     Ok(CodeExport {
+        main_file: "index.html".into(),
         html,
         css,
         assets: w.assets,
@@ -80,10 +97,10 @@ pub fn export_code(doc: &Document, id: NodeId, unit: CssUnit) -> Result<CodeExpo
 /// Writes `index.html`, `styles.css` and the assets into `folder` (created if missing).
 /// Returns the files written.
 pub fn write_code_export(e: &CodeExport, folder: &Path) -> Result<Vec<PathBuf>, IoError> {
-    let mut files = vec![
-        (folder.join("index.html"), e.html.as_bytes()),
-        (folder.join("styles.css"), e.css.as_bytes()),
-    ];
+    let mut files = vec![(folder.join(&e.main_file), e.html.as_bytes())];
+    if !e.css.is_empty() {
+        files.push((folder.join("styles.css"), e.css.as_bytes()));
+    }
     for (rel, bytes) in &e.assets {
         files.push((folder.join(rel), bytes.as_slice()));
     }
@@ -107,9 +124,62 @@ struct Writer<'a> {
     rules: String,
     classes: Vec<String>,
     assets: Vec<(String, Vec<u8>)>,
+    /// Write JSX with Tailwind classes instead of HTML with a stylesheet.
+    react: bool,
 }
 
 impl Writer<'_> {
+    /// The element's styling attribute: a class name (its rule goes to the stylesheet), or
+    /// Tailwind classes in React.
+    fn style_attr(&mut self, class: &str, decls: &[Decl]) -> String {
+        if self.react {
+            return format!("className=\"{}\"", escape(&tailwind(decls)));
+        }
+        self.rules.push_str(&rule(&format!(".{class}"), decls));
+        self.rules.push('\n');
+        format!("class=\"{class}\"")
+    }
+
+    /// The end of a childless void tag.
+    fn void(&self) -> &'static str {
+        if self.react {
+            " />"
+        } else {
+            ">"
+        }
+    }
+
+    /// The React component for `id`: its tree as JSX in a function component.
+    fn component(&mut self, id: NodeId, name: &str) -> CodeExport {
+        self.element(id, Place::Root, 3);
+        let comp = component_name(name);
+        let mut css = String::new();
+        css.push_str(&root_block(&self.cx.vars));
+        let mut jsx = String::new();
+        if !self.cx.notes.is_empty() {
+            jsx.push_str("// Exported by rf. Not exported as designed:\n");
+            for note in &self.cx.notes {
+                let _ = writeln!(jsx, "// - {}", note.replace('\n', " "));
+            }
+            jsx.push('\n');
+        }
+        if !css.is_empty() {
+            jsx.push_str("import \"./styles.css\";\n\n");
+        }
+        let _ = write!(
+            jsx,
+            "export default function {comp}() {{\n  return (\n{}  );\n}}\n",
+            self.body
+        );
+        CodeExport {
+            main_file: format!("{comp}.jsx"),
+            html: jsx,
+            css,
+            assets: std::mem::take(&mut self.assets),
+            notes: std::mem::take(&mut self.cx.notes),
+        }
+    }
+
     /// A class name from the layer's name (or kind), unique in the export.
     fn class(&mut self, id: NodeId) -> String {
         let n = self.cx.doc.get(id).expect("exported nodes exist");
@@ -149,13 +219,15 @@ impl Writer<'_> {
         }
         let mut decls = self.cx.element(id, place, shape);
         if shape == Shape::Text {
-            let content = match &n.props {
+            let mut content = match &n.props {
                 rf_model::NodeProps::Text(t) => escape(&t.content),
                 _ => String::new(),
             };
-            let _ = writeln!(self.body, "{pad}<p class=\"{class}\">{content}</p>");
-            self.rules.push_str(&rule(&format!(".{class}"), &decls));
-            self.rules.push('\n');
+            if self.react {
+                content = content.replace('{', "&#123;").replace('}', "&#125;");
+            }
+            let attr = self.style_attr(&class, &decls);
+            let _ = writeln!(self.body, "{pad}<p {attr}>{content}</p>");
             return;
         }
         // A childless layer showing just one image: an <img>.
@@ -187,13 +259,13 @@ impl Writer<'_> {
                     value: fit.into(),
                 };
             }
+            let attr = self.style_attr(&class, &decls);
+            let end = self.void();
             let _ = writeln!(
                 self.body,
-                "{pad}<img class=\"{class}\" src=\"assets/{file}\" alt=\"{}\">",
+                "{pad}<img {attr} src=\"assets/{file}\" alt=\"{}\"{end}",
                 escape(&n.name)
             );
-            self.rules.push_str(&rule(&format!(".{class}"), &decls));
-            self.rules.push('\n');
             return;
         }
         for ip in n
@@ -236,13 +308,12 @@ impl Writer<'_> {
                 },
             );
         }
-        self.rules.push_str(&rule(&format!(".{class}"), &decls));
-        self.rules.push('\n');
+        let attr = self.style_attr(&class, &decls);
         if kids.is_empty() {
-            let _ = writeln!(self.body, "{pad}<div class=\"{class}\"></div>");
+            let _ = writeln!(self.body, "{pad}<div {attr}></div>");
             return;
         }
-        let _ = writeln!(self.body, "{pad}<div class=\"{class}\">");
+        let _ = writeln!(self.body, "{pad}<div {attr}>");
         for (c, p) in kids {
             self.element(c, p, depth + 1);
         }
@@ -309,14 +380,14 @@ impl Writer<'_> {
             }
         }
         let file = format!("assets/{class}.svg");
+        let attr = self.style_attr(class, &decls);
+        let end = self.void();
         let _ = writeln!(
             self.body,
-            "{pad}<img class=\"{class}\" src=\"{file}\" alt=\"{}\">",
+            "{pad}<img {attr} src=\"{file}\" alt=\"{}\"{end}",
             escape(&n.name)
         );
         self.add_asset(file, svg.into_bytes());
-        self.rules.push_str(&rule(&format!(".{class}"), &decls));
-        self.rules.push('\n');
     }
 }
 

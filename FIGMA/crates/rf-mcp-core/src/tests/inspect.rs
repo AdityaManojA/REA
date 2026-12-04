@@ -114,6 +114,11 @@ fn export_code_returns_and_writes_the_page() {
     for bad in ["../out", "/tmp", "missing"] {
         call_err(&mut s, "export_code", json!({"id":ab,"folder":bad}));
     }
+    // React + Tailwind: JSX in `html`, a component file written.
+    let r = call(&mut s, "export_code", json!({"id":ab,"format":"react","folder":"web"}));
+    let jsx = r["html"].as_str().unwrap();
+    assert!(jsx.contains("export default function Artboard()") && jsx.contains("className=\""), "{jsx}");
+    assert!(dir.join("web/Artboard.jsx").exists());
 }
 
 #[test]

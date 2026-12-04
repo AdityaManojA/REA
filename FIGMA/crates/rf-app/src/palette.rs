@@ -104,6 +104,7 @@ pub fn commands() -> Vec<Command> {
         c("edit.copy_svg", "Copy as SVG", "", Selection, A::Io(IoCmd::CopyAsSvg)),
         c("edit.copy_css", "Copy as CSS", "", Selection, A::Inspect(InspectCmd::CopyCss(rf_io::CssUnit::Px))),
         c("file.export_code", "Export code (HTML + CSS)…", "", Selection, A::Inspect(InspectCmd::ExportCode(rf_io::CssUnit::Px))),
+        c("file.export_react", "Export code (React + Tailwind)…", "", Selection, A::Inspect(InspectCmd::ExportReact(rf_io::CssUnit::Px))),
         c("edit.undo", "Undo", "Ctrl+Z", CanUndo, A::Undo),
         c("edit.redo", "Redo", "Ctrl+Shift+Z", CanRedo, A::Redo),
         c("edit.cut", "Cut", "Ctrl+X", Selection, A::Command(AppCommand::Cut)),

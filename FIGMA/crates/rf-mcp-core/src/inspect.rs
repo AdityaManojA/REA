@@ -27,7 +27,17 @@ const EXPORT_CODE: &str = "Export a frame (id) as a small web page: index.html (
     vector shapes as SVG images, auto layout as flexbox, other children absolutely positioned) and styles.css (unit px | rem). \
     Returns the HTML, the CSS, the asset file names and notes on what was not exported as designed (masks, mixed text styles, ...). \
     folder: optional, an existing folder relative to the document's folder (\".\" for the folder itself) to write index.html, \
-    styles.css and assets/ into.";
+    styles.css and assets/ into. format: html (default) | react (a <Name>.jsx function component with Tailwind classes; \
+    html holds the JSX, css only the :root variables, empty when none).";
+
+/// What `export_code` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeFormatIo {
+    #[default]
+    Html,
+    React,
+}
 
 /// Lengths in CSS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -65,6 +75,7 @@ pub struct ExportCodeParams {
     pub id: String,
     pub unit: Option<CssUnitIo>,
     pub root_font_size: Option<f64>,
+    pub format: Option<CodeFormatIo>,
     /// Existing folder relative to the document's folder to write the files into.
     pub folder: Option<String>,
 }
@@ -402,7 +413,11 @@ impl Ctx<'_> {
     pub fn export_code(&self, p: &ExportCodeParams) -> ToolResult<CodeOut> {
         let id = self.node(&p.id, false)?;
         let unit = unit_of(p.unit, p.root_font_size)?;
-        let e = rf_io::export_code(self.doc(), id, unit)
+        let export = match p.format.unwrap_or_default() {
+            CodeFormatIo::Html => rf_io::export_code,
+            CodeFormatIo::React => rf_io::export_react,
+        };
+        let e = export(self.doc(), id, unit)
             .map_err(|e| ToolError::new(e.to_string(), "pass a visible frame or layer"))?;
         let mut written = Vec::new();
         if let Some(folder) = &p.folder {
@@ -413,7 +428,7 @@ impl Ctx<'_> {
                 "html",
             )?;
             let target = index.parent().unwrap_or(&dir).to_path_buf();
-            for rel in ["styles.css", "assets"]
+            for rel in [e.main_file.as_str(), "styles.css", "assets"]
                 .into_iter()
                 .map(str::to_string)
                 .chain(e.assets.iter().map(|a| a.0.clone()))

@@ -237,6 +237,7 @@ impl Presenter {
     fn collect_links(&mut self) {
         for l in self.player.take_links() {
             if !self.links.contains(&l) {
+                crate::files::open_url(&l);
                 self.links.push(l);
             }
         }

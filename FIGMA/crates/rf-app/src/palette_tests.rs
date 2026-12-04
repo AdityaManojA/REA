@@ -139,7 +139,7 @@ fn table_covers_every_command() {
     wanted.push(Action::Present);
     // Inspect: the mode and the selection's code; per-node handoff edits and assets are panel controls.
     use crate::inspect::InspectCmd;
-    for i in [InspectCmd::Toggle, InspectCmd::CopyCss(rf_io::CssUnit::Px), InspectCmd::ExportCode(rf_io::CssUnit::Px)] {
+    for i in [InspectCmd::Toggle, InspectCmd::CopyCss(rf_io::CssUnit::Px), InspectCmd::ExportCode(rf_io::CssUnit::Px), InspectCmd::ExportReact(rf_io::CssUnit::Px)] {
         wanted.push(Action::Inspect(i));
     }
     for a in &wanted {
@@ -147,7 +147,7 @@ fn table_covers_every_command() {
         let command = match a {
             Action::File(_) | Action::Undo | Action::Redo | Action::Tool(_) | Action::ZoomOut | Action::ZoomIn | Action::Zoom100 | Action::Fit => true,
             Action::Edit(_) | Action::Command(_) | Action::View(_) | Action::Panel(_) | Action::AssistantAccess | Action::Present => true,
-            Action::Inspect(i) => matches!(i, InspectCmd::Toggle | InspectCmd::CopyCss(_) | InspectCmd::ExportCode(_)),
+            Action::Inspect(i) => matches!(i, InspectCmd::Toggle | InspectCmd::CopyCss(_) | InspectCmd::ExportCode(_) | InspectCmd::ExportReact(_)),
             Action::Page(p) => !matches!(p, PageCmd::Go(_) | PageCmd::Duplicate(Some(_)) | PageCmd::Delete(Some(_)) | PageCmd::Move(Some(_), _)),
             Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
             Action::Select { .. } | Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Rename { .. } => false,

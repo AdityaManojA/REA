@@ -625,8 +625,9 @@ pub use svg_out::export_svg;
 // Wave 5: CSS for one node and HTML + CSS export of a frame.
 mod css;
 mod html_out;
+mod react_out;
 pub use css::{css_color, css_ident, format_color, image_file_name, node_css, ColorFormat, CssNames, CssUnit, Decl, NodeCss};
-pub use html_out::{export_code, write_code_export, CodeExport};
+pub use html_out::{export_code, export_react, write_code_export, CodeExport};
 pub use pdf_out::{export_pdf, export_pdf_page, PdfExport};
 
 #[cfg(test)]
