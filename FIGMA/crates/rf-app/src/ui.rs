@@ -666,8 +666,12 @@ fn shape_section(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
     if s.arc_start != Value::None {
         // Start in degrees; sweep and ratio in percent, as Figma shows them.
         ui.horizontal_wrapped(|ui| {
-            let fields = [("Start", s.arc_start, 1.0), ("Sweep", s.arc_sweep.map(|v| v / 3.6), 0.5), ("Ratio", s.arc_ratio.map(|v| v * 100.0), 0.5)];
-            for (i, (label, value, speed)) in fields.into_iter().enumerate() {
+            let fields = [
+                ("start", "Start°", s.arc_start, 1.0),
+                ("sweep", "Sweep %", s.arc_sweep.map(|v| v / 3.6), 0.5),
+                ("ratio", "Ratio %", s.arc_ratio.map(|v| v * 100.0), 0.5),
+            ];
+            for (i, (key, label, value, speed)) in fields.into_iter().enumerate() {
                 let edit = move |v: f64| match i {
                     0 => PaintEdit::EllipseArc(Some(v), None, None),
                     1 => PaintEdit::EllipseArc(None, Some(v * 3.6), None),
@@ -678,9 +682,9 @@ fn shape_section(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
                     Value::Same(v) => (v, false),
                     _ => (0.0, true),
                 };
-                let min = if label == "Start" { f64::MIN } else { 0.0 };
+                let min = if i == 0 { f64::MIN } else { 0.0 };
                 let r = number_with_rect(ui, v, mixed, speed, min, |v, dragging| Action::Paint { edit: edit(v), dragging }, out);
-                test_rect(ui, &format!("arc {}", label.to_lowercase()), r);
+                test_rect(ui, &format!("arc {key}"), r);
             }
         });
     }
