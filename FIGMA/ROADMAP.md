@@ -3,8 +3,9 @@
 Goal for the first release: cover almost all of Figma Design's single-user editing
 features, plus developer handoff (inspect and code export), running fully offline.
 
-Out of scope: community, real-time collaboration, comments, cloud libraries, accounts,
-AI features, FigJam, Slides.
+Out of scope: community, cloud collaboration, comments, cloud libraries, accounts,
+FigJam, Slides. Waves 11–13 go past the first release: local libraries, a browser build
+and collaboration over a local network.
 
 Status key: **Done**, **In progress**, **Planned**. Effort: S (≤ 2 days), M (≤ 2 weeks),
 L (> 2 weeks) for one developer; estimates, not commitments.
@@ -107,7 +108,24 @@ Done 2026-12-05.
 | Interactive components (instances play their variant's interactions) | S | Planned |
 | Set variable, set variable mode, conditionals with expressions | M | Planned |
 
-## Wave 7 — depth on waves 3 and 4
+## Wave 7 — assistant panel
+
+An assistant inside rf that edits the open document through the same tools the MCP server
+offers, so anything it does is one undo step and shows live. Free by default: it runs open
+models locally through Ollama (no account, works offline); your own API key for a hosted
+model (e.g. Claude) is optional. Nothing leaves the machine unless a hosted model is chosen.
+
+| Feature | Effort | Status |
+|---|---|---|
+| Chat panel beside the canvas: ask for changes in plain words; it plans, calls rf's tools in-process and reports what changed; stop button; every turn one undo step | M | Planned |
+| Model settings: local (Ollama; detects installed models, recommends one that can call tools) or a hosted model with your own key, stored in the OS keychain | S | Planned |
+| Context it sees: the selection, the page tree, styles, variables and components (summaries, not the whole file), and on request a rendered image of the selection | S | Planned |
+| Quick actions on the selection: rename layers sensibly, turn into auto layout, make responsive, generate placeholder copy, suggest a colour palette, check contrast | M | Planned |
+| Generate from a description or a screenshot: frames with auto layout, using the document's own styles, variables and components | L | Planned |
+| Explain and inspect: answers questions about the design ("what's inconsistent here?", "which colours aren't from styles?") | S | Planned |
+| Safety: shows each tool call; asks before deleting many layers or editing other pages; never touches files outside the document | S | Planned |
+
+## Wave 8 — depth on waves 3 and 4
 
 | Feature | Effort | Status |
 |---|---|---|
@@ -122,8 +140,9 @@ Done 2026-12-05.
 | Background blur drawn (stored today, not drawn) | M | Planned |
 | Arcs, pies and donuts on ellipses (from wave 1) | S | Planned |
 | PDF export: shadows and blur as images; dev links open in the browser on click (from wave 5) | S | Planned |
+| Code export as React components with Tailwind classes (next to HTML + CSS) | M | Planned |
 
-## Wave 8 — interchange
+## Wave 9 — interchange
 
 | Feature | Effort | Status | Reference |
 |---|---|---|---|
@@ -140,7 +159,7 @@ from the REA desktop-shell analysis; no Figma code, schema files or docs copied;
 used in rf's name or branding, with a "not affiliated with Figma, Inc." note beside the
 feature. Expect the format to change without notice.
 
-## Wave 9 — polish before release
+## Wave 10 — polish before release
 
 | Feature | Effort | Status | Reference |
 |---|---|---|---|
@@ -153,6 +172,33 @@ feature. Expect the format to change without notice.
 | Keyboard access and screen readers | M | Planned | AccessKit |
 | Print | S | Planned | `craft-print` |
 | One command registry shared by menus, shortcuts, the quick-actions palette and MCP, so every UI action is scriptable | M | Planned | FigCraft `crates/engine` |
+| Icons and UI kits panel: open-licensed icon sets (Lucide, ISC; Phosphor, MIT), searchable, placed as editable vectors | M | Planned | Licences checked against `about.toml` before bundling |
+| Accessibility checks: text contrast (WCAG AA / AAA) in Inspect mode; colour-blindness preview of the canvas | S | Planned | |
+| Auto-save and crash recovery: periodic background saves, restore offered after a crash | S | Planned | `craft-atomic` |
+
+## Wave 11 — reuse across files and media
+
+| Feature | Effort | Status |
+|---|---|---|
+| Local libraries: publish components, styles and variables from one `.rf` file, use them in others, update notices when the library changes | L | Planned |
+| Image editing on image fills: crop, exposure, contrast, saturation, temperature, filters | M | Planned |
+| Prototype recording: play a flow and save it as MP4 or GIF | M | Planned |
+| Scripts panel: save, name and rerun MCP batches ("rename layers", "12-column grid") | S | Planned |
+
+## Wave 12 — performance and platforms
+
+| Feature | Effort | Status |
+|---|---|---|
+| Large files: benchmark at 10,000+ layers; culling, cached layers and tiled rendering so editing stays smooth | M | Planned |
+| macOS and Linux builds: packages, signing, CI release jobs | M | Planned |
+| rf in the browser: a WebAssembly build on WebGPU (files through the browser's file access) | L | Planned |
+
+## Wave 13 — bigger bets
+
+| Feature | Effort | Status |
+|---|---|---|
+| Code to design: import an HTML page or a React component as editable frames and auto layout | L | Planned |
+| Collaboration over a local network: two or more people editing one file, no server or account | L | Planned |
 
 ## Lowest priority
 
@@ -182,5 +228,5 @@ documentation, one case per documented rule; a generated menu-coverage checklist
 
 - Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
 - Boolean operations use `linesweeper` directly on the Bezier outlines, so results keep the inputs' curves (cut where they cross) instead of refitted polylines.
-- Prototyping (wave 6) is the largest remaining piece: a presenter, an animation engine and a model for interactions.
+- Prototyping (wave 6) and the assistant panel (wave 7) are the largest remaining pieces. Local models vary in how well they call tools, so the assistant must check every result and the recommended model must be tested on real edits.
 - `.fig` is an unstable internal format; the importer will need upkeep when Figma changes it.
