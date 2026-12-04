@@ -73,7 +73,16 @@ pub fn build_page_scene_with(doc: &Document, page: NodeId, view: &Viewport, text
     effects::begin();
     if let Some(root) = doc.get(page) {
         let base = view.to_affine() * rf_scene::world_transform(doc, page).unwrap_or(Affine::IDENTITY);
+        // A background blur replaces what lies behind it, so the page is drawn into a layer of
+        // its own: what it erases is the page's drawing, never the colour under it.
+        let backdrop = effects::any_background_blur(doc, &root.children);
+        if backdrop {
+            out.push_layer(Fill::NonZero, vello::peniko::Mix::Normal, 1.0, Affine::IDENTITY, &LAYER_CLIP);
+        }
         draw_tree(doc, &root.children, base, None, text, out);
+        if backdrop {
+            out.pop_layer();
+        }
     }
     text.sweep_cache();
     image::sweep();
@@ -85,11 +94,28 @@ pub fn build_page_scene_with(doc: &Document, page: NodeId, view: &Viewport, text
 /// shadows when `bare.1`), opacity and blend mode: it is being drawn off-screen for one of
 /// its effects.
 pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Option<(NodeId, bool)>, text: &mut TextLayouter, out: &mut Scene) {
+    draw_tree_until(doc, roots, base, bare, None, text, out);
+}
+
+/// [`draw_tree`], stopping at node `until`: it and everything drawn after it are left out
+/// (what lies behind it, for its background blur).
+pub(crate) fn draw_tree_until(
+    doc: &Document,
+    roots: &[NodeId],
+    base: Affine,
+    bare: Option<(NodeId, bool)>,
+    until: Option<NodeId>,
+    text: &mut TextLayouter,
+    out: &mut Scene,
+) {
+    let mut stopped = false;
     walk(doc, roots, base, |step| {
         let (t, node) = match step {
             Walk::Node(t, node) => (t, node),
             Walk::After(t, node) => {
-                effects::after_children(doc, t, node, text, out);
+                if !stopped {
+                    effects::after_children(doc, t, node, text, out);
+                }
                 return Opened::default();
             }
             Walk::End => {
@@ -102,6 +128,10 @@ pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Op
                 return Opened::default();
             }
         };
+        stopped |= until == Some(node.id);
+        if stopped {
+            return Opened::default();
+        }
         let is_bare = bare.is_some_and(|(id, _)| id == node.id);
         let inner_only: Vec<rf_model::Effect>;
         let fx = match bare {
@@ -111,6 +141,7 @@ pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Op
             }
             _ => &node.effects[..],
         };
+        effects::background_blur(doc, t, node, fx, text, out);
         let layer = needs_layer(node) && !is_bare;
         if layer {
             // Composites the node and its children as one image (group opacity, blending).

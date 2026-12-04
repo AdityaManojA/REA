@@ -287,7 +287,7 @@ pub enum EffectType {
     DropShadow,
     InnerShadow,
     LayerBlur,
-    /// Stored and editable; not drawn yet.
+    /// Blurs what lies behind the node, inside its outline.
     BackgroundBlur,
 }
 

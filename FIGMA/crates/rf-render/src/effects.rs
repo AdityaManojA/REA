@@ -1,4 +1,4 @@
-//! Effects in the scene: drop shadows, inner shadows and layer blur.
+//! Effects in the scene: drop shadows, inner shadows, layer blur and background blur.
 //!
 //! A shadow of an opaque (rounded) rectangle is drawn directly with vello's blurred rounded
 //! rectangle. Everything else is drawn off-screen: building the scene records a [`Job`] (the
@@ -17,13 +17,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use kurbo::{Affine, Point, Rect, Shape, Vec2};
-use rf_model::{effective_align, effects_bounds, local_path, strokes_bounds, Document, Effect, Node, NodeKind, NodeProps, StrokeAlign};
+use rf_model::{effective_align, effects_bounds, local_path, strokes_bounds, Document, Effect, Node, NodeId, NodeKind, NodeProps, StrokeAlign};
 use vello::peniko::{self, Blob, BlendMode, Compose, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix};
 use vello::wgpu;
 use vello::Scene;
 
 use crate::blur::{texture, Blur, BlurParams, Finish};
-use crate::{draw_fills, draw_tree, paint, RenderError, TextLayouter};
+use crate::{draw_fills, draw_tree, draw_tree_until, paint, RenderError, TextLayouter};
 
 /// Blur standard deviations above this many texels are reached by rendering smaller.
 const MAX_SIGMA_TEXELS: f64 = 8.0;
@@ -130,17 +130,48 @@ pub(crate) fn after_children(doc: &Document, t: Affine, node: &Node, text: &mut 
 /// turn would blur the same drawing again: their radii combine) and returns true; the
 /// caller then draws nothing more of it.
 pub(crate) fn layer_blur(doc: &Document, t: Affine, node: &Node, fx: &[Effect], text: &mut TextLayouter, out: &mut Scene) -> bool {
-    let radii: Vec<f64> = visible(fx).filter(|e| matches!(e, Effect::LayerBlur { .. })).map(Effect::blur).collect();
-    if radii.is_empty() {
-        return false;
-    }
-    // Gaussian blurs in sequence add their variances.
-    let blur = radii.iter().map(|r| r * r).sum::<f64>().sqrt();
+    let blur = combined_blur(fx, |e| matches!(e, Effect::LayerBlur { .. }));
     if blur <= 0.0 {
         return false;
     }
     offscreen(doc, t, node, Source::Tree(true), Shadow { offset: Vec2::ZERO, spread: 0.0, blur }, Finish::Blur, text, out);
     true
+}
+
+/// With a visible background blur, replaces what is already drawn inside `node`'s outline
+/// (everything on its page behind it) with a blurred copy of it, before `node` is drawn.
+pub(crate) fn background_blur(doc: &Document, t: Affine, node: &Node, fx: &[Effect], text: &mut TextLayouter, out: &mut Scene) {
+    let blur = combined_blur(fx, |e| matches!(e, Effect::BackgroundBlur { .. }));
+    if blur <= 0.0 {
+        return;
+    }
+    let shape = local_path(node);
+    out.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, Compose::DestOut), 1.0, t, &shape);
+    out.fill(Fill::NonZero, t, peniko::Color::BLACK, None, &shape);
+    out.pop_layer();
+    out.push_clip_layer(Fill::NonZero, t, &shape);
+    offscreen(doc, t, node, Source::Behind, Shadow { offset: Vec2::ZERO, spread: 0.0, blur }, Finish::Blur, text, out);
+    out.pop_layer();
+}
+
+/// True when a visible layer in the subtrees of `roots` has a visible background blur.
+pub(crate) fn any_background_blur(doc: &Document, roots: &[NodeId]) -> bool {
+    let mut stack = roots.to_vec();
+    while let Some(n) = stack.pop().and_then(|id| doc.get(id)) {
+        if n.visible {
+            if visible(&n.effects).any(|e| matches!(e, Effect::BackgroundBlur { .. })) {
+                return true;
+            }
+            stack.extend(&n.children);
+        }
+    }
+    false
+}
+
+/// The blur radius of the visible effects `which` picks, applied together (Gaussian blurs in
+/// sequence add their variances); 0 without any.
+fn combined_blur(fx: &[Effect], which: impl Fn(&Effect) -> bool) -> f64 {
+    visible(fx).filter(|e| which(e)).map(|e| e.blur() * e.blur()).sum::<f64>().sqrt()
 }
 
 fn rgba(c: rf_model::Color) -> [f32; 4] {
@@ -188,6 +219,8 @@ enum Source {
     Tree(bool),
     /// The node's own fills.
     Fills,
+    /// What lies behind the node on its page (everything drawn before it).
+    Behind,
 }
 
 /// Geometry of an off-screen effect, in local units. `spread` grows (or shrinks) the drawn
@@ -216,6 +249,7 @@ fn offscreen(doc: &Document, t: Affine, node: &Node, source: Source, sh: Shadow,
     let content = lin.transform_rect_bbox(match source {
         Source::Tree(_) => content_bounds(doc, node),
         Source::Fills => Rect::from_origin_size(Point::ZERO, node.size),
+        Source::Behind => local_path(node).bounding_box(),
     });
     let spread = sh.spread * step;
     let sigma = sh.blur / 2.0 * step;
@@ -237,7 +271,14 @@ fn offscreen(doc: &Document, t: Affine, node: &Node, source: Source, sh: Shadow,
     let x = Affine::scale(1.0 / down) * Affine::translate(-origin) * lin;
 
     let mut key = DefaultHasher::new();
-    hash_subtree(doc, node, &mut key);
+    match rf_scene::page_of(doc, node.id).and_then(|p| doc.get(p)) {
+        // Everything on the page (and where the node is on it).
+        Some(page) if source == Source::Behind => {
+            node.id.hash(&mut key);
+            hash_subtree(doc, page, &mut key);
+        }
+        _ => hash_subtree(doc, node, &mut key),
+    }
     if source == Source::Tree(true) {
         format!("{:?}", node.effects.iter().filter(|e| matches!(e, Effect::InnerShadow { .. })).collect::<Vec<_>>()).hash(&mut key);
     }
@@ -247,6 +288,13 @@ fn offscreen(doc: &Document, t: Affine, node: &Node, source: Source, sh: Shadow,
     }
     format!("{finish:?}").hash(&mut key);
     let key = key.finish();
+    let image = placeholder(key, w, h);
+    let place = place * Affine::translate(origin) * Affine::scale(down);
+    if STATE.with_borrow(|s| s.jobs.iter().any(|j| j.key == key)) {
+        // Already drawn in this scene (as a background blur's backdrop sees it, say).
+        out.draw_image(&ImageBrush::new(image), place);
+        return;
+    }
 
     let params = BlurParams {
         sigma: (sigma / down) as f32,
@@ -271,8 +319,7 @@ fn offscreen(doc: &Document, t: Affine, node: &Node, source: Source, sh: Shadow,
     if spread_applies {
         grow(node, x, sh.spread, &mut src);
     }
-    let image = placeholder(key, w, h);
-    out.draw_image(&ImageBrush::new(image.clone()), place * Affine::translate(origin) * Affine::scale(down));
+    out.draw_image(&ImageBrush::new(image.clone()), place);
     STATE.with_borrow_mut(|s| s.jobs.push(Job { key, image, source: src, mask, params }));
 }
 
@@ -306,6 +353,14 @@ fn draw_source(doc: &Document, node: &Node, source: Source, x: Affine, text: &mu
             }
         }
         Source::Fills => draw_fills(doc, x, node, text, out),
+        Source::Behind => {
+            let page = rf_scene::page_of(doc, node.id).and_then(|p| doc.get(p));
+            let world = |id| rf_scene::world_transform(doc, id);
+            let page_world = page.and_then(|p| world(p.id));
+            if let (Some(page), Some(inv), Some(page_world)) = (page, world(node.id).and_then(invertible), page_world) {
+                draw_tree_until(doc, &page.children, x * inv * page_world, None, Some(node.id), text, out);
+            }
+        }
     }
 }
 
