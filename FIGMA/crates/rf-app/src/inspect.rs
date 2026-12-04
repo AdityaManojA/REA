@@ -90,6 +90,7 @@ pub fn edits_design(action: &Action) -> bool {
         | Action::EndGesture
         | Action::View(_)
         | Action::AssistantAccess
+        | Action::Chat(_)
         | Action::Inspect(_) => false,
         Action::Proto(e) => !matches!(e, crate::ui::ProtoEdit::Tab(_)),
     }

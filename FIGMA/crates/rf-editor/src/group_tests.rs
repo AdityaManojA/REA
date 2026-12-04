@@ -28,6 +28,21 @@ fn frame(doc: &mut Document, x: f64, y: f64) -> NodeId {
 }
 
 #[test]
+fn merge_last_steps_makes_one_labelled_step() {
+    let mut ed = Editor::new(Document::new(1));
+    let keep = rect(&mut ed, 0.0);
+    let a = rect(&mut ed, 20.0);
+    let b = rect(&mut ed, 40.0);
+    assert!(!ed.merge_last_steps(4, "too many") && !ed.merge_last_steps(0, "none"));
+    assert!(ed.merge_last_steps(2, "Assistant: two"));
+    assert_eq!((ed.undo_len(), ed.undo_label()), (2, Some("Assistant: two")));
+    assert!(ed.undo());
+    assert!(ed.doc().get(a).is_none() && ed.doc().get(b).is_none() && ed.doc().get(keep).is_some());
+    assert!(ed.redo());
+    assert!(ed.doc().get(a).is_some() && ed.doc().get(b).is_some());
+}
+
+#[test]
 fn group_merges_steps_into_one_labelled_step() {
     let mut ed = Editor::new(Document::new(1));
     assert!(ed.begin_group("Make two"));

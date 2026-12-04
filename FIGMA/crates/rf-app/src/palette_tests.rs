@@ -135,6 +135,7 @@ fn table_covers_every_command() {
         wanted.push(Action::Page(p));
     }
     wanted.push(Action::AssistantAccess);
+    wanted.push(Action::Chat(crate::assistant_panel::ChatCmd::Toggle));
     wanted.push(Action::Present);
     // Inspect: the mode and the selection's code; per-node handoff edits and assets are panel controls.
     use crate::inspect::InspectCmd;
@@ -156,6 +157,8 @@ fn table_covers_every_command() {
             Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture => false,
             // The Prototype tab's controls (and its tab switch) are panel controls.
             Action::Proto(_) => false,
+            // The assistant panel's toggle is a command; its other controls are panel controls.
+            Action::Chat(c) => *c == crate::assistant_panel::ChatCmd::Toggle,
         };
         assert!(command && has(a), "{a:?} is missing from the command table");
     }

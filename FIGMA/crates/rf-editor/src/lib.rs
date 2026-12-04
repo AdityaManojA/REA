@@ -1827,6 +1827,25 @@ impl Editor {
         self.redo.last().and_then(|s| s.label.as_deref())
     }
 
+    /// Steps `undo` can revert.
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Merges the last `n` undo steps into ONE step labelled `label` (`n` = 1 relabels it):
+    /// the assistant panel's request runs many groups and is undone as one. False (nothing
+    /// changed) when `n` is 0 or more than the steps there are, or a group is open.
+    pub fn merge_last_steps(&mut self, n: usize, label: &str) -> bool {
+        if n == 0 || n > self.undo.len() || self.group.is_some() {
+            return false;
+        }
+        let start = self.undo.len() - n;
+        self.group = Some(Group { label: label.to_string(), start, redo: Vec::new(), saved: self.saved, selection: self.selection.clone() });
+        // Later property sessions must not fold into the merged step.
+        self.paint_edit = self.paint_edit.map(|_| None);
+        self.end_group()
+    }
+
     /// Moves `id` (with its subtree) to child `index` of `parent`, keeping its world
     /// position; `index` counts the parent's children after `id` is detached (0 = back).
     /// One undo step. False (no step) when unchanged, `id` is the root, a page or unknown,

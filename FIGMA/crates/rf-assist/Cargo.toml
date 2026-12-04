@@ -1,0 +1,21 @@
+[package]
+name = "rf-assist"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The assistant panel's engine: model providers (Anthropic's Claude) and the agent loop over rf's tools"
+
+[dependencies]
+rf-model = { path = "../rf-model" }
+rf-scene = { path = "../rf-scene" }
+rf-editor = { path = "../rf-editor" }
+rf-mcp-core = { path = "../rf-mcp-core" }
+serde.workspace = true
+serde_json = "1"
+# Blocking HTTP on the worker thread. TLS with rustls on ring and the
+# operating system's certificate store; no bundled root list (webpki-roots is CDLA, not on
+# the accepted licence list). `_ring` is ureq's switch for the ring provider.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
+# The Anthropic API key lives in the OS credential store: Windows Credential Manager,
+# macOS Keychain, Linux kernel keyutils (pure Rust, no C library; kept until logout/reboot).
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "linux-native"] }

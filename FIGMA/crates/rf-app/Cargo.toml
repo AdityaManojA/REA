@@ -21,6 +21,8 @@ rf-io = { path = "../rf-io" }
 # Assistant access: the live MCP server (off by default; see src/mcp_server.rs).
 rf-mcp-core = { path = "../rf-mcp-core" }
 rf-mcp = { path = "../rf-mcp" }
+# The assistant panel's engine: model providers and the agent loop (src/assistant_panel.rs).
+rf-assist = { path = "../rf-assist" }
 serde_json = "1"
 # UI panels. egui-wgpu must use vello's wgpu (30) and egui-winit our winit (0.30); default
 # features off so they add no wgpu backends or link-opening support we do not use.

@@ -112,20 +112,20 @@ Done 2026-12-05. Playable headless too, through the MCP tools `prototype_play`, 
 
 ## Wave 7 — assistant panel
 
-An assistant inside rf that edits the open document through the same tools the MCP server
-offers, so anything it does is one undo step and shows live. Free by default: it runs open
-models locally through Ollama (no account, works offline); your own API key for a hosted
-model (e.g. Claude) is optional. Nothing leaves the machine unless a hosted model is chosen.
+Done 2026-12-05. An assistant inside rf that edits the open document through the same tools
+the MCP server offers, so anything it does is one undo step and shows live. It uses Claude
+through Anthropic's API with your own key (kept in the system's credential store). Local
+models were dropped by decision: Claude only.
 
 | Feature | Effort | Status |
 |---|---|---|
-| Chat panel beside the canvas: ask for changes in plain words; it plans, calls rf's tools in-process and reports what changed; stop button; every turn one undo step | M | Planned |
-| Model settings: local (Ollama; detects installed models, recommends one that can call tools) or a hosted model with your own key, stored in the OS keychain | S | Planned |
-| Context it sees: the selection, the page tree, styles, variables and components (summaries, not the whole file), and on request a rendered image of the selection | S | Planned |
-| Quick actions on the selection: rename layers sensibly, turn into auto layout, make responsive, generate placeholder copy, suggest a colour palette, check contrast | M | Planned |
-| Generate from a description or a screenshot: frames with auto layout, using the document's own styles, variables and components | L | Planned |
-| Explain and inspect: answers questions about the design ("what's inconsistent here?", "which colours aren't from styles?") | S | Planned |
-| Safety: shows each tool call; asks before deleting many layers or editing other pages; never touches files outside the document | S | Planned |
+| Chat panel beside the canvas: ask for changes in plain words; it plans, calls rf's tools in-process and reports what changed; stop button; every turn one undo step | M | Done |
+| Model settings: Claude model (Opus, Sonnet, Haiku or any id) and your API key, stored in the OS credential store | S | Done; not yet run against the real API |
+| Context it sees: the selection, the page tree, styles, variables and components (summaries, not the whole file), and on request a rendered image of the selection | S | Done |
+| Quick actions on the selection: rename layers sensibly, turn into auto layout, make responsive, generate placeholder copy, suggest a colour palette, check contrast | M | Done |
+| Generate from a description or a screenshot: frames with auto layout, using the document's own styles, variables and components | L | From a description: done through chat; from a screenshot: planned (pasting images into the chat) |
+| Explain and inspect: answers questions about the design ("what's inconsistent here?", "which colours aren't from styles?") | S | Done |
+| Safety: shows each tool call; asks before deleting many layers or editing other pages; never touches files outside the document | S | Done |
 
 ## Wave 8 — depth on waves 3 and 4
 
@@ -230,5 +230,5 @@ documentation, one case per documented rule; a generated menu-coverage checklist
 
 - Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
 - Boolean operations use `linesweeper` directly on the Bezier outlines, so results keep the inputs' curves (cut where they cross) instead of refitted polylines.
-- Prototyping (wave 6) and the assistant panel (wave 7) are the largest remaining pieces. Local models vary in how well they call tools, so the assistant must check every result and the recommended model must be tested on real edits.
+- The assistant panel is tested only against a stand-in for Anthropic's API; the first real run needs an API key on a user's machine.
 - `.fig` is an unstable internal format; the importer will need upkeep when Figma changes it.

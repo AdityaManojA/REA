@@ -896,6 +896,7 @@ mod tests {
                 assistant: None,
                 inspect,
                 prototype: false,
+                chat: None,
             }
         }
         let ctx = egui::Context::default();

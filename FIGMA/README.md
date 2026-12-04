@@ -19,6 +19,7 @@ in its first release, running fully offline.
 - **Files**: native `.rf`, PNG / JPG / SVG / PDF export (PDF with selectable text), SVG and image import
 - **Inspect mode** (Shift+D): read-only canvas with distances on hover, sizes, colours, typography and CSS for each layer; HTML and CSS export for a frame; assets list; annotations, dev links and a ready-for-handoff mark
 - **Prototyping**: interactions (click, hover, press, drag, keys, delays) with navigate, overlays, scroll to, change to, set variable and conditionals; transitions including smart animate, push and slide with easing and springs; scrolling frames with fixed and sticky layers; flows; a full-window presenter (Ctrl+Alt+Enter)
+- **Assistant panel**: chat with Claude (your own Anthropic API key) inside rf; it edits the open document through rf's tools, one undo step per request, and asks before big deletions
 - **MCP server**: create and edit designs from Claude or any MCP client, headless or live in the app
 - **GPU rendering**: wgpu + vello
 
@@ -38,8 +39,8 @@ in its first release, running fully offline.
 
 ## Status
 
-916 tests passing, CI green on Ubuntu and Windows. Waves 1 to 6 of [the roadmap](ROADMAP.md)
-are done; wave 7 (the assistant panel) is next.
+936 tests passing, CI green on Ubuntu and Windows. Waves 1 to 7 of [the roadmap](ROADMAP.md)
+are done; wave 8 (depth on components, variables and auto layout) is next.
 
 ## Interface in detail
 
@@ -197,6 +198,30 @@ View > Assistant access (off by default, asks once per run) lets an MCP client o
 each edit is one undo step labelled "Assistant: …". Connect clients with `rf-mcp --connect`; `rf-mcp --file x.rf` edits a file
 without the app. Setup and the safety model: `crates/rf-mcp/README.md`.
 
+## Assistant panel
+
+**Assistant** in the top bar (or "Assistant panel" in Quick actions) opens a chat beside the properties panel. Ask for a change in
+plain words; the model calls rf's own tools in the app (no server, no files) and says what it changed. Each tool call shows as a
+line you can expand (arguments and result; failures in red). Every request is one undo step, "Assistant: <request>" (if you edit
+while it works, its later edits become a second step). Enter sends, Shift+Enter adds a line; **Stop** ends the request at once
+(changes so far stay, as one step); **New chat** forgets the conversation. Quick actions for the selection: rename layers, auto
+layout, make responsive, placeholder copy, suggest a palette, check contrast.
+
+It sees the current page's layers (ids, kinds, names, bounds; capped, with get_tree for more), the selection and the names of
+styles, variables and components with each request; with **Send images** also a picture of the selection. It asks first
+(Allow / Deny) before removing or replacing more than 5 layers or changing layers on another page; it can never save, export or
+read files, or undo your own steps. It stops after the step limit (default 12 model requests), when the model repeats the same
+failing call 3 times, or sends malformed calls twice in a row (each error goes back to the model once with a hint).
+
+Settings (the Settings button at the top of the panel; kept in `assistant.json` beside the log, never the key):
+- **Model:** Claude through Anthropic's API with your own key: a dropdown of `claude-opus-5-5`, `claude-sonnet-5-5` (default)
+  and `claude-haiku-5-5`, or type any other model id. The request and the document summary are sent to Anthropic.
+- **API key:** create one at console.anthropic.com and paste it here. It is kept in the system's credential store (Windows
+  Credential Manager, macOS Keychain; on Linux the kernel keyring, which forgets it at logout or restart), never in files. Until
+  a key is saved the panel says one is needed.
+- **All tools:** offers every tool but file saving, export and undo (default: a smaller set).
+- **Send images:** only for models that can see images. **Steps per request:** 1 to 50.
+
 ## Releasing
 
 Local build (Windows 11, MSVC toolchain): double-click `build-release.cmd`. It builds with
@@ -228,4 +253,6 @@ The app logs to `%LOCALAPPDATA%\rf\rf.log` (release builds have no console windo
   methods (composition, candidate window placement) and dead keys on a real keyboard are untested.
 - Variables: the window, bind buttons and mode dropdown are tested with simulated input, except dragging inside a colour
   value's picker (one undo step per drag by construction, never driven in a test).
+- Assistant panel: tested with a mock model and a local server that imitates Anthropic's API; never run against the real
+  Claude API or the Windows / macOS credential stores.
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.

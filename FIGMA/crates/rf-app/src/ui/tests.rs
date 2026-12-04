@@ -17,7 +17,7 @@ fn raw(size: Vec2, events: Vec<Event>) -> RawInput {
 }
 
 fn model(ed: &Editor) -> Model<'_> {
-    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None, entered: None, marks: Default::default(), assistant: None, inspect: false, prototype: false }
+    Model { editor: ed, tool: Tool::Select, zoom: 1.0, file_name: "Untitled".into(), dirty: false, focus_text: false, status: None, entered: None, marks: Default::default(), assistant: None, inspect: false, prototype: false, chat: None }
 }
 
 fn frame_full(ctx: &egui::Context, m: &Model, size: Vec2, events: Vec<Event>) -> (FrameOut, egui::FullOutput) {
@@ -524,6 +524,7 @@ mod variables;
 mod components;
 mod layout;
 mod prototype;
+mod assistant;
 
 // ---- appearance: fill / stroke lists, layer opacity, blend ----
 

@@ -45,6 +45,7 @@ fn input() -> (Input, NodeId, NodeId) {
 fn proto_model(ed: &Editor) -> Model<'_> {
     Model {
         prototype: true,
+        chat: None,
         ..model(ed)
     }
 }

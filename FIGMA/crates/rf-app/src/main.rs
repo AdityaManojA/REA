@@ -11,6 +11,7 @@ mod logging;
 
 mod app_panels;
 mod appearance;
+mod assistant_panel;
 #[cfg(test)]
 mod appearance_stroke_tests;
 mod canvas;
@@ -95,6 +96,8 @@ struct App {
     dropped: Vec<PathBuf>,
     /// Assistant access (the live MCP server); off until the user turns it on.
     assistant: mcp_server::Assistant,
+    /// The assistant panel (wave 7): a chat that edits the document through rf's tools.
+    chat: assistant_panel::Chat,
     /// Wakes the event loop from the server thread.
     proxy: Option<EventLoopProxy<mcp_server::UserEvent>>,
     /// The prototype presenter, while it is open (it replaces the canvas and panels).
@@ -133,6 +136,7 @@ impl App {
             clipboard: clip::Clipboard::new(),
             dropped: Vec::new(),
             assistant: mcp_server::Assistant::default(),
+            chat: assistant_panel::Chat::new(App::chat_wake(None)),
             proxy: None,
             present: None,
         }
@@ -354,6 +358,7 @@ impl App {
             Action::VariableEdit(e) => self.input.notice = e.apply(ed).err().map(|e| format!("Variables: {e}")),
             Action::Io(cmd) => return self.run_io(cmd),
             Action::AssistantAccess => return self.toggle_assistant(),
+            Action::Chat(cmd) => return self.chat_cmd(cmd),
             Action::Inspect(cmd) => return self.inspect(cmd),
             Action::Proto(e) => {
                 if let Err(e) = e.apply(&mut self.input) {
@@ -431,6 +436,7 @@ impl App {
             assistant: self.assistant.indicator(),
             inspect: self.input.inspect,
             prototype: self.input.prototype,
+            chat: Some(&self.chat),
         };
         gui.ime_caret = self.input.text_caret_rect();
         let (frame, repaint) = gui.run(window, &model);
@@ -527,9 +533,14 @@ fn key_in(key: &Key) -> Option<KeyIn> {
 }
 
 impl ApplicationHandler<mcp_server::UserEvent> for App {
-    /// The live server queued tool calls: run them here, on the UI thread.
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: mcp_server::UserEvent) {
-        if self.pump_assistant() {
+    /// The live server queued tool calls, or the assistant panel's request made progress:
+    /// run them here, on the UI thread.
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: mcp_server::UserEvent) {
+        let changed = match event {
+            mcp_server::UserEvent::Assistant => self.pump_assistant(),
+            mcp_server::UserEvent::Chat => self.step_chat(),
+        };
+        if changed {
             self.redraw();
         }
     }
@@ -774,6 +785,7 @@ fn main() -> ExitCode {
     };
     let mut app = App::new(backend);
     app.proxy = Some(event_loop.create_proxy());
+    app.chat = assistant_panel::Chat::new(App::chat_wake(app.proxy.as_ref()));
     if let Some(path) = cli.open {
         match rf_io::load_document(&path) {
             Ok(doc) => {

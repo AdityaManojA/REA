@@ -124,6 +124,7 @@ fn model(ed: &Editor, assistant: Option<Indicator>) -> Model<'_> {
         assistant,
         inspect: false,
         prototype: false,
+        chat: None,
     }
 }
 

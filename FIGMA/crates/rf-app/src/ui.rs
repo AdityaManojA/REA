@@ -188,6 +188,8 @@ pub enum Action {
     Panel(crate::palette::PanelAction),
     /// Turn Assistant access (the live MCP server) on or off.
     AssistantAccess,
+    /// The assistant panel (wave 7; `assistant_panel`).
+    Chat(crate::assistant_panel::ChatCmd),
     /// A page command (pages list, palette, Page Up / Page Down).
     Page(PageCmd),
     /// Clip content, constraints, or a layer moved in the layers list.
@@ -230,6 +232,8 @@ pub struct Model<'a> {
     pub inspect: bool,
     /// The right panel shows the Prototype tab (else Design).
     pub prototype: bool,
+    /// The assistant panel's state (`None` in tests that do not show it).
+    pub chat: Option<&'a crate::assistant_panel::Chat>,
 }
 
 pub struct FrameOut {
@@ -248,6 +252,13 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         .default_size(RIGHT_PANEL_W)
         .size_range(200.0..=480.0)
         .show(ui, |ui| pages_panel::side_panel(ui, m, &mut out));
+    if let Some(chat) = m.chat.filter(|c| c.open) {
+        egui::Panel::right("rf-chat")
+            .resizable(true)
+            .default_size(crate::assistant_panel::WIDTH)
+            .size_range(260.0..=560.0)
+            .show(ui, |ui| crate::assistant_panel::show(ui, chat, m.editor, &mut out));
+    }
     crate::palette::show(ui.ctx(), m.editor, &mut out);
     crate::find::show(ui.ctx(), m.editor, &mut out);
     crate::snapshots::show(ui.ctx(), &mut out);
@@ -317,6 +328,12 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         test_rect(ui, "inspect toggle", r.rect);
         if r.clicked() {
             out.push(Action::Inspect(crate::inspect::InspectCmd::Toggle));
+        }
+        let tip = "Ask for changes in plain words: Claude, with your own API key, edits the document";
+        let r = ui.add(egui::Button::new("Assistant").selected(m.chat.is_some_and(|c| c.open))).on_hover_text(tip);
+        test_rect(ui, "assistant panel toggle", r.rect);
+        if r.clicked() {
+            out.push(Action::Chat(crate::assistant_panel::ChatCmd::Toggle));
         }
         if let Some(a) = &m.assistant {
             let dot = egui::Button::new(egui::RichText::new("● Assistant").color(Color32::from_rgb(76, 175, 80))).frame(false);

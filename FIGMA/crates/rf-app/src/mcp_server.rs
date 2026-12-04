@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use kurbo::Rect;
 use rf_mcp::live::{LiveConfig, LiveServer};
-use rf_mcp_core::{call_tool, Ctx, Host, Mode, ToolResult, ViewHost};
+use rf_assist::Runner;
+use rf_mcp_core::{call_tool, Ctx, Host, Mode, ToolOutput, ToolResult, ViewHost};
 use rf_model::{Document, NodeId};
 use rf_render::BackendChoice;
 use rf_scene::Viewport;
@@ -35,10 +36,12 @@ the open document while rf runs; its edits appear live and each one can be undon
 computer that know a secret key, new every time rf starts, can connect, and they cannot run programs or \
 touch files outside the document's folder.";
 
-/// The event-loop wake-up the server sends when calls are waiting.
+/// The event-loop wake-ups: the server has calls waiting; the assistant panel's model
+/// request made progress (`assistant_panel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserEvent {
     Assistant,
+    Chat,
 }
 
 /// What the top bar shows while access is on.
@@ -63,7 +66,7 @@ pub struct Assistant {
     confirmed: bool,
     wake: Option<Wake>,
     /// The prototype the assistant is playing (`prototype_*` tools), kept between calls.
-    player: Option<rf_proto::Player>,
+    pub(crate) player: Option<rf_proto::Player>,
 }
 
 impl Assistant {
@@ -161,20 +164,10 @@ impl App {
     pub(crate) fn pump_assistant(&mut self) -> bool {
         let Some(server) = self.assistant.server.as_ref() else { return false };
         let mut ran = 0;
-        let (input, props, backend, canvas, path) = (&mut self.input, &self.props, self.backend, self.canvas, self.path.as_deref());
-        let player = &mut self.assistant.player;
+        let mut runner = AppRunner::new(&mut self.input, &self.props, self.backend, self.canvas, self.path.as_deref(), &mut self.assistant.player);
         let more = server.pump(PER_WAKE, |name, args| {
             ran += 1;
-            let mutating = !rf_mcp_core::is_read_only(name);
-            if mutating {
-                // An open text session would make the editor refuse the edit: commit it, as
-                // every other action does.
-                input.end_text_edit();
-            }
-            let busy = props.is_active();
-            let mut host = AppHost { backend, view: &mut input.view, canvas, player: &mut *player };
-            let mut ctx = Ctx::new(&mut input.editor, path, &mut host).with_label_prefix(LABEL_PREFIX).with_user_busy(busy);
-            call_tool(&mut ctx, Mode::Live, name, args)
+            runner.call(name, args)
         });
         if more {
             if let Some(w) = &self.assistant.wake {
@@ -182,6 +175,48 @@ impl App {
             }
         }
         ran > 0
+    }
+}
+
+/// Runs tool calls on the app's editor (the server's and the assistant panel's): one undo
+/// step each, labelled `LABEL_PREFIX` + its label.
+pub struct AppRunner<'a> {
+    input: &'a mut crate::input::Input,
+    props: &'a crate::props::Props,
+    backend: BackendChoice,
+    canvas: Rect,
+    path: Option<&'a std::path::Path>,
+    player: &'a mut Option<rf_proto::Player>,
+}
+
+impl<'a> AppRunner<'a> {
+    pub fn new(
+        input: &'a mut crate::input::Input,
+        props: &'a crate::props::Props,
+        backend: BackendChoice,
+        canvas: Rect,
+        path: Option<&'a std::path::Path>,
+        player: &'a mut Option<rf_proto::Player>,
+    ) -> Self {
+        AppRunner { input, props, backend, canvas, path, player }
+    }
+}
+
+impl Runner for AppRunner<'_> {
+    fn editor(&mut self) -> &mut rf_editor::Editor {
+        &mut self.input.editor
+    }
+
+    fn call(&mut self, name: &str, args: serde_json::Value) -> ToolOutput {
+        if !rf_mcp_core::is_read_only(name) {
+            // An open text session would make the editor refuse the edit: commit it, as
+            // every other action does.
+            self.input.end_text_edit();
+        }
+        let busy = self.props.is_active();
+        let mut host = AppHost { backend: self.backend, view: &mut self.input.view, canvas: self.canvas, player: &mut *self.player };
+        let mut ctx = Ctx::new(&mut self.input.editor, self.path, &mut host).with_label_prefix(LABEL_PREFIX).with_user_busy(busy);
+        call_tool(&mut ctx, Mode::Live, name, args)
     }
 }
 
