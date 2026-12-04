@@ -41,6 +41,8 @@ mod variables;
 pub use variables::{default_value as default_variable_value, mode_of, VariableError};
 mod components;
 pub use components::ComponentError;
+mod component_props;
+pub use component_props::{binding_main, variant_for, variant_options, variant_properties, variant_props};
 pub use text_edit::TextSel;
 pub use arrange::{AlignMode, Axis, GroupError, ZOrder};
 mod boolean;

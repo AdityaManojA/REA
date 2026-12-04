@@ -4,7 +4,7 @@
 use super::*;
 use kurbo::Size;
 use rf_model::{
-    AutoLayout, BindField, CollectionId, Color, ComponentLink, LayoutItem, Mode, ModeId, NewNode, NodeKind, OverrideField, Paint,
+    AutoLayout, BindField, CollectionId, PropDef, PropValue, Color, ComponentLink, LayoutItem, Mode, ModeId, NewNode, NodeKind, OverrideField, Paint,
     Style, StyleId, StyleValue, VarKind, VarValue, Variable, VariableCollection, VariableId,
 };
 
@@ -176,8 +176,9 @@ fn part3_component_checks() {
     invalid(&x.doc, "main is not a main component");
     x.doc.get_mut(x.f).unwrap().link = Some(ComponentLink::Main);
     assert!(check(&x.doc).is_ok());
+    // A deleted main: the instance keeps its id (and may be restored).
     x.doc.get_mut(inst).unwrap().link = Some(ComponentLink::Instance { main: NodeId { session: 1, seq: 999 } });
-    invalid(&x.doc, "missing main");
+    assert!(check(&x.doc).is_ok(), "an instance whose main was deleted");
     // An instance inside its own main.
     x.doc.reparent(inst, x.f, 0).unwrap();
     x.doc.get_mut(inst).unwrap().link = Some(ComponentLink::Instance { main: x.f });
@@ -326,4 +327,36 @@ fn part3_instances_round_trip_and_bad_links_are_refused() {
     let fi = y.doc.insert(g, 0, NewNode::new(NodeKind::Frame, "fi", Size::new(10.0, 10.0))).unwrap();
     y.doc.get_mut(fi).unwrap().link = Some(ComponentLink::Instance { main: y.f });
     invalid(&y.doc, "f and g containing each other");
+    // Under an instance whose main was deleted, origins may be missing too.
+    let (mut y, inst, _) = with_instance();
+    let gone = y.doc.remove(y.f).unwrap()[0].id;
+    assert!(check(&y.doc).is_ok());
+    assert_eq!(y.doc.get(inst).unwrap().link, Some(ComponentLink::Instance { main: gone }));
+}
+
+#[test]
+fn component_properties_round_trip_and_bad_ones_are_refused() {
+    let (mut x, inst, copy) = with_instance();
+    let mut def = PropDef::new("Show", PropValue::Bool(true));
+    def.description = "Shows the box".into();
+    let main = x.doc.get_mut(x.f).unwrap();
+    main.comp.description = "A card".into();
+    main.comp.defs = vec![def, PropDef::new("Label", PropValue::Text("Hi".into())), PropDef::new("Icon", PropValue::Swap(x.f))];
+    x.doc.get_mut(x.r).unwrap().comp.binds = vec!["Show".into()];
+    x.doc.get_mut(inst).unwrap().comp.values.insert("Show".into(), PropValue::Bool(false));
+    let text = document_to_string(&x.doc).unwrap();
+    assert!(text.contains("\"comp\""));
+    assert_eq!(document_from_str(&text).unwrap(), x.doc);
+    // Without properties the key is not written.
+    let (y, _, _) = with_instance();
+    assert!(!document_to_string(&y.doc).unwrap().contains("\"comp\""));
+    // Repeated names, empty names, repeated bindings.
+    let mut y = with_instance().0;
+    y.doc.get_mut(y.f).unwrap().comp.defs = vec![PropDef::new("A", PropValue::Bool(true)), PropDef::new("A", PropValue::Bool(false))];
+    invalid(&y.doc, "two properties named A");
+    let mut y = with_instance().0;
+    y.doc.get_mut(y.f).unwrap().comp.defs = vec![PropDef::new("", PropValue::Bool(true))];
+    invalid(&y.doc, "an empty name");
+    x.doc.get_mut(copy).unwrap().comp.binds = vec!["Show".into(), "Show".into()];
+    invalid(&x.doc, "a binding twice");
 }

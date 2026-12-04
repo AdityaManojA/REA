@@ -7,7 +7,7 @@
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 use kurbo::Point;
 use rf_editor::ComponentError;
-use rf_model::{is_instance, outer_instance, would_cycle, ComponentLink, NodeId};
+use rf_model::{is_instance, outer_instance, would_cycle, ComponentLink, NodeId, PropDef, PropValue};
 
 use super::{test_rect, Action, EditCmd, Editor, Model, Ui, TEXT_WEAK};
 use crate::input::Input;
@@ -23,6 +23,16 @@ pub enum ComponentEdit {
     Insert { main: NodeId },
     /// Outer instance `instance` now mirrors main component `main`.
     Swap { instance: NodeId, main: NodeId },
+    /// Component properties (wave 8).
+    AddProp { main: NodeId, def: PropDef, layer: Option<NodeId> },
+    EditProp { main: NodeId, name: String, def: PropDef },
+    RemoveProp { main: NodeId, name: String },
+    Bind { layer: NodeId, name: String, on: bool },
+    SetValue { instance: NodeId, name: String, value: Option<PropValue> },
+    Describe { main: NodeId, text: String },
+    Expose { instance: NodeId, on: bool },
+    Push { instance: NodeId },
+    Restore { instance: NodeId },
 }
 
 impl ComponentEdit {
@@ -32,6 +42,15 @@ impl ComponentEdit {
         match self {
             ComponentEdit::Insert { main } => ed.create_instance(main, centre).map(|_| true),
             ComponentEdit::Swap { instance, main } => ed.swap(instance, main).map(|()| true),
+            ComponentEdit::AddProp { main, def, layer } => ed.add_property(main, def, layer).map(|()| true),
+            ComponentEdit::EditProp { main, name, def } => ed.edit_property(main, &name, def).map(|()| true),
+            ComponentEdit::RemoveProp { main, name } => ed.remove_property(main, &name).map(|()| true),
+            ComponentEdit::Bind { layer, name, on } => ed.bind_property(layer, &name, on).map(|()| true),
+            ComponentEdit::SetValue { instance, name, value } => ed.set_property_value(instance, &name, value).map(|()| true),
+            ComponentEdit::Describe { main, text } => ed.set_component_description(main, &text).map(|()| true),
+            ComponentEdit::Expose { instance, on } => ed.set_exposed(instance, on).map(|()| true),
+            ComponentEdit::Push { instance } => ed.push_to_main(instance).map(|()| true),
+            ComponentEdit::Restore { instance } => ed.restore_main(instance).map(|_| true),
         }
     }
 }
@@ -49,6 +68,7 @@ impl Input {
                 ids => ids.into_iter().try_for_each(|id| self.editor.reset_overrides(id)),
             },
             EditCmd::GoToMain => match sel.first().and_then(|id| self.editor.instance_main(*id)) {
+                Some(main) if self.editor.doc().get(main).is_none() => Err(ComponentError::MainMissing),
                 Some(main) => {
                     if let Some(page) = rf_scene::page_of(self.editor.doc(), main) {
                         self.go_to_page(page);
@@ -100,8 +120,13 @@ pub(super) fn components_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) 
             ui.label(egui::RichText::new("Main component").strong().color(COMPONENT));
             ui.label(egui::RichText::new(format!("{count} instance{}", if count == 1 { "" } else { "s" })).color(TEXT_WEAK));
         });
+        super::component_props_panel::main_rows(ui, ed, n, out);
         ui.separator();
         return;
+    }
+    if rf_editor::binding_main(doc, *id).is_some() {
+        super::component_props_panel::layer_rows(ui, ed, n, out);
+        ui.separator();
     }
     let Some(main) = ed.instance_main(*id) else { return };
     let main_name = doc.get(main).map_or("(missing)", |m| m.name.as_str());
@@ -113,7 +138,7 @@ pub(super) fn components_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) 
         ui.label(egui::RichText::new(format!("Overrides: {}", list.join(", "))).small().color(TEXT_WEAK));
     }
     ui.horizontal(|ui| {
-        let b = ui.button("Go to main").on_hover_text("Select the main component");
+        let b = ui.add_enabled(doc.get(main).is_some(), egui::Button::new("Go to main")).on_hover_text("Select the main component");
         test_rect(ui, "go to main", b.rect);
         if b.clicked() {
             out.push(Action::Panel(PanelAction::FindGo(main)));
@@ -123,13 +148,16 @@ pub(super) fn components_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) 
         if b.clicked() {
             out.push(Action::Edit(EditCmd::Detach));
         }
-        let any = if outer { has_overrides(m, *id) } else { !n.overrides.is_empty() };
+        let any = if outer { has_overrides(ed, *id) } else { !n.overrides.is_empty() };
         let b = ui.add_enabled(any, egui::Button::new("Reset")).on_hover_text("Reset overrides: take every value from the main again");
         test_rect(ui, "reset overrides", b.rect);
         if b.clicked() {
             out.push(Action::Edit(EditCmd::ResetOverrides));
         }
     });
+    if is_instance(n) {
+        super::component_props_panel::instance_rows(ui, ed, n, main, out);
+    }
     if outer {
         variant_rows(ui, ed, *id, main, out);
         ui.horizontal(|ui| {
@@ -152,40 +180,13 @@ pub(super) fn components_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) 
     ui.separator();
 }
 
-/// The properties of a variant named "Prop=Value, Prop2=Value2"; `None` for other names.
-pub(super) fn variant_props(name: &str) -> Option<Vec<(String, String)>> {
-    name.split(',')
-        .map(|part| {
-            let (k, v) = part.split_once('=')?;
-            let (k, v) = (k.trim(), v.trim());
-            (!k.is_empty() && !v.is_empty()).then(|| (k.to_string(), v.to_string()))
-        })
-        .collect()
-}
+pub(super) use rf_editor::variant_for;
+#[cfg(test)]
+pub(super) use rf_editor::variant_props;
 
-/// The variants of `main`: the main components beside it in its parent frame (a component
-/// set) named as variants, with their properties; empty unless `main` is one of them too.
+/// The variants of `main` (see `rf_editor::variant_options`).
 pub(super) fn variants(ed: &Editor, main: NodeId) -> Vec<(NodeId, Vec<(String, String)>)> {
-    let doc = ed.doc();
-    let Some(parent) = doc.get(main).and_then(|n| n.parent).filter(|p| !doc.is_page(*p)) else { return Vec::new() };
-    let set: Vec<_> = doc
-        .children(parent)
-        .iter()
-        .filter_map(|c| doc.get(*c).filter(|n| n.link == Some(ComponentLink::Main)).and_then(|n| Some((*c, variant_props(&n.name)?))))
-        .collect();
-    if set.len() < 2 || !set.iter().any(|(id, _)| *id == main) {
-        return Vec::new();
-    }
-    set
-}
-
-/// The variant of the set to swap to when property `key` of `current` becomes `value`: the
-/// one agreeing with `current` on the most other properties.
-pub(super) fn variant_for(set: &[(NodeId, Vec<(String, String)>)], current: &[(String, String)], key: &str, value: &str) -> Option<NodeId> {
-    set.iter()
-        .filter(|(_, p)| p.iter().any(|(k, v)| k == key && v == value))
-        .max_by_key(|(_, p)| current.iter().filter(|kv| kv.0 != key && p.contains(kv)).count())
-        .map(|(id, _)| *id)
+    rf_editor::variant_options(ed.doc(), main)
 }
 
 /// One dropdown per variant property of instance `inst` (of `main`); picking a value swaps.
@@ -231,8 +232,8 @@ fn instance_count(ed: &Editor, main: NodeId) -> Option<usize> {
 }
 
 /// True when any node of `id`'s subtree has overrides.
-fn has_overrides(m: &Model, id: NodeId) -> bool {
-    let doc = m.editor.doc();
+pub(super) fn has_overrides(ed: &Editor, id: NodeId) -> bool {
+    let doc = ed.doc();
     let mut stack = vec![id];
     while let Some(cur) = stack.pop() {
         let Some(n) = doc.get(cur) else { continue };
