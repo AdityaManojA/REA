@@ -2675,6 +2675,7 @@ dependencies = [
  "rf-mcp",
  "rf-mcp-core",
  "rf-model",
+ "rf-proto",
  "rf-render",
  "rf-scene",
  "rfd",
@@ -2742,6 +2743,7 @@ dependencies = [
  "rf-editor",
  "rf-io",
  "rf-model",
+ "rf-proto",
  "rf-render",
  "rf-scene",
  "schemars",
@@ -2757,6 +2759,16 @@ dependencies = [
  "kurbo",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rf-proto"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "rf-editor",
+ "rf-model",
+ "rf-scene",
 ]
 
 [[package]]

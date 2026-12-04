@@ -18,6 +18,7 @@ in its first release, running fully offline.
 - **Reuse**: components and instances with overrides, paint / text / effect styles, variables with modes
 - **Files**: native `.rf`, PNG / JPG / SVG / PDF export (PDF with selectable text), SVG and image import
 - **Inspect mode** (Shift+D): read-only canvas with distances on hover, sizes, colours, typography and CSS for each layer; HTML and CSS export for a frame; assets list; annotations, dev links and a ready-for-handoff mark
+- **Prototyping**: interactions (click, hover, press, drag, keys, delays) with navigate, overlays, scroll to, change to, set variable and conditionals; transitions including smart animate, push and slide with easing and springs; scrolling frames with fixed and sticky layers; flows; a full-window presenter (Ctrl+Alt+Enter)
 - **MCP server**: create and edit designs from Claude or any MCP client, headless or live in the app
 - **GPU rendering**: wgpu + vello
 
@@ -37,8 +38,8 @@ in its first release, running fully offline.
 
 ## Status
 
-865 tests passing, CI green on Ubuntu and Windows. Waves 1 to 5 of [the roadmap](ROADMAP.md)
-are done; wave 6 (prototyping) is next.
+916 tests passing, CI green on Ubuntu and Windows. Waves 1 to 6 of [the roadmap](ROADMAP.md)
+are done; wave 7 (the assistant panel) is next.
 
 ## Interface in detail
 
@@ -126,6 +127,7 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Move, resize, draw (hold Ctrl = no snapping) | Snap edges and centres to siblings, the parent frame, guides and its layout grid within 5 px (magenta lines; equal gaps in a row or column show their size), then to whole units |
 | Alt + hover with a selection | Red distances to the hovered layer or the parent frame |
 | Shift+D; Inspect (top bar) | Inspect mode for developers: the canvas only selects, hovers, zooms and pans (edits are refused with a note); hovering shows distances to the selection and an auto-layout frame's padding and gaps; the right panel shows size, position in the frame around the layer, auto layout, colours (hex / RGB / HSL) with their styles and variables, typography, effects and the CSS (px or rem, Copy), annotations and dev links (add, edit, remove), Ready for handoff on top-level frames (Changed after later edits), an Assets list (export settings, SVG icons, image files) and Export code… (HTML + CSS folder). Copy as CSS: Edit menu |
+| Ctrl+Alt+Enter; Present (top bar) | Play the page's prototype from the selected top-level frame, else its first flow, else its first frame, in place of the editor: click, hover, keys, wheel and drag go to the prototype; the bar has the flow picker, Restart, Back, the frame's name, a device body and Fit / 100%; Esc or Close returns to the editor as it was. The prototype plays on a copy: the document never changes |
 | Shift+R; drag out of a ruler; Ctrl+; ; Ctrl+' | Rulers (zero = the selection's artboard); a guide (drag it back or Delete when clicked to remove); show guides; show layout grids. View menu: these and snapping |
 | `1`–`9`, `0` | Layer opacity 10%–90%, 100% (fill colours: swatches in the Fill section) |
 | Middle drag, Space + drag | Pan (Space takes priority over tools) |

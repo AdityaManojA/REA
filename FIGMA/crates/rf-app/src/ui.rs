@@ -202,6 +202,11 @@ pub enum Action {
     VariableEdit(VariableEdit),
     /// Inspect mode and developer handoff (wave 5; `inspect`, `inspect_panel`).
     Inspect(crate::inspect::InspectCmd),
+    /// Play the current page's prototype (wave 6; `present`).
+    Present,
+    /// The Prototype tab: interactions, scrolling, flows, presenter settings (wave 6;
+    /// `prototype_panel`).
+    Proto(ProtoEdit),
 }
 
 /// What the panels show: read once per frame from the app.
@@ -223,6 +228,8 @@ pub struct Model<'a> {
     pub assistant: Option<crate::mcp_server::Indicator>,
     /// Inspect mode: the side panel inspects instead of editing.
     pub inspect: bool,
+    /// The right panel shows the Prototype tab (else Design).
+    pub prototype: bool,
 }
 
 pub struct FrameOut {
@@ -300,6 +307,11 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         edit_menu(ui, m, out);
         view_menu(ui, m, out);
         pages_panel::help_menu(ui, out);
+        let r = ui.button("Present").on_hover_text("Play the page's prototype from the selected frame, else its first flow (Ctrl+Alt+Enter)");
+        test_rect(ui, "present", r.rect);
+        if r.clicked() {
+            out.push(Action::Present);
+        }
         let tip = "Inspect mode for developers: read-only canvas, measurements, CSS, annotations and dev links (Shift+D)";
         let r = ui.add(egui::Button::new("Inspect").selected(m.inspect)).on_hover_text(tip);
         test_rect(ui, "inspect toggle", r.rect);
@@ -1250,6 +1262,18 @@ impl Gui {
 
     /// Runs one UI frame. Returns the frame's output and when egui wants the next frame
     /// (`None` = only on input).
+    /// Runs one UI frame of the presenter (`present_panel`) in place of the editor's panels.
+    pub fn run_present(&mut self, window: &Window, model: &present_panel::PresentModel) -> ((Vec<crate::present::PresentAction>, kurbo::Rect), Option<Duration>) {
+        let raw = self.state.take_egui_input(window);
+        let mut frame = None;
+        let mut full = self.ctx.run_ui(raw, |ui| frame = Some(present_panel::panels(ui, model)));
+        release_button_focus(&self.ctx);
+        let repaint = full.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
+        self.state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
+        self.painter.store(&self.ctx, full);
+        (frame.unwrap_or_default(), repaint.filter(|d| *d < Duration::from_secs(3600)))
+    }
+
     pub fn run(&mut self, window: &Window, model: &Model) -> (FrameOut, Option<Duration>) {
         let mut raw = self.state.take_egui_input(window);
         keep_tab_for_the_canvas(&self.ctx, &mut raw);
@@ -1286,8 +1310,12 @@ pub use structure_panel::StructureEdit;
 mod components_panel;
 mod inspect_panel;
 mod layout_panel;
+mod prototype_panel;
+pub use prototype_panel::ProtoEdit;
 mod styles_panel;
 mod variables_panel;
+// Wave 6: the presenter's bar.
+pub mod present_panel;
 pub use components_panel::ComponentEdit;
 pub use layout_panel::LayoutEdit;
 pub use styles_panel::StyleEdit;

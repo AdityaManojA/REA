@@ -36,7 +36,7 @@ fn list_tools_names_schemas_and_modes() {
     let headless: Vec<&str> = list_tools(Mode::Headless).iter().map(|t| t.name).collect();
     let live: Vec<&str> = list_tools(Mode::Live).iter().map(|t| t.name).collect();
     // 22 core tools (24 live) plus whatever the wave-4 tool groups offer.
-    let grouped: usize = [crate::layout::tools, crate::styles::tools, crate::components::tools, crate::variables::tools, crate::inspect::tools]
+    let grouped: usize = [crate::layout::tools, crate::styles::tools, crate::components::tools, crate::variables::tools, crate::inspect::tools, crate::prototype::tools, crate::present::tools]
         .iter()
         .map(|tools| tools(Mode::Headless).len())
         .sum();
@@ -111,7 +111,7 @@ fn headless_mode_has_no_view_tools() {
     let out = call_tool(&mut s.ctx(), Mode::Headless, "get_viewport", json!({}));
     assert!(out.is_error && out.text().contains("unknown tool"));
     let mut ed = Editor::new(new_document());
-    let mut h = Headless;
+    let mut h = Headless::default();
     let out = call_tool(&mut Ctx::new(&mut ed, None, &mut h), Mode::Live, "get_viewport", json!({}));
     assert!(out.is_error && out.text().contains("running app"), "{}", out.text());
 }

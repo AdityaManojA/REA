@@ -895,6 +895,7 @@ mod tests {
                 marks: Default::default(),
                 assistant: None,
                 inspect,
+                prototype: false,
             }
         }
         let ctx = egui::Context::default();

@@ -11,6 +11,8 @@ rf-scene = { path = "../rf-scene" }
 rf-editor = { path = "../rf-editor" }
 rf-render = { path = "../rf-render" }
 rf-io = { path = "../rf-io" }
+# Prototype expressions are checked with the presenter's parser.
+rf-proto = { path = "../rf-proto" }
 kurbo.workspace = true
 vello.workspace = true
 serde.workspace = true

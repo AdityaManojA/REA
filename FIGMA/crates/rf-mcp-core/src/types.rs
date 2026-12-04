@@ -568,6 +568,9 @@ pub struct NodeInfo {
     /// Developer handoff: annotations, dev links, ready status (top-level frames).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff: Option<crate::HandoffOut>,
+    /// Prototype: interactions (ids as "1:23"), missing destinations, overflow, scroll.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prototype: Option<crate::ProtoOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -724,6 +727,8 @@ pub struct UpdateParams {
     /// Developer handoff: annotations and links (each list given replaces the node's), ready
     /// (top-level frames: mark ready as now, or clear).
     pub handoff: Option<crate::HandoffIn>,
+    /// Prototype: the whole interactions list, overflow (frames), scroll (children of frames).
+    pub prototype: Option<crate::ProtoIn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]

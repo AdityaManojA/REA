@@ -26,6 +26,7 @@ mod input;
 mod layers;
 mod mcp_server;
 mod palette;
+mod present;
 mod props;
 mod snapshots;
 mod rulers;
@@ -96,12 +97,15 @@ struct App {
     assistant: mcp_server::Assistant,
     /// Wakes the event loop from the server thread.
     proxy: Option<EventLoopProxy<mcp_server::UserEvent>>,
+    /// The prototype presenter, while it is open (it replaces the canvas and panels).
+    present: Option<present::Presenter>,
 }
 
 /// The editor on the demo document, measuring text with rf-render (for the settle pass).
 fn new_editor() -> Editor {
     let mut ed = Editor::new(demo_document());
     ed.set_text_measure(Arc::new(|p, wrap| rf_render::measure_text(p, wrap.unwrap_or(f64::INFINITY))));
+    ed.set_expr_check(Arc::new(rf_proto::kind_of));
     ed
 }
 
@@ -130,6 +134,7 @@ impl App {
             dropped: Vec::new(),
             assistant: mcp_server::Assistant::default(),
             proxy: None,
+            present: None,
         }
     }
 
@@ -350,6 +355,12 @@ impl App {
             Action::Io(cmd) => return self.run_io(cmd),
             Action::AssistantAccess => return self.toggle_assistant(),
             Action::Inspect(cmd) => return self.inspect(cmd),
+            Action::Proto(e) => {
+                if let Err(e) = e.apply(&mut self.input) {
+                    self.input.notice = Some(format!("Prototype: {e}"));
+                }
+            }
+            Action::Present => return self.start_present(),
             Action::Page(cmd) => return self.page_cmd(cmd),
             Action::EndGesture => {
                 let active = self.props.is_active();
@@ -384,6 +395,9 @@ impl App {
     }
 
     fn render(&mut self, event_loop: &ActiveEventLoop) {
+        if self.present.is_some() {
+            return self.render_present(event_loop);
+        }
         let (doc_name, doc_title) = (self.doc_name(), self.window_title());
         let (Some(renderer), Some(gui), Some(window)) = (&mut self.renderer, &mut self.gui, &self.window) else {
             return;
@@ -416,6 +430,7 @@ impl App {
             marks,
             assistant: self.assistant.indicator(),
             inspect: self.input.inspect,
+            prototype: self.input.prototype,
         };
         gui.ime_caret = self.input.text_caret_rect();
         let (frame, repaint) = gui.run(window, &model);
@@ -579,6 +594,12 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             }
             _ => ui_repaint,
         };
+        if let Some(changed) = self.present_event(&event) {
+            if changed {
+                self.redraw();
+            }
+            return;
+        }
         let changed = match event {
             WindowEvent::CloseRequested => {
                 if self.confirm_discard() {
@@ -606,6 +627,7 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                 self.input.set_mods(self.mods())
             }
             // While a text is edited on the canvas its keys go to it first.
+            WindowEvent::KeyboardInput { event, .. } if self.is_present_key(&event) => self.start_present(),
             WindowEvent::KeyboardInput { event, .. } if self.text_key_event(&event).is_some() => true,
             WindowEvent::Ime(ime) => self.text_ime_event(&ime),
             WindowEvent::KeyboardInput { event, .. } => {

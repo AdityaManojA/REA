@@ -15,6 +15,8 @@ mod vector;
 mod text_input;
 mod inspect;
 pub use inspect::READ_ONLY;
+mod prototype;
+pub use prototype::Pick;
 pub use text_input::{ImeIn, TextKey};
 
 /// A press that moves less than this (screen pixels) is a click.
@@ -252,6 +254,8 @@ pub enum LabelKind {
     Gap,
     /// Position of the guide being dragged.
     Guide,
+    /// A flow's starting point (wave 6, Prototype tab).
+    Flow,
 }
 
 /// A number drawn on the canvas next to the overlay (by the UI painter, so it stays crisp).
@@ -363,6 +367,9 @@ pub struct Input {
     pub inspect: bool,
     /// Inspect mode: the layer under the pointer.
     hover: Option<NodeId>,
+    /// The Prototype tab is shown: connections on the canvas (`input/prototype.rs`).
+    pub prototype: bool,
+    proto: prototype::ProtoState,
 }
 
 impl Input {
@@ -390,6 +397,8 @@ impl Input {
             text: text_input::CanvasText::default(),
             inspect: false,
             hover: None,
+            prototype: false,
+            proto: prototype::ProtoState::default(),
         }
     }
 
@@ -528,6 +537,9 @@ impl Input {
         }
         if self.inspect {
             self.inspect_marks(&mut o, &mut labels);
+        }
+        if self.prototype && !self.inspect {
+            o.proto = Some(self.proto_marks(&mut labels));
         }
         if let Some(v) = self.vector_marks() {
             // Edit mode shows the points instead of the selection box.
@@ -945,6 +957,9 @@ impl Input {
         if self.inspect {
             return self.inspect_press(screen, mods);
         }
+        if let Some(redraw) = self.proto_press(screen) {
+            return redraw;
+        }
         let world = self.world(screen);
         self.guide_sel = None;
         if self.ruler_axis(screen).is_none() {
@@ -1010,6 +1025,9 @@ impl Input {
         if let Some(redraw) = self.text_pointer_move(screen) {
             return redraw;
         }
+        if let Some(redraw) = self.proto_move(screen) {
+            return redraw;
+        }
         if self.gesture == Gesture::Idle {
             if let Some(redraw) = self.vector_move(screen) {
                 return redraw;
@@ -1062,6 +1080,11 @@ impl Input {
         self.pointer_move(screen);
         if let Some(redraw) = self.text_pointer_up(button) {
             return redraw;
+        }
+        if button == Button::Left {
+            if let Some(redraw) = self.proto_release() {
+                return redraw;
+            }
         }
         if self.gesture == Gesture::Idle {
             if let Some(redraw) = self.vector_up(screen, button) {
@@ -1275,6 +1298,9 @@ impl Input {
     pub fn key(&mut self, key: KeyIn, mods: Mods) -> bool {
         self.end_text_edit();
         self.notice = None;
+        if key == KeyIn::Escape && self.proto_cancel() {
+            return true;
+        }
         if let Some(redraw) = self.inspect_key(key, mods) {
             return redraw;
         }

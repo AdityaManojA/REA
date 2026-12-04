@@ -78,6 +78,8 @@ pub struct Overlay {
     pub hover: Option<Rect>,
     /// Inspect mode: an auto-layout frame's padding and gaps, as translucent bands.
     pub spacing: Vec<Rect>,
+    /// Prototype editing: connections, the connect handle, a connection being dragged.
+    pub proto: Option<crate::proto_overlay::ProtoMarks>,
 }
 
 /// A world segment in screen space; horizontal and vertical ones sit on pixel centres so
@@ -217,6 +219,9 @@ pub fn build_overlay(overlay: &Overlay, view: &Viewport, out: &mut Scene) {
     }
     if let Some(v) = &overlay.vector {
         crate::vector_overlay::draw(v, view, out);
+    }
+    if let Some(p) = &overlay.proto {
+        crate::proto_overlay::draw(p, view, out);
     }
     if let Some(s) = overlay.selection {
         let r = to_screen(view, s);

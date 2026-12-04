@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rf_model::{
-    CollectionId, ComponentLink, DocData, Document, ModeId, Node, NodeId, StyleId, VariableCollection, VariableId, MAX_COLLECTIONS,
+    CollectionId, ComponentLink, ProtoAction, DocData, Document, ModeId, Node, NodeId, StyleId, VariableCollection, VariableId, MAX_COLLECTIONS,
     MAX_STYLES, MAX_VARIABLES,
 };
 
@@ -21,10 +21,40 @@ fn all_nodes(doc: &Document) -> impl Iterator<Item = &Node> {
     })
 }
 
-/// The collections `n` refers to (through bindings and modes) in `data`.
+/// The collections `n` refers to (through bindings, modes and prototype actions) in `data`.
 fn collections_of(data: &DocData, n: &Node) -> Vec<CollectionId> {
     let bound = n.bindings.values().filter_map(|v| data.variable(*v).map(|(c, _)| c.id));
-    bound.chain(n.var_modes.keys().copied()).collect()
+    let mut out: Vec<CollectionId> = bound.chain(n.var_modes.keys().copied()).collect();
+    for i in &n.proto.interactions {
+        crate::walk_actions(&i.actions, &mut |a| match a {
+            ProtoAction::SetVariable { variable, .. } => out.extend(data.variable(*variable).map(|(c, _)| c.id)),
+            ProtoAction::SetVariableMode { collection, .. } => out.push(*collection),
+            _ => {}
+        });
+    }
+    out
+}
+
+/// Points the variables and modes `actions` set at their pasted counterparts; an action
+/// whose variable or mode did not come along is dropped.
+fn remap_actions(actions: &mut Vec<ProtoAction>, remap: &Remap) {
+    actions.retain_mut(|a| match a {
+        ProtoAction::SetVariable { variable, .. } => remap.variables.get(variable).map(|v| *variable = *v).is_some(),
+        ProtoAction::SetVariableMode { collection, mode } => match (remap.collections.get(collection), remap.modes.get(mode)) {
+            (Some(c), Some(m)) => {
+                (*collection, *mode) = (*c, *m);
+                true
+            }
+            _ => false,
+        },
+        ProtoAction::Conditional { branches } => {
+            for b in branches {
+                remap_actions(&mut b.actions, remap);
+            }
+            true
+        }
+        _ => true,
+    });
 }
 
 /// The styles and whole variable collections of `src` that the nodes of `clip` use: what a
@@ -69,7 +99,7 @@ struct Remap {
 ///
 /// Returns the op recording added styles or collections, already applied.
 pub(crate) fn resolve_paste(dst: &mut Document, clip: &Document, map: &IdMap) -> Option<Op> {
-    let pasted: Vec<NodeId> = map.values().copied().filter(|id| dst.get(*id).is_some_and(Node::has_refs)).collect();
+    let pasted: Vec<NodeId> = map.values().copied().filter(|id| dst.get(*id).is_some_and(|n| n.has_refs() || !n.proto.interactions.is_empty())).collect();
     if pasted.is_empty() {
         return None;
     }
@@ -91,6 +121,9 @@ pub(crate) fn resolve_paste(dst: &mut Document, clip: &Document, map: &IdMap) ->
         n.style_refs.retain_map(|s| remap.styles.get(&s).copied());
         n.bindings = n.bindings.iter().filter_map(|(f, v)| Some((*f, *remap.variables.get(v)?))).collect();
         n.var_modes = n.var_modes.iter().filter_map(|(c, m)| Some((*remap.collections.get(c)?, *remap.modes.get(m)?))).collect();
+        for i in &mut n.proto.interactions {
+            remap_actions(&mut i.actions, &remap);
+        }
     }
     // Instance roots first (pasted ids grow in document order), then their descendants.
     for id in &pasted {

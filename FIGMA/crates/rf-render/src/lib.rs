@@ -12,6 +12,8 @@ mod stroke;
 mod text;
 mod text_runs;
 mod vector_overlay;
+mod proto_overlay;
+pub use proto_overlay::{connect_handle, connection_ends, Connection, ProtoMarks, CONNECT_HANDLE_OFFSET_PX, CONNECT_HANDLE_PX};
 pub use vector_overlay::VectorMarks;
 mod text_caret;
 

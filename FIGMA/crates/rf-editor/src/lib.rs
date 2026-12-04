@@ -48,6 +48,10 @@ mod mask;
 mod pen;
 mod vector_edit;
 mod handoff;
+mod prototype;
+pub use prototype::{
+    change_to_targets, check_interactions, connection_to, destinations, in_scrolling_frame, is_screen, set_destination, variant_set, walk_actions, ExprCheck, ProtoError,
+};
 pub use boolean::{boolean_path, BoolOp, ShapeError};
 pub use pen::{Pen, PenPress};
 pub use vector_edit::{Anchor, Part, PointRef, SegmentHit, SubPath, VectorPath};
@@ -476,6 +480,9 @@ pub struct Editor {
     /// Text layout for the settle pass; `None` until the caller installs one (then text
     /// boxes are not re-measured).
     text_measure: Option<TextMeasure>,
+    /// Checks prototype expressions (wave 6); `None` until the caller installs one (then
+    /// any non-blank text is accepted).
+    expr_check: Option<prototype::ExprCheck>,
     /// Why the last edit was refused (a structure change inside an instance, a component
     /// containing itself); taken by the caller with `take_refusal`.
     refusal: Option<String>,
@@ -540,15 +547,15 @@ fn resize_affine(handle: Handle, b: Rect, delta: Vec2, opts: ResizeOpts) -> (Aff
 impl Editor {
     pub fn new(doc: Document) -> Self {
         let page = doc.first_page();
-        Editor { doc, page, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None, text_measure: None, refusal: None }
+        Editor { doc, page, selection: Vec::new(), undo: Vec::new(), redo: Vec::new(), drag: None, text_edit: None, paint_edit: None, saved: Some(0), group: None, text_measure: None, expr_check: None, refusal: None }
     }
 
     /// Swaps in `doc` (a freshly opened or new file): clears selection, history and any drag;
     /// the editor is clean afterwards. The text measurer stays.
     pub fn replace_document(&mut self, doc: Document) {
-        let measure = self.text_measure.take();
+        let (measure, check) = (self.text_measure.take(), self.expr_check.take());
         *self = Editor::new(doc);
-        self.text_measure = measure;
+        (self.text_measure, self.expr_check) = (measure, check);
     }
 
     /// Installs the text measurer the settle pass uses (see [`TextMeasure`]).

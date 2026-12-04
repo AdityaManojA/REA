@@ -15,6 +15,8 @@ mod inspect;
 mod layout;
 mod pages;
 mod paints;
+mod present;
+mod prototype;
 mod render;
 mod repeat;
 mod reply;
@@ -51,6 +53,8 @@ pub use styles::{
 };
 pub use layout::{CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo};
 pub use inspect::{AnnotationIo, CodeOut, CssUnitIo, ColorFormatIo, DevLinkIo, ExportCodeParams, HandoffIn, HandoffOut, InspectOut, InspectParams, ReadyIo};
+pub use present::{InputAction, InputParams, PlayParams, PlayState, StateParams};
+pub use prototype::{FlowOut, FlowsOut, OverflowIo, PresenterOut, ProtoIn, ProtoOut, ScrollIo};
 pub use text_runs::TextRun;
 pub use types::*;
 
@@ -426,6 +430,12 @@ pub trait Host {
     fn view(&mut self) -> Option<ViewHost<'_>> {
         None
     }
+
+    /// Where this owner keeps its prototype player between tool calls (`prototype_*`
+    /// tools); `None`: playing is not available here.
+    fn player(&mut self) -> Option<&mut Option<rf_proto::Player>> {
+        None
+    }
 }
 
 /// The app's canvas view, lent to the view tools.
@@ -438,10 +448,17 @@ pub struct ViewHost<'a> {
     pub fit: fn(Rect, Rect) -> Option<rf_scene::Viewport>,
 }
 
-/// Headless rendering with the automatic GPU backend; no view.
-pub struct Headless;
+/// Headless rendering with the automatic GPU backend; no view; one prototype player.
+#[derive(Default)]
+pub struct Headless {
+    player: Option<rf_proto::Player>,
+}
 
-impl Host for Headless {}
+impl Host for Headless {
+    fn player(&mut self) -> Option<&mut Option<rf_proto::Player>> {
+        Some(&mut self.player)
+    }
+}
 
 /// Everything one tool call works on, borrowed from its owner (a [`Session`] or the app).
 pub struct Ctx<'a> {
@@ -467,6 +484,9 @@ impl<'a> Ctx<'a> {
             std::fs::canonicalize(parent).ok()
         });
         let path = doc_path.map(Path::to_path_buf);
+        if ed.expr_check().is_none() {
+            ed.set_expr_check(prototype::expr_check());
+        }
         Ctx { ed, path, dir, host, prefix: String::new(), user_busy: false, in_group: false }
     }
 
@@ -536,7 +556,7 @@ impl Session {
         path.parent().ok_or("the document path has no folder")?;
         let mut ed = Editor::new(doc);
         ed.set_text_measure(std::sync::Arc::new(|p, wrap| measure_text(p, wrap.unwrap_or(f64::INFINITY))));
-        Ok(Session { ed, path, host: Headless })
+        Ok(Session { ed, path, host: Headless::default() })
     }
 
     /// The tool context for this document.
@@ -857,6 +877,7 @@ impl Ctx<'_> {
             layout: n.layout.as_ref().map(layout::layout_out),
             item: layout::item_out(&*self.ed, id),
             handoff: inspect::handoff_out(doc, n),
+            prototype: prototype::proto_out(doc, n),
         })
     }
 
@@ -1100,10 +1121,10 @@ impl Ctx<'_> {
             || p.layout.is_some()
             || p.item.is_some()
             || text.is_some();
-        if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() && p.handoff.is_none() {
+        if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() && p.handoff.is_none() && p.prototype.is_none() {
             return err(
                 "nothing to update",
-                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff",
+                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff, prototype",
             );
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
@@ -1197,6 +1218,9 @@ impl Ctx<'_> {
             layout::apply(s.ed, id, p.layout.as_ref().map(Option::as_ref), p.item.as_ref())?;
             if let Some(h) = &p.handoff {
                 inspect::apply_handoff(s.ed, id, h)?;
+            }
+            if let Some(pr) = &p.prototype {
+                prototype::apply(s.ed, id, pr)?;
             }
             if let Some(v) = p.visible {
                 s.ed.set_visible(id, v);

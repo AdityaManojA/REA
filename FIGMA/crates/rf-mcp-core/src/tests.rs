@@ -616,7 +616,7 @@ fn render_and_export_validate_inputs() {
         assert!(s.render(&RenderParams { node: None, scale: Some(bad) }).unwrap_err().hint.contains("0.1..=4"));
     }
     assert!(s.render(&RenderParams { node: Some("1:44".into()), scale: None }).is_err());
-    let mut empty = Session { ed: Editor::new(Document::new(1)), path: s.path.clone(), host: Headless };
+    let mut empty = Session { ed: Editor::new(Document::new(1)), path: s.path.clone(), host: Headless::default() };
     assert!(empty.render(&RenderParams::default()).unwrap_err().message.contains("nothing"));
 }
 
@@ -888,3 +888,6 @@ mod layout;
 
 /// Wave 5: inspect, export_code and `handoff` on get_nodes and update.
 mod inspect;
+
+/// Wave 6: `prototype` on get_nodes and update, the flows and presenter_settings tools.
+mod prototype;

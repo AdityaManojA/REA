@@ -87,6 +87,18 @@ pub use variable::{
     MAX_MODES, MAX_VARIABLES, MAX_VARIABLE_NAME_CHARS,
 };
 
+// Wave 6: prototyping (interactions, scrolling, flows, presenter settings).
+mod prototype;
+pub use prototype::{
+    Action as ProtoAction, Branch, Direction, Easing, Expr, Flow, Interaction, Overflow, OverlayPosition, OverlaySettings, PresentSettings, Proto, ScrollBehavior,
+    Transition, TransitionKind, Trigger, MAX_ACTIONS, MAX_FLOWS, MAX_INTERACTIONS,
+};
+mod prototype_check;
+pub use prototype_check::{
+    action_count, valid_expr_text, valid_flow_name, valid_key, valid_transition, KEY_MODIFIERS, MAX_DELAY_MS, MAX_DURATION_MS, MAX_EXPR_CHARS,
+    MAX_FLOW_DESCRIPTION_CHARS, MAX_FLOW_NAME_CHARS, MAX_PROTO_OFFSET,
+};
+
 // Wave 5: developer handoff (annotations, dev links, ready for handoff).
 mod handoff;
 pub use handoff::{
@@ -409,6 +421,10 @@ pub struct Node {
     /// Developer handoff: annotations, dev links, ready mark (`handoff`). Absent when empty.
     #[serde(default, skip_serializing_if = "Handoff::is_empty")]
     pub handoff: Handoff,
+    /// Prototyping: interactions, scrolling, and on pages flows and presenter settings
+    /// (`prototype`). Absent when empty.
+    #[serde(default, skip_serializing_if = "Proto::is_empty")]
+    pub proto: Proto,
 }
 
 impl Node {
@@ -743,6 +759,7 @@ impl Document {
             bindings: BTreeMap::new(),
             var_modes: BTreeMap::new(),
             handoff: Handoff::default(),
+            proto: Proto::default(),
         }
     }
 

@@ -51,7 +51,7 @@ impl Ui {
     fn pump(&mut self, s: &LiveServer) {
         let ed = &mut self.ed;
         s.pump(8, |name, args| {
-            let mut host = Headless;
+            let mut host = Headless::default();
             let mut ctx = Ctx::new(ed, None, &mut host).with_label_prefix("Assistant: ");
             call_tool(&mut ctx, Mode::Live, name, args)
         });

@@ -367,6 +367,9 @@ fn validate_refs(doc: &Document, refs: wave4::Refs) -> Result<(), IoError> {
     if let Some(n) = nodes.iter().find(|n| !n.handoff.is_valid()) {
         return Err(bad(format!("node {:?}: invalid handoff data (annotations, dev links)", n.id)));
     }
+    if let Some(n) = nodes.iter().find(|n| !n.proto.is_valid()) {
+        return Err(bad(format!("node {:?}: invalid prototype data (interactions, flows, presenter settings)", n.id)));
+    }
     wave4::validate_wave4(doc, &nodes, refs)
 }
 
@@ -582,6 +585,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         bindings: Default::default(),
         var_modes: Default::default(),
         handoff: Default::default(),
+        proto: Default::default(),
     };
     nodes.push(root_node);
     unique_style_ids(value.get("styles"))?;
@@ -628,3 +632,5 @@ mod stroke_tests;
 mod wave4_tests;
 #[cfg(test)]
 mod style_tests;
+#[cfg(test)]
+mod prototype_tests;

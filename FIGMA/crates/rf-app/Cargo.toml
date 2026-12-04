@@ -13,6 +13,7 @@ rf-model = { path = "../rf-model" }
 rf-scene = { path = "../rf-scene" }
 rf-render = { path = "../rf-render" }
 rf-editor = { path = "../rf-editor" }
+rf-proto = { path = "../rf-proto" }
 kurbo.workspace = true
 vello.workspace = true
 winit.workspace = true

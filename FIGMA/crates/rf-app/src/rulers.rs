@@ -104,6 +104,8 @@ fn label(p: &Painter, view: &Viewport, l: &Label) {
     let fill = match l.kind {
         LabelKind::Measure | LabelKind::Guide => MEASURE,
         LabelKind::Gap => SNAP,
+        // A flow's starting point: the selection blue.
+        LabelKind::Flow => DROP,
     };
     let galley = p.layout_no_wrap(l.text.clone(), FontId::proportional(10.0), Color32::WHITE);
     let r = Rect::from_center_size(at, galley.size() + egui::vec2(8.0, 4.0));

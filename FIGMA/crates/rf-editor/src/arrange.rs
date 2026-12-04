@@ -91,8 +91,8 @@ fn copy_node(dst: &mut Document, src: &HashMap<NodeId, &Node>, src_id: NodeId, p
     Some(id)
 }
 
-/// In the copies listed in `map`, component links and origins that point at a copied node
-/// point at its copy instead (others are left as they are).
+/// In the copies listed in `map`, component links, origins and prototype destinations that
+/// point at a copied node point at its copy instead (others are left as they are).
 pub(crate) fn retarget(dst: &mut Document, map: &IdMap) {
     for copy in map.values() {
         let Some(n) = dst.get_mut(*copy) else { continue };
@@ -106,6 +106,7 @@ pub(crate) fn retarget(dst: &mut Document, map: &IdMap) {
                 *o = *m;
             }
         }
+        crate::prototype::retarget(n, map);
     }
 }
 

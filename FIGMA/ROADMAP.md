@@ -97,16 +97,18 @@ Done 2026-12-05.
 
 ## Wave 6 — prototyping
 
+Done 2026-12-05. Playable headless too, through the MCP tools `prototype_play`, `prototype_input` and `prototype_state`.
+
 | Feature | Effort | Status |
 |---|---|---|
-| Connections drawn on the canvas, interaction editor, several actions per interaction | M | Planned |
-| Triggers: click, drag, hover, press, mouse enter/leave/down/up, after delay, key | M | Planned |
-| Actions: navigate, back, scroll to, open link, open/swap/close overlay, change to (variants) | M | Planned |
-| Transitions (instant, dissolve, smart animate, move, push, slide) and easing (presets, cubic bezier, springs) | M | Planned |
-| Overlays (position, background, close on outside click), scrolling frames (fixed and sticky layers) | M | Planned |
-| Flows and starting points; presenter window with device frames and scale | M | Planned |
-| Interactive components (instances play their variant's interactions) | S | Planned |
-| Set variable, set variable mode, conditionals with expressions | M | Planned |
+| Connections drawn on the canvas, interaction editor, several actions per interaction | M | Done; connection colours are presets only |
+| Triggers: click, drag, hover, press, mouse enter/leave/down/up, after delay, key | M | Done; Esc is kept for closing the presenter |
+| Actions: navigate, back, scroll to, open link, open/swap/close overlay, change to (variants) | M | Done; open link shows the URL to copy (no browser yet); change to skips nested instance copies |
+| Transitions (instant, dissolve, smart animate, move, push, slide) and easing (presets, cubic bezier, springs) | M | Done; smart animate shows the destination's visibility, text, gradients and images |
+| Overlays (position, background, close on outside click), scrolling frames (fixed and sticky layers) | M | Done; no momentum scrolling |
+| Flows and starting points; presenter window with device frames and scale | M | Done; the presenter replaces the editor in the same window; device bodies don't resize the frame |
+| Interactive components (instances play their variant's interactions) | S | Done |
+| Set variable, set variable mode, conditionals with expressions | M | Done |
 
 ## Wave 7 — assistant panel
 

@@ -32,7 +32,7 @@ fn bridge_relays_stdio_to_the_live_server() {
             let mut ed = Editor::new(new_document());
             while !done.load(Ordering::Relaxed) {
                 server.lock().unwrap().pump(8, |name, args| {
-                    let mut host = Headless;
+                    let mut host = Headless::default();
                     call_tool(&mut Ctx::new(&mut ed, None, &mut host).with_label_prefix("Assistant: "), Mode::Live, name, args)
                 });
                 std::thread::sleep(Duration::from_millis(2));

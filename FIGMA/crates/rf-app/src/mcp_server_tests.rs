@@ -123,6 +123,7 @@ fn model(ed: &Editor, assistant: Option<Indicator>) -> Model<'_> {
         marks: Default::default(),
         assistant,
         inspect: false,
+        prototype: false,
     }
 }
 

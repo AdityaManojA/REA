@@ -178,6 +178,7 @@ pub fn commands() -> Vec<Command> {
         c("view.variables", "Variables…", "", Always, A::Panel(PanelAction::Variables)),
         c("view.assistant", "Assistant access on or off", "", Always, A::AssistantAccess),
         c("view.inspect", "Inspect mode on or off", "Shift+D", Always, A::Inspect(InspectCmd::Toggle)),
+        c("view.present", "Present prototype", "Ctrl+Alt+Enter", Always, A::Present),
     ]
 }
 

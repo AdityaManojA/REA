@@ -135,6 +135,7 @@ fn table_covers_every_command() {
         wanted.push(Action::Page(p));
     }
     wanted.push(Action::AssistantAccess);
+    wanted.push(Action::Present);
     // Inspect: the mode and the selection's code; per-node handoff edits and assets are panel controls.
     use crate::inspect::InspectCmd;
     for i in [InspectCmd::Toggle, InspectCmd::CopyCss(rf_io::CssUnit::Px), InspectCmd::ExportCode(rf_io::CssUnit::Px)] {
@@ -144,7 +145,7 @@ fn table_covers_every_command() {
         // Exhaustive over `Action`: commands are listed, per-node edits are not.
         let command = match a {
             Action::File(_) | Action::Undo | Action::Redo | Action::Tool(_) | Action::ZoomOut | Action::ZoomIn | Action::Zoom100 | Action::Fit => true,
-            Action::Edit(_) | Action::Command(_) | Action::View(_) | Action::Panel(_) | Action::AssistantAccess => true,
+            Action::Edit(_) | Action::Command(_) | Action::View(_) | Action::Panel(_) | Action::AssistantAccess | Action::Present => true,
             Action::Inspect(i) => matches!(i, InspectCmd::Toggle | InspectCmd::CopyCss(_) | InspectCmd::ExportCode(_)),
             Action::Page(p) => !matches!(p, PageCmd::Go(_) | PageCmd::Duplicate(Some(_)) | PageCmd::Delete(Some(_)) | PageCmd::Move(Some(_), _)),
             Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
@@ -153,6 +154,8 @@ fn table_covers_every_command() {
             Action::LayoutEdit(_) | Action::StyleEdit(_) | Action::ComponentEdit(_) | Action::VariableEdit(_) => false,
             Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } => false,
             Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture => false,
+            // The Prototype tab's controls (and its tab switch) are panel controls.
+            Action::Proto(_) => false,
         };
         assert!(command && has(a), "{a:?} is missing from the command table");
     }

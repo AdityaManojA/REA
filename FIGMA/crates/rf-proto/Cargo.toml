@@ -1,0 +1,13 @@
+[package]
+name = "rf-proto"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# The prototype player (wave 6): expressions, easing, transitions and the play state
+# machine. Pure logic: no GPU, window or UI.
+[dependencies]
+kurbo.workspace = true
+rf-model = { path = "../rf-model" }
+rf-scene = { path = "../rf-scene" }
+rf-editor = { path = "../rf-editor" }

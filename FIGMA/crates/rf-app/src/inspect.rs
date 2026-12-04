@@ -83,13 +83,15 @@ pub fn edits_design(action: &Action) -> bool {
         | Action::ZoomOut
         | Action::ZoomIn
         | Action::Zoom100
-        | Action::Fit => false,
+        | Action::Fit
+        | Action::Present => false,
         Action::Select { .. }
         | Action::TextCommit
         | Action::EndGesture
         | Action::View(_)
         | Action::AssistantAccess
         | Action::Inspect(_) => false,
+        Action::Proto(e) => !matches!(e, crate::ui::ProtoEdit::Tab(_)),
     }
 }
 

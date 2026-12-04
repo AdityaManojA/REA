@@ -62,6 +62,8 @@ pub struct Assistant {
     server: Option<LiveServer>,
     confirmed: bool,
     wake: Option<Wake>,
+    /// The prototype the assistant is playing (`prototype_*` tools), kept between calls.
+    player: Option<rf_proto::Player>,
 }
 
 impl Assistant {
@@ -107,11 +109,16 @@ pub struct AppHost<'a> {
     pub backend: BackendChoice,
     pub view: &'a mut Viewport,
     pub canvas: Rect,
+    pub player: &'a mut Option<rf_proto::Player>,
 }
 
 impl Host for AppHost<'_> {
     fn render_rgba(&mut self, doc: &Document, page: NodeId, bounds: Rect, scale: f64, max_side: u32) -> ToolResult<(Vec<u8>, u32, u32, f64)> {
         rf_mcp_core::render_rgba(doc, page, bounds, scale, max_side, self.backend)
+    }
+
+    fn player(&mut self) -> Option<&mut Option<rf_proto::Player>> {
+        Some(self.player)
     }
 
     fn view(&mut self) -> Option<ViewHost<'_>> {
@@ -155,6 +162,7 @@ impl App {
         let Some(server) = self.assistant.server.as_ref() else { return false };
         let mut ran = 0;
         let (input, props, backend, canvas, path) = (&mut self.input, &self.props, self.backend, self.canvas, self.path.as_deref());
+        let player = &mut self.assistant.player;
         let more = server.pump(PER_WAKE, |name, args| {
             ran += 1;
             let mutating = !rf_mcp_core::is_read_only(name);
@@ -164,7 +172,7 @@ impl App {
                 input.end_text_edit();
             }
             let busy = props.is_active();
-            let mut host = AppHost { backend, view: &mut input.view, canvas };
+            let mut host = AppHost { backend, view: &mut input.view, canvas, player: &mut *player };
             let mut ctx = Ctx::new(&mut input.editor, path, &mut host).with_label_prefix(LABEL_PREFIX).with_user_busy(busy);
             call_tool(&mut ctx, Mode::Live, name, args)
         });
