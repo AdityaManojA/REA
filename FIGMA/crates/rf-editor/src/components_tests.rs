@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kurbo::{Rect, Size};
 use rf_model::{
-    AutoLayout, BindField, Color, CollectionId, Constraint, Constraints, LayoutItem, NodeProps, OverrideField, Paint, SizeMode, StyleId, TextProps,
+    AutoLayout, BindField, Color, CollectionId, PropDef, PropValue, Constraint, Constraints, LayoutItem, NodeProps, OverrideField, Paint, SizeMode, StyleId, TextProps,
     VariableId,
 };
 
@@ -291,27 +291,83 @@ fn swap_keeps_overrides_only_for_the_same_structure() {
 }
 
 #[test]
-fn deleting_a_main_detaches_its_instances_in_the_same_step() {
-    let (mut e, m, r, _) = card();
+fn deleting_a_main_keeps_its_instances_and_restore_brings_it_back() {
+    let (mut e, m, r, t) = card();
     let i = e.create_instance(m, Point::new(300.0, 100.0)).unwrap();
     let ri = mirror(&e, i, r);
+    set_fill(&mut e, ri, solid(0.25));
     let before = tree(e.doc());
     let steps = e.undo.len();
     e.select_ids(&[m], false);
     e.delete_selection();
     assert_eq!(e.undo.len(), steps + 1);
-    assert_eq!(e.doc().get(i).unwrap().link, None);
-    assert_eq!(e.doc().get(ri).unwrap().origin, None);
+    // The instance keeps its link and origins (and stops syncing).
+    assert_eq!(e.doc().get(i).unwrap().link, Some(ComponentLink::Instance { main: m }));
+    assert_eq!(e.doc().get(ri).unwrap().origin, Some(r));
     assert!(rf_io_valid(e.doc()));
+    assert_eq!(e.go_to_main(ri), Err(ComponentError::MainMissing));
+    assert_eq!(e.push_to_main(i), Err(ComponentError::MainMissing));
     e.undo();
     assert_eq!(tree(e.doc()), before);
+    assert_eq!(e.restore_main(i), Err(ComponentError::MainExists));
+    e.redo();
+    // Restore: the main comes back with its ids, beside the instance, looking like it.
+    let steps = e.undo.len();
+    assert_eq!(e.restore_main(i), Ok(m));
+    assert_eq!(e.undo.len(), steps + 1);
+    let main = e.doc().get(m).unwrap();
+    assert_eq!((main.link, main.parent, main.children.clone()), (Some(ComponentLink::Main), Some(e.current_page()), vec![r, t]));
+    assert_eq!(rf_scene::world_bounds(e.doc(), m).unwrap().x0, rf_scene::world_bounds(e.doc(), i).unwrap().x1 + 40.0);
+    assert_eq!(e.doc().get(r).unwrap().fills, vec![solid(0.25)]);
+    assert!(e.doc().get(ri).unwrap().overrides.is_empty());
+    assert_eq!(e.selection(), &[m]);
+    // Instances follow it again.
+    set_fill(&mut e, r, solid(0.5));
+    assert_eq!(e.doc().get(ri).unwrap().fills, vec![solid(0.5)]);
+    assert!(rf_io_valid(e.doc()));
+    e.undo();
+    e.undo();
+    assert!(e.doc().get(m).is_none());
+    assert_eq!(e.doc().get(ri).unwrap().fills, vec![solid(0.25)]);
+    assert_eq!(e.restore_main(r), Err(ComponentError::NotInstance));
 }
 
-/// No dangling links (what a file needs).
+#[test]
+fn restoring_a_main_with_a_nested_instance_relinks_the_nested_layers() {
+    let (mut e, card_main, _, _) = card();
+    let b = e.add_frame(Rect::new(0.0, 200.0, 40.0, 220.0)).unwrap();
+    let label = e.add_shape(ShapeKind::Rectangle, Rect::new(5.0, 205.0, 15.0, 215.0)).unwrap();
+    e.select_ids(&[b], false);
+    e.create_component().unwrap();
+    let ib = e.create_instance(b, Point::new(50.0, 25.0)).unwrap();
+    let lb = mirror(&e, ib, label);
+    let ic = e.create_instance(card_main, Point::new(300.0, 100.0)).unwrap();
+    let deep = mirror(&e, ic, lb);
+    set_fill(&mut e, deep, solid(0.25));
+    e.select_ids(&[card_main], false);
+    e.delete_selection();
+    assert!(e.doc().get(ib).is_none());
+    assert_eq!(e.restore_main(ic), Ok(card_main));
+    // The nested Button instance is back, mirroring Button, with the instance's look as
+    // an override.
+    let n = e.doc().get(ib).unwrap();
+    assert_eq!((n.link, n.origin), (Some(ComponentLink::Instance { main: b }), None));
+    let l = e.doc().get(lb).unwrap();
+    assert_eq!((l.origin, l.overrides.clone(), l.fills.clone()), (Some(label), vec![OverrideField::Fills], vec![solid(0.25)]));
+    assert_eq!(mirror(&e, ic, lb), deep, "the instance keeps its layers");
+    assert!(rf_io_valid(e.doc()));
+    // Button edits still reach the nested layers (not the overridden fill).
+    e.select_ids(&[label], false);
+    e.set_opacity(0.5);
+    assert_eq!(e.doc().get(deep).unwrap().opacity, 0.5);
+}
+
+/// No dangling links (what a file needs); an instance may keep the id of a deleted main.
 fn rf_io_valid(doc: &Document) -> bool {
+    let missing = |id: NodeId| rf_model::outer_instance(doc, id).and_then(|i| doc.get(i)?.link?.main()).is_some_and(|m| doc.get(m).is_none());
     tree(doc).values().all(|n| {
-        n.origin.is_none_or(|o| doc.get(o).is_some())
-            && n.link.and_then(ComponentLink::main).is_none_or(|m| doc.get(m).is_some_and(|m| m.link == Some(ComponentLink::Main)))
+        n.origin.is_none_or(|o| doc.get(o).is_some() || missing(n.id))
+            && n.link.and_then(ComponentLink::main).is_none_or(|m| doc.get(m).is_none_or(|m| m.link == Some(ComponentLink::Main)))
     })
 }
 
@@ -530,4 +586,198 @@ fn sync_of_200_instances_of_a_20_node_main_is_fast() {
     assert_eq!(synced, 200);
     eprintln!("sync of 200 instances x 20 nodes: {took:?}");
     assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+}
+
+/// The visibility and text content of `id`.
+fn shown(e: &Editor, id: NodeId) -> (bool, String) {
+    let n = e.doc().get(id).unwrap();
+    (n.visible, if let NodeProps::Text(t) = &n.props { t.content.clone() } else { String::new() })
+}
+
+#[test]
+fn boolean_and_text_properties_drive_bound_layers_of_instances() {
+    let (mut e, m, r, t) = card();
+    let steps = e.undo.len();
+    e.add_property(m, PropDef::new("Show box", PropValue::Bool(false)), Some(r)).unwrap();
+    assert_eq!(e.undo.len(), steps + 1);
+    e.add_property(m, PropDef::new("Label", PropValue::Text(String::new())), Some(t)).unwrap();
+    // Defaults come from the layers; names are unique; a text property needs a text layer.
+    let defs = e.doc().get(m).unwrap().comp.defs.clone();
+    assert_eq!((defs[0].value.clone(), defs[1].value.clone()), (PropValue::Bool(true), PropValue::Text("Hi".into())));
+    assert_eq!(e.doc().get(r).unwrap().comp.binds, vec!["Show box".to_string()]);
+    assert_eq!(e.add_property(m, PropDef::new("Label", PropValue::Bool(true)), None), Err(ComponentError::BadProperty));
+    assert_eq!(e.add_property(m, PropDef::new("X", PropValue::Text(String::new())), Some(r)), Err(ComponentError::BadProperty));
+    assert_eq!(e.add_property(r, PropDef::new("Y", PropValue::Bool(true)), None), Err(ComponentError::NotMain));
+    let a = e.create_instance(m, Point::new(300.0, 100.0)).unwrap();
+    let b = e.create_instance(m, Point::new(300.0, 300.0)).unwrap();
+    let (ra, ta) = (mirror(&e, a, r), mirror(&e, a, t));
+    let (before, base) = (tree(e.doc()), e.undo.len());
+    e.set_property_value(a, "Show box", Some(PropValue::Bool(false))).unwrap();
+    e.set_property_value(a, "Label", Some(PropValue::Text("Buy".into()))).unwrap();
+    assert_eq!((shown(&e, ra).0, shown(&e, ta).1), (false, "Buy".to_string()));
+    assert!(e.doc().get(ra).unwrap().overrides.is_empty(), "values are not field overrides");
+    assert_eq!(shown(&e, mirror(&e, b, t)).1, "Hi", "other instances keep the default");
+    assert_eq!(e.property_values(a)[1].1, PropValue::Text("Buy".into()));
+    assert_eq!(e.property_values(b)[1].1, PropValue::Text("Hi".into()));
+    // Values stay when the main changes.
+    set_fill(&mut e, r, solid(0.5));
+    assert_eq!((shown(&e, ra).0, e.doc().get(ra).unwrap().fills.clone()), (false, vec![solid(0.5)]));
+    assert!(e.set_text(t, TextProps::new("Main", 12.0), Size::new(30.0, 12.0)));
+    assert_eq!(shown(&e, ta).1, "Buy");
+    // Wrong types and unknown names are refused.
+    assert_eq!(e.set_property_value(a, "Label", Some(PropValue::Bool(true))), Err(ComponentError::BadProperty));
+    assert_eq!(e.set_property_value(a, "Nope", Some(PropValue::Bool(true))), Err(ComponentError::BadProperty));
+    assert_eq!(e.set_property_value(r, "Label", None), Err(ComponentError::NotInstance));
+    // Reset to the default.
+    e.set_property_value(a, "Label", None).unwrap();
+    assert_eq!(shown(&e, ta).1, "Main");
+    // Rename follows to bindings and values; a new default shows in the main and the
+    // instances without a value.
+    e.set_property_value(a, "Show box", Some(PropValue::Bool(true))).unwrap();
+    let mut d = PropDef::new("Box", PropValue::Bool(false));
+    d.description = "Shows the box".into();
+    e.edit_property(m, "Show box", d).unwrap();
+    assert_eq!(e.doc().get(r).unwrap().comp.binds, vec!["Box".to_string()]);
+    assert_eq!(e.doc().get(a).unwrap().comp.values.get("Box"), Some(&PropValue::Bool(true)));
+    assert!(!shown(&e, r).0 && !shown(&e, mirror(&e, b, r)).0 && shown(&e, ra).0);
+    // Removing it drops bindings and values.
+    e.remove_property(m, "Box").unwrap();
+    assert!(e.doc().get(r).unwrap().comp.binds.is_empty() && e.doc().get(a).unwrap().comp.values.is_empty());
+    assert_eq!(e.doc().get(m).unwrap().comp.defs.len(), 1);
+    // Unbind / bind.
+    e.bind_property(t, "Label", false).unwrap();
+    assert!(e.doc().get(t).unwrap().comp.binds.is_empty());
+    e.bind_property(t, "Label", true).unwrap();
+    assert_eq!(e.bind_property(ra, "Label", true), Err(ComponentError::BadProperty), "not inside an instance");
+    e.set_component_description(m, "A card").unwrap();
+    assert_eq!(e.doc().get(m).unwrap().comp.description, "A card");
+    assert_eq!(e.undo.len(), base + 11, "one step each");
+    while e.undo.len() > base {
+        e.undo();
+    }
+    assert_eq!(tree(e.doc()), before, "every step undoes exactly");
+}
+
+/// Card main with a nested instance of Icon A; mains Icon A and Icon B (each holding a
+/// rectangle); returns (editor, card, nested, a, b, b's rectangle).
+fn icons() -> (Editor, NodeId, NodeId, NodeId, NodeId, NodeId) {
+    let (mut e, card_main, _, _) = card();
+    let mut icon = |x: f64| {
+        let f = e.add_frame(Rect::new(x, 200.0, x + 20.0, 220.0)).unwrap();
+        let r = e.add_shape(ShapeKind::Rectangle, Rect::new(x + 2.0, 202.0, x + 8.0, 208.0)).unwrap();
+        e.select_ids(&[f], false);
+        e.create_component().unwrap();
+        (f, r)
+    };
+    let (a, _) = icon(0.0);
+    let (b, rb) = icon(100.0);
+    let nested = e.create_instance(a, Point::new(80.0, 25.0)).unwrap();
+    assert_eq!(e.doc().get(nested).unwrap().parent, Some(card_main));
+    (e, card_main, nested, a, b, rb)
+}
+
+#[test]
+fn instance_swap_properties_pick_what_a_nested_instance_shows() {
+    let (mut e, card_main, nested, a, b, rb) = icons();
+    let mut def = PropDef::new("Icon", PropValue::Swap(b));
+    def.preferred = vec![a, b];
+    e.add_property(card_main, def, Some(nested)).unwrap();
+    let d = e.doc().get(card_main).unwrap().comp.defs[0].clone();
+    assert_eq!((d.value, d.preferred), (PropValue::Swap(a), vec![a, b]), "default from the nested instance");
+    let i = e.create_instance(card_main, Point::new(300.0, 100.0)).unwrap();
+    let copy = mirror(&e, i, nested);
+    e.set_property_value(i, "Icon", Some(PropValue::Swap(b))).unwrap();
+    let c = e.doc().get(copy).unwrap();
+    assert_eq!(c.link, Some(ComponentLink::Instance { main: b }));
+    let inner = c.children[0];
+    assert_eq!(e.doc().get(inner).unwrap().origin, Some(rb), "mirrors B's layers");
+    assert!(rf_io_valid(e.doc()));
+    // B's edits reach it; A's do not.
+    set_fill(&mut e, rb, solid(0.5));
+    assert_eq!(e.doc().get(inner).unwrap().fills, vec![solid(0.5)]);
+    // Back to the default.
+    e.set_property_value(i, "Icon", None).unwrap();
+    let c = e.doc().get(copy).unwrap();
+    assert_eq!(c.link, Some(ComponentLink::Instance { main: a }));
+    assert_eq!(e.doc().get(c.children[0]).unwrap().origin, Some(e.doc().get(nested).unwrap().children[0]));
+    // Not a main; would contain itself.
+    assert_eq!(e.set_property_value(i, "Icon", Some(PropValue::Swap(nested))), Err(ComponentError::NotMain));
+    let z = e.add_frame(Rect::new(0.0, 400.0, 200.0, 500.0)).unwrap();
+    e.select_ids(&[z], false);
+    e.create_component().unwrap();
+    let iz = e.create_instance(card_main, Point::new(100.0, 450.0)).unwrap();
+    assert_eq!(e.doc().get(iz).unwrap().parent, Some(z));
+    assert_eq!(e.set_property_value(iz, "Icon", Some(PropValue::Swap(z))), Err(ComponentError::Cycle));
+    // Detaching a swapped instance keeps the nested one an instance of B.
+    e.set_property_value(i, "Icon", Some(PropValue::Swap(b))).unwrap();
+    e.detach(&[i]).unwrap();
+    let c = e.doc().get(copy).unwrap();
+    assert_eq!((c.link, c.origin), (Some(ComponentLink::Instance { main: b }), None));
+    assert_eq!(e.doc().get(c.children[0]).unwrap().origin, Some(rb));
+    assert!(rf_io_valid(e.doc()));
+    // A new default in the main swaps the main's own nested instance.
+    e.edit_property(card_main, "Icon", PropDef::new("Icon", PropValue::Swap(b))).unwrap();
+    assert_eq!(e.doc().get(nested).unwrap().link, Some(ComponentLink::Instance { main: b }));
+}
+
+#[test]
+fn exposed_nested_instances_and_variant_properties() {
+    let (mut e, card_main, nested, a, _, _) = icons();
+    let ra = e.doc().get(a).unwrap().children[0];
+    e.add_property(a, PropDef::new("Dot", PropValue::Bool(true)), Some(ra)).unwrap();
+    let i = e.create_instance(card_main, Point::new(300.0, 100.0)).unwrap();
+    assert!(rf_model::exposed_instances(e.doc(), i).is_empty());
+    e.set_exposed(nested, true).unwrap();
+    let copy = mirror(&e, i, nested);
+    assert_eq!(rf_model::exposed_instances(e.doc(), i), vec![copy]);
+    assert_eq!(e.set_exposed(copy, true), Err(ComponentError::NotInstance));
+    // Its properties are set on the nested copy.
+    e.set_property_value(copy, "Dot", Some(PropValue::Bool(false))).unwrap();
+    let dot = e.doc().get(copy).unwrap().children[0];
+    assert!(!e.doc().get(dot).unwrap().visible);
+    assert!(e.doc().get(mirror(&e, nested, ra)).unwrap().visible, "the main's nested instance keeps the default");
+    // Variant properties come from a component set and swap the instance.
+    let set = e.add_frame(Rect::new(0.0, 600.0, 300.0, 700.0)).unwrap();
+    let mut v = Vec::new();
+    for (k, name) in ["Size=Small", "Size=Large"].into_iter().enumerate() {
+        let x = 10.0 + 100.0 * k as f64;
+        let f = e.add_frame(Rect::new(x, 610.0, x + 50.0, 640.0)).unwrap();
+        assert_eq!(e.doc().get(f).unwrap().parent, Some(set));
+        e.select_ids(&[f], false);
+        e.create_component().unwrap();
+        e.doc.get_mut(f).unwrap().name = name.into();
+        v.push(f);
+    }
+    assert_eq!(crate::variant_properties(e.doc(), v[0]), vec![("Size".into(), "Small".into(), vec!["Small".into(), "Large".into()])]);
+    let iv = e.create_instance(v[0], Point::new(500.0, 800.0)).unwrap();
+    e.set_property_value(iv, "Size", Some(PropValue::Text("Large".into()))).unwrap();
+    assert_eq!(e.doc().get(iv).unwrap().link, Some(ComponentLink::Instance { main: v[1] }));
+    assert_eq!(e.set_property_value(iv, "Size", Some(PropValue::Text("Huge".into()))), Err(ComponentError::BadProperty));
+}
+
+#[test]
+fn push_to_main_moves_overrides_into_the_main() {
+    let (mut e, m, r, t) = card();
+    let a = e.create_instance(m, Point::new(300.0, 100.0)).unwrap();
+    let b = e.create_instance(m, Point::new(300.0, 300.0)).unwrap();
+    let (ra, ta) = (mirror(&e, a, r), mirror(&e, a, t));
+    set_fill(&mut e, ra, solid(0.25));
+    let mut p = TextProps::new("Bye", 12.0);
+    p.auto_resize = rf_model::TextAutoResize::WidthAndHeight;
+    assert!(e.set_text(ta, p, Size::new(25.0, 12.0)));
+    let before = tree(e.doc());
+    let steps = e.undo.len();
+    e.push_to_main(a).unwrap();
+    assert_eq!(e.undo.len(), steps + 1);
+    assert_eq!(e.doc().get(r).unwrap().fills, vec![solid(0.25)]);
+    assert_eq!(shown(&e, t).1, "Bye");
+    assert!(e.doc().get(ra).unwrap().overrides.is_empty() && e.doc().get(ta).unwrap().overrides.is_empty());
+    assert_eq!(e.doc().get(mirror(&e, b, r)).unwrap().fills, vec![solid(0.25)], "other instances follow");
+    // Main edits reach the pushed instance again.
+    set_fill(&mut e, r, solid(0.5));
+    assert_eq!(e.doc().get(ra).unwrap().fills, vec![solid(0.5)]);
+    e.undo();
+    e.undo();
+    assert_eq!(tree(e.doc()), before);
+    assert_eq!(e.push_to_main(ra), Err(ComponentError::NotInstance));
 }

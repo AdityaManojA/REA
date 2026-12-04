@@ -87,9 +87,11 @@ fn validate_styles(doc: &Document, nodes: &[&Node]) -> Result<(), IoError> {
 
 // ---- part 3: components ----
 
-/// Links only on frames; an instance's main exists, is a main component and is not one of the
-/// instance's ancestors; origins exist; overrides sorted without duplicates. With
-/// `Refs::ExternalNodes` a main or origin outside the document is allowed.
+/// Links only on frames; an instance's main, when it exists (an instance keeps the id of a
+/// deleted main so the main can be restored), is a main component and is not one of the
+/// instance's ancestors; origins exist (except under an instance whose main is missing);
+/// overrides sorted without duplicates. With `Refs::ExternalNodes` an origin outside the
+/// document is allowed.
 fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<(), IoError> {
     let external = refs == Refs::ExternalNodes;
     for n in nodes {
@@ -100,8 +102,7 @@ fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<()
             }
             if let ComponentLink::Instance { main } = link {
                 match doc.get(main) {
-                    None if external => {}
-                    None => return Err(bad(format!("instance {id:?}: main component {main:?} is missing"))),
+                    None => {}
                     Some(m) if m.link != Some(ComponentLink::Main) => {
                         return Err(bad(format!("instance {id:?}: {main:?} is not a main component")));
                     }
@@ -117,7 +118,7 @@ fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<()
             }
         }
         if let Some(o) = n.origin {
-            if !external && doc.get(o).is_none() {
+            if !external && doc.get(o).is_none() && !main_missing(doc, n) {
                 return Err(bad(format!("node {id:?}: origin {o:?} is missing")));
             }
             if !external {
@@ -137,6 +138,12 @@ fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<()
         }
     }
     Ok(())
+}
+
+/// True when the outer instance holding `n` has lost its main component.
+fn main_missing(doc: &Document, n: &Node) -> bool {
+    let outer = n.parent.and_then(|p| rf_model::outer_instance(doc, p));
+    outer.and_then(|i| doc.get(i)).and_then(|i| i.link).and_then(ComponentLink::main).is_some_and(|m| doc.get(m).is_none())
 }
 
 /// A node with an origin sits inside an instance, and the origin is a node inside that

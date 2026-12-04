@@ -86,3 +86,55 @@ fn components_and_instances_round_trip_through_the_tools() {
     let text = rf_io::document_to_string(s.doc()).unwrap();
     assert_eq!(&rf_io::document_from_str(&text).unwrap(), s.doc());
 }
+
+#[test]
+fn component_properties_push_and_restore_through_the_tools() {
+    let mut s = session();
+    let names: Vec<&str> = list_tools(Mode::Headless).iter().map(|t| t.name).collect();
+    for t in ["edit_component_property", "bind_component_property", "set_instance_properties", "set_component_info", "push_to_main", "restore_main"] {
+        assert!(names.contains(&t), "{t}");
+    }
+    let r = rect(&mut s, 10.0, 10.0);
+    let m = call(&mut s, "create_component", json!({"ids": [r]}))["id"].as_str().unwrap().to_string();
+    // A boolean property bound to the rectangle; a description.
+    call(&mut s, "edit_component_property", json!({"main": m, "action": "add", "name": "Show", "type": "boolean", "layer": r, "description": "The box"}));
+    call(&mut s, "set_component_info", json!({"id": m, "description": "A card"}));
+    let c = component(&mut s, &m);
+    assert_eq!(c["description"], "A card");
+    assert_eq!(c["properties"], json!([{"name": "Show", "type": "boolean", "value": true, "description": "The box"}]));
+    assert_eq!(serde_json::to_value(info(&mut s, &r)).unwrap()["bound_to"], json!(["Show"]));
+    // An instance hides it.
+    let a = call(&mut s, "create_instance", json!({"main": m, "x": 500, "y": 100}))["id"].as_str().unwrap().to_string();
+    let al = info(&mut s, &a).children[0].clone();
+    call(&mut s, "set_instance_properties", json!({"id": a, "values": {"Show": false}}));
+    assert!(!info(&mut s, &al).visible);
+    assert_eq!(component(&mut s, &a)["properties"][0]["value"], json!(false));
+    assert_eq!(component(&mut s, &a)["properties"][0]["default"], json!(true));
+    let e = call_err(&mut s, "set_instance_properties", json!({"id": a, "values": {"Show": "yes"}}));
+    assert!(e.contains("not a Boolean value"), "{e}");
+    let e = call_err(&mut s, "set_instance_properties", json!({"id": a, "values": {"Nope": true}}));
+    assert!(e.contains("No such property"), "{e}");
+    call(&mut s, "set_instance_properties", json!({"id": a, "values": {"Show": null}}));
+    assert!(info(&mut s, &al).visible);
+    // Rename and remove.
+    call(&mut s, "edit_component_property", json!({"main": m, "action": "edit", "name": "Show", "new_name": "Visible"}));
+    assert_eq!(serde_json::to_value(info(&mut s, &r)).unwrap()["bound_to"], json!(["Visible"]));
+    call(&mut s, "edit_component_property", json!({"main": m, "action": "remove", "name": "Visible"}));
+    assert!(component(&mut s, &m).get("properties").is_none());
+    // Push an override to the main.
+    update(&mut s, json!({"id": al, "fill": "#00FF00"})).unwrap();
+    call(&mut s, "push_to_main", json!({"id": a}));
+    assert_eq!(fill(&mut s, &r), "#00FF00");
+    assert_eq!(overrides(&mut s, &al), json!([]));
+    // Delete the main, then restore it from the instance.
+    call(&mut s, "delete", json!({"ids": [m]}));
+    assert_eq!(component(&mut s, &a)["main_missing"], json!(true));
+    let back = call(&mut s, "restore_main", json!({"id": a}));
+    assert_eq!(back["id"], json!(m));
+    assert_eq!(back["children"], json!([r]));
+    assert!(component(&mut s, &a).get("main_missing").is_none());
+    let e = call_err(&mut s, "restore_main", json!({"id": a}));
+    assert!(e.contains("still exists"), "{e}");
+    let text = rf_io::document_to_string(s.doc()).unwrap();
+    assert_eq!(&rf_io::document_from_str(&text).unwrap(), s.doc());
+}

@@ -2,7 +2,8 @@
 //!
 //! 1. Override detection: an instance node whose overridable field an edit changed, and
 //!    that now differs from the node it mirrors, records that `OverrideField`.
-//! 2. Instances whose main component is gone (deleted, cut, no longer a main) are detached.
+//! 2. Instances whose main component is no longer a main are detached. Instances whose main
+//!    was deleted keep its id and stop syncing until it is restored (`restore_main`).
 //! 3. Every outer instance of a main component the edit touched (a node inside it changed,
 //!    was added, removed or moved), on every page, and every instance the edit touched, is
 //!    rebuilt from its main: children added, removed and reordered to match (matched by
@@ -11,12 +12,20 @@
 //!    constraints. Mains holding instances of other mains are handled after those (an
 //!    instance inside a main is rebuilt before that main's own instances copy it).
 //!
+//! Component properties (wave 8): after the fields, each node takes the values its owning
+//! instance sets for the properties its layer in the main is bound to (visibility, text
+//! content, and for a nested instance the main it shows; its children then mirror that main).
+//! Outer instances are rebuilt after every main whose instances they hold.
+//!
 //! Only fields are copied: style refs, bindings, modes, auto layout and layout items come
 //! along, and the later stages (styles, variables, layout) resolve them in the instance.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rf_model::{enclosing_mains, is_instance, outer_instance, source_of, ComponentLink, Document, Node, NodeId, NodeProps, OverrideField};
+use rf_model::{
+    bound_values, enclosing_mains, is_instance, outer_instance, source_of, would_cycle, ComponentLink, Document, Node, NodeId, NodeProps, OverrideField,
+    PropValue,
+};
 
 use crate::{arrange, structure, subtree, Op, TextMeasure};
 
@@ -61,16 +70,17 @@ pub(super) fn sync(doc: &mut Document, _measure: Option<&TextMeasure>, ops: &[Op
         return out;
     }
     let (instances, order) = scan(doc);
-    for (inst, main) in &instances {
-        if !doc.get(*main).is_some_and(|m| m.link == Some(ComponentLink::Main)) {
+    for (inst, main, _) in &instances {
+        if doc.get(*main).is_some_and(|m| m.link != Some(ComponentLink::Main)) {
             out.extend(detach(doc, *inst));
         }
     }
     // Rebuilding an instance changes every main it sits in.
+    let todo = |dirty: &BTreeSet<NodeId>, inst: &NodeId, uses: &BTreeSet<NodeId>| extra.contains(inst) || uses.iter().any(|m| dirty.contains(m));
     loop {
         let before = dirty.len();
-        for (inst, main) in &instances {
-            if dirty.contains(main) || extra.contains(inst) {
+        for (inst, _, uses) in &instances {
+            if todo(&dirty, inst, uses) {
                 dirty.extend(enclosing_mains(doc, *inst));
             }
         }
@@ -78,31 +88,50 @@ pub(super) fn sync(doc: &mut Document, _measure: Option<&TextMeasure>, ops: &[Op
             break;
         }
     }
-    for m in order {
-        for (inst, _) in instances.iter().filter(|(i, main)| *main == m && (dirty.contains(&m) || extra.contains(i))) {
-            out.extend(rebuild(doc, *inst));
-        }
+    // Each after every main it holds instances of.
+    let rank: BTreeMap<NodeId, usize> = order.iter().enumerate().map(|(i, m)| (*m, i)).collect();
+    let mut queue: Vec<(usize, NodeId)> = instances
+        .iter()
+        .filter(|(i, _, uses)| todo(&dirty, i, uses))
+        .map(|(i, _, uses)| (uses.iter().filter_map(|m| rank.get(m)).max().copied().unwrap_or(0), *i))
+        .collect();
+    queue.sort_by_key(|q| q.0);
+    for (_, inst) in queue {
+        out.extend(rebuild(doc, inst));
     }
     out
 }
 
-/// The outer instances in document order with their mains, and the mains ordered so that a
-/// main comes after every main whose instances it holds.
-fn scan(doc: &Document) -> (Vec<(NodeId, NodeId)>, Vec<NodeId>) {
-    let (mut instances, mut mains) = (Vec::new(), Vec::new());
-    let mut stack = vec![doc.root()];
-    while let Some(id) = stack.pop() {
+/// An outer instance, its main, and the mains of every instance in it (itself included).
+type Outer = (NodeId, NodeId, BTreeSet<NodeId>);
+
+/// The outer instances in document order with their mains and the mains of every instance
+/// in them (themselves included), and the mains ordered so that a main comes after every
+/// main whose instances it holds.
+fn scan(doc: &Document) -> (Vec<Outer>, Vec<NodeId>) {
+    let (mut instances, mut mains, mut links) = (Vec::<Outer>::new(), Vec::new(), Vec::new());
+    let mut stack = vec![(doc.root(), None)];
+    while let Some((id, mut outer)) = stack.pop() {
         let Some(n) = doc.get(id) else { continue };
         match n.link {
             Some(ComponentLink::Main) => mains.push(id),
-            Some(ComponentLink::Instance { main }) if n.origin.is_none() => instances.push((id, main)),
-            _ => {}
+            Some(ComponentLink::Instance { main }) => {
+                if n.origin.is_none() {
+                    outer = Some(instances.len());
+                    instances.push((id, main, BTreeSet::new()));
+                }
+                if let Some(k) = outer {
+                    instances[k].2.insert(main);
+                }
+                links.push((id, main));
+            }
+            None => {}
         }
-        stack.extend(n.children.iter().rev());
+        stack.extend(n.children.iter().rev().map(|c| (*c, outer)));
     }
     // main -> the mains it holds instances of.
     let mut deps: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for (inst, main) in &instances {
+    for (inst, main) in &links {
         for e in enclosing_mains(doc, *inst) {
             deps.entry(e).or_default().push(*main);
         }
@@ -199,51 +228,45 @@ pub(crate) fn same(a: &Node, b: &Node, f: OverrideField) -> bool {
     }
 }
 
+/// Copies override field `f` of `src` into `n`.
+pub(crate) fn take(n: &mut Node, src: &Node, f: OverrideField) {
+    match f {
+        F::Text => {
+            n.style_refs.text = src.style_refs.text;
+            if is_text(n) && is_text(src) {
+                n.props = src.props.clone();
+            }
+        }
+        F::Fills => (n.fills, n.style_refs.fill) = (src.fills.clone(), src.style_refs.fill),
+        F::Strokes => (n.strokes, n.style_refs.stroke) = (src.strokes.clone(), src.style_refs.stroke),
+        F::Effects => (n.effects, n.style_refs.effect) = (src.effects.clone(), src.style_refs.effect),
+        F::Opacity => n.opacity = src.opacity,
+        F::Blend => n.blend_mode = src.blend_mode,
+        F::Visible => n.visible = src.visible,
+        F::CornerRadius => {
+            if corners(n) && corners(src) {
+                n.props = src.props.clone();
+            }
+        }
+        F::Layout => (n.layout, n.item) = (src.layout.clone(), src.item),
+        F::Bindings => (n.bindings, n.var_modes) = (src.bindings.clone(), src.var_modes.clone()),
+        F::Size => n.size = src.size,
+    }
+}
+
 /// `cur` with every field it mirrors taken from `src`, except the overridden ones. An outer
 /// instance root keeps its own place, name, visibility and constraints; descendants take
 /// geometry and structure from their source too (adjusted afterwards, see `rebuild`).
 fn merged(cur: &Node, src: &Node, root: bool) -> Node {
     let mut n = cur.clone();
-    let keep = |f| cur.overrides.contains(&f);
-    if !keep(F::Text) {
-        n.style_refs.text = src.style_refs.text;
-        if is_text(cur) && is_text(src) {
-            n.props = src.props.clone();
+    for f in ALL.into_iter().filter(|f| !cur.overrides.contains(f)) {
+        if !matches!(f, F::Visible | F::Size) || (f == F::Size) == root {
+            take(&mut n, src, f);
         }
-    }
-    if !keep(F::Fills) {
-        (n.fills, n.style_refs.fill) = (src.fills.clone(), src.style_refs.fill);
-    }
-    if !keep(F::Strokes) {
-        (n.strokes, n.style_refs.stroke) = (src.strokes.clone(), src.style_refs.stroke);
-    }
-    if !keep(F::Effects) {
-        (n.effects, n.style_refs.effect) = (src.effects.clone(), src.style_refs.effect);
-    }
-    if !keep(F::Opacity) {
-        n.opacity = src.opacity;
-    }
-    if !keep(F::Blend) {
-        n.blend_mode = src.blend_mode;
-    }
-    if !keep(F::CornerRadius) && corners(cur) && corners(src) {
-        n.props = src.props.clone();
-    }
-    if !keep(F::Layout) {
-        (n.layout, n.item) = (src.layout.clone(), src.item);
-    }
-    if !keep(F::Bindings) {
-        (n.bindings, n.var_modes) = (src.bindings.clone(), src.var_modes.clone());
     }
     (n.clips_content, n.layout_grid) = (src.clips_content, src.layout_grid);
     if root {
-        if !keep(F::Size) {
-            n.size = src.size;
-        }
         return n;
-    }
-    if !keep(F::Visible) {
-        n.visible = src.visible;
     }
     if !(is_text(src) || corners(src)) {
         n.props = src.props.clone();
@@ -265,7 +288,10 @@ fn rebuild(doc: &mut Document, inst: NodeId) -> Vec<Op> {
     for n in &before {
         let src = if n.id == inst { Some(main) } else { n.origin };
         if let Some(s) = src.and_then(|s| doc.get(s)) {
-            let new = merged(n, s, n.id == inst);
+            let mut new = merged(n, s, n.id == inst);
+            for v in bound_values(doc, n.id) {
+                apply_value(doc, &mut new, v);
+            }
             crate::set_node(doc, &new);
         }
     }
@@ -287,8 +313,45 @@ fn rebuild(doc: &mut Document, inst: NodeId) -> Vec<Op> {
     ops
 }
 
+/// Sets what property value `v` controls on instance node `n`: its visibility, its text, or
+/// (a nested instance) the main it shows, when that main exists and fits there.
+fn apply_value(doc: &Document, n: &mut Node, v: PropValue) {
+    match v {
+        PropValue::Bool(b) => n.visible = b,
+        PropValue::Text(t) => {
+            if let NodeProps::Text(p) = &mut n.props {
+                p.content = t;
+            }
+        }
+        PropValue::Swap(m) => {
+            let fits = doc.get(m).is_some_and(|x| x.link == Some(ComponentLink::Main)) && n.parent.is_some_and(|p| !would_cycle(doc, m, p));
+            if is_instance(n) && fits {
+                n.link = Some(ComponentLink::Instance { main: m });
+            }
+        }
+    }
+}
+
+/// The main nested instance `c` shows by an instance swap property, when that differs from
+/// the one its source `sc` has. Its link is set to what it shows (the op recorded).
+fn swapped(doc: &mut Document, c: NodeId, sc: NodeId, ops: &mut Vec<Op>) -> Option<NodeId> {
+    let cur = doc.get(c).filter(|n| is_instance(n))?.clone();
+    let src_link = doc.get(sc)?.link;
+    let mut new = cur.clone();
+    new.link = src_link;
+    for v in bound_values(doc, c).into_iter().filter(|v| matches!(v, PropValue::Swap(_))) {
+        apply_value(doc, &mut new, v);
+    }
+    let link = new.link;
+    if link != cur.link {
+        ops.push(set(doc, cur, new));
+    }
+    link.filter(|_| link != src_link).and_then(ComponentLink::main)
+}
+
 /// Makes the children of instance node `p` match those of its source `s` (by origin and
-/// kind, in order), recursively. Adds, removes and moves only; fields are left alone.
+/// kind, in order), recursively. Adds, removes and moves only; fields are left alone. A
+/// nested instance swapped by a property mirrors the main it shows instead.
 fn reconcile(doc: &mut Document, p: NodeId, s: NodeId, ops: &mut Vec<Op>) {
     let want: Vec<NodeId> = doc.children(s).to_vec();
     let kind = |doc: &Document, id: NodeId| doc.get(id).map(|n| n.kind);
@@ -317,7 +380,8 @@ fn reconcile(doc: &mut Document, p: NodeId, s: NodeId, ops: &mut Vec<Op>) {
     }
     let pairs: Vec<(NodeId, NodeId)> = doc.children(p).iter().copied().zip(want).collect();
     for (c, sc) in pairs {
-        reconcile(doc, c, sc, ops);
+        let src = swapped(doc, c, sc, ops).unwrap_or(sc);
+        reconcile(doc, c, src, ops);
     }
 }
 
@@ -339,6 +403,7 @@ fn copy_source(doc: &mut Document, src: NodeId, parent: NodeId, index: usize, op
         if let Some(n) = doc.get_mut(*copy) {
             n.origin = Some(*from);
             n.overrides.clear();
+            n.comp = Default::default();
             n.link = n.link.filter(|l| matches!(l, ComponentLink::Instance { .. }));
         }
     }
@@ -350,13 +415,31 @@ fn copy_source(doc: &mut Document, src: NodeId, parent: NodeId, index: usize, op
 /// their own mains (their nodes then mirror those mains directly, overrides recomputed).
 pub(crate) fn detach(doc: &mut Document, inst: NodeId) -> Vec<Op> {
     let before = subtree(doc, inst);
-    for n in &before {
+    // Under a nested instance (not counting `inst`): such nodes keep mirroring a main.
+    let nested = |doc: &Document, id: NodeId| {
+        std::iter::successors(doc.get(id).and_then(|n| n.parent), |c| doc.get(*c).and_then(|n| n.parent))
+            .take_while(|c| *c != inst)
+            .any(|c| doc.get(c).is_some_and(is_instance))
+    };
+    let origins: Vec<Option<NodeId>> = before
+        .iter()
+        .map(|n| {
+            let o = n.origin?;
+            match doc.get(o)?.origin {
+                // A node swapped in by a property mirrors its main's node directly.
+                None if nested(doc, n.id) => Some(o),
+                oo => oo,
+            }
+        })
+        .collect();
+    for (n, origin) in before.iter().zip(origins) {
         let Some(cur) = doc.get(n.id) else { continue };
         let mut new = cur.clone();
         if n.id == inst {
             new.link = None;
+            new.comp.values.clear();
         } else {
-            new.origin = n.origin.and_then(|o| doc.get(o)).and_then(|o| o.origin);
+            new.origin = origin;
         }
         crate::set_node(doc, &new);
     }

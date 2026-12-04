@@ -1324,6 +1324,7 @@ mod stroke_panel;
 mod structure_panel;
 pub use structure_panel::StructureEdit;
 // Wave 4 sections; each owns its file.
+mod component_props_panel;
 mod components_panel;
 mod inspect_panel;
 mod layout_panel;

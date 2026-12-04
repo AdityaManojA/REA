@@ -78,7 +78,9 @@ mod pairs;
 mod style;
 mod variable;
 pub use component::{
-    enclosing_mains, in_instance, is_instance, main_reaches, outer_instance, source_of, used_mains, valid_overrides, would_cycle, ComponentLink, OverrideField,
+    bound_values, enclosing_mains, exposed_instances, in_instance, is_instance, main_reaches, outer_instance, owning_instance, prop_value, root_source,
+    source_of, used_mains, valid_overrides, would_cycle, ComponentLink, ComponentProps, OverrideField, PropDef, PropValue, MAX_PROPS, MAX_PROP_NAME_CHARS,
+    MAX_PROP_TEXT_CHARS,
 };
 pub use layout::{AutoLayout, CrossAlign, GridCell, LayoutDirection, LayoutItem, MainAlign, SizeMode, Track, MAX_FR, MAX_GRID_TRACKS, MAX_LAYOUT_LENGTH};
 pub use style::{Style, StyleId, StyleKind, StyleRefs, StyleValue, TextStyleValue, MAX_STYLES, MAX_STYLE_NAME_CHARS};
@@ -425,6 +427,10 @@ pub struct Node {
     /// (`prototype`). Absent when empty.
     #[serde(default, skip_serializing_if = "Proto::is_empty")]
     pub proto: Proto,
+    /// Component properties: definitions on mains, bindings on their layers, values on
+    /// instances (`component`). Absent when empty.
+    #[serde(default, skip_serializing_if = "ComponentProps::is_empty")]
+    pub comp: ComponentProps,
 }
 
 impl Node {
@@ -760,6 +766,7 @@ impl Document {
             var_modes: BTreeMap::new(),
             handoff: Handoff::default(),
             proto: Proto::default(),
+            comp: ComponentProps::default(),
         }
     }
 

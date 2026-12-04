@@ -300,7 +300,7 @@ fn value_editor(ui: &mut Ui, key: Id, value: &VarValue, rect_key: &str) -> Optio
 }
 
 /// `name_field` for a string value: not trimmed, may be empty.
-fn name_field_raw(ui: &mut Ui, key: Id, current: &str, rect_key: &str) -> Option<String> {
+pub(super) fn name_field_raw(ui: &mut Ui, key: Id, current: &str, rect_key: &str) -> Option<String> {
     let kept = ui.data(|d| d.get_temp::<String>(key));
     let mut text = kept.clone().unwrap_or_else(|| current.to_string());
     let r = ui.add(TextEdit::singleline(&mut text).desired_width(110.0));

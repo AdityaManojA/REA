@@ -180,3 +180,50 @@ fn variants_in_a_set_frame_swap_by_property() {
     // A main outside a set has no variants.
     assert!(super::super::components_panel::variants(&ed, inst).is_empty());
 }
+
+#[test]
+fn component_properties_in_the_panel_define_bind_and_set_values() {
+    use rf_model::{PropDef, PropValue};
+    let (mut ed, card, _, inst) = doc();
+    let ctx = ctx();
+    // A main: add a boolean property.
+    ed.select_ids(&[card], false);
+    let acts = tall_click(&ed, &ctx, "add Boolean property");
+    assert_eq!(acts, [Action::ComponentEdit(ComponentEdit::AddProp { main: card, def: PropDef::new("Property 1", PropValue::Bool(true)), layer: None })]);
+    assert_eq!(apply(&mut ed, &acts), 1);
+    tall_frame(&ctx, &model(&ed), vec![]);
+    assert!(rect_of(&ctx, "property Property 1 default").is_some());
+    // A layer of the main: bind its visibility to it.
+    let bx = ed.doc().get(card).unwrap().children[0];
+    ed.select_ids(&[bx], false);
+    tall_frame(&ctx, &model(&ed), vec![]);
+    assert_eq!(tall_click(&ed, &ctx, "bind Visible"), []);
+    let m = model(&ed);
+    tall_frame(&ctx, &m, vec![]);
+    let at = rect_of(&ctx, "bind Visible to Property 1").unwrap().center();
+    let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut acts = tall_frame(&ctx, &m, vec![Event::PointerMoved(at), press(true)]);
+    acts.extend(tall_frame(&ctx, &m, vec![press(false)]));
+    acts.retain(|a| *a != Action::EndGesture);
+    assert_eq!(acts, [Action::ComponentEdit(ComponentEdit::Bind { layer: bx, name: "Property 1".into(), on: true })]);
+    assert_eq!(apply(&mut ed, &acts), 1);
+    // The instance: untick it.
+    ed.select_ids(&[inst], false);
+    let key = format!("value {inst:?} Property 1");
+    let acts = tall_click(&ed, &ctx, &key);
+    assert_eq!(acts, [Action::ComponentEdit(ComponentEdit::SetValue { instance: inst, name: "Property 1".into(), value: Some(PropValue::Bool(false)) })]);
+    assert_eq!(apply(&mut ed, &acts), 1);
+    let inner = ed.doc().get(inst).unwrap().children[0];
+    assert!(!ed.doc().get(inner).unwrap().visible);
+    assert_eq!(tall_click(&ed, &ctx, &format!("{key} reset")).len(), 1);
+    // Push to main: disabled without overrides.
+    assert_eq!(tall_click(&ed, &ctx, "push to main"), []);
+    // Delete the main: Restore main brings it back.
+    ed.select_ids(&[card], false);
+    ed.delete_selection();
+    ed.select_ids(&[inst], false);
+    let acts = tall_click(&ed, &ctx, "restore main");
+    assert_eq!(acts, [Action::ComponentEdit(ComponentEdit::Restore { instance: inst })]);
+    assert_eq!(apply(&mut ed, &acts), 1);
+    assert_eq!(ed.doc().get(card).unwrap().link, Some(ComponentLink::Main));
+}

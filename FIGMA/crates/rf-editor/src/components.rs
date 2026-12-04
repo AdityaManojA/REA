@@ -28,6 +28,13 @@ pub enum ComponentError {
     InsideInstance,
     /// The result would be a component containing an instance of itself.
     Cycle,
+    /// The instance's main component was deleted (restore it first).
+    MainMissing,
+    /// Restore: the instance's main component still exists.
+    MainExists,
+    /// No such component property, a value of the wrong type, or a layer that cannot be
+    /// bound to it.
+    BadProperty,
 }
 
 impl fmt::Display for ComponentError {
@@ -42,6 +49,9 @@ impl fmt::Display for ComponentError {
                 "Layers inside an instance cannot be added, removed or reordered: edit the main component or detach the instance"
             }
             ComponentError::Cycle => "A component cannot contain an instance of itself",
+            ComponentError::MainMissing => "The main component was deleted: restore it first",
+            ComponentError::MainExists => "The main component still exists",
+            ComponentError::BadProperty => "No such property, a value of the wrong type, or a layer that cannot use it",
         })
     }
 }
@@ -75,7 +85,7 @@ pub(crate) fn check_edit(doc: &Document, ops: &[Op]) -> Result<(), ComponentErro
 }
 
 /// The page holding `id`.
-fn page_of(doc: &Document, id: NodeId) -> Option<NodeId> {
+pub(crate) fn page_of(doc: &Document, id: NodeId) -> Option<NodeId> {
     std::iter::successors(Some(id), |c| doc.get(*c).and_then(|n| n.parent)).find(|c| doc.is_page(*c))
 }
 
@@ -85,7 +95,7 @@ fn is_outer(n: &Node) -> bool {
 }
 
 /// True when the subtrees of `a` and `b` have the same shape: kinds and child counts.
-fn same_shape(doc: &Document, a: NodeId, b: NodeId, map: &mut BTreeMap<NodeId, NodeId>) -> bool {
+pub(crate) fn same_shape(doc: &Document, a: NodeId, b: NodeId, map: &mut BTreeMap<NodeId, NodeId>) -> bool {
     let (Some(x), Some(y)) = (doc.get(a), doc.get(b)) else { return false };
     if x.kind != y.kind || x.children.len() != y.children.len() {
         return false;
@@ -230,6 +240,18 @@ impl Editor {
         if self.busy() {
             return Err(ComponentError::Busy);
         }
+        let ops = self.swap_ops(inst, main)?;
+        if ops.is_empty() {
+            return Ok(());
+        }
+        // Settle rebuilds the instance from its new main in the same step.
+        let sel = self.selection.clone();
+        self.commit(ops, sel.clone(), sel);
+        Ok(())
+    }
+
+    /// `swap` without the commit: the ops are applied.
+    pub(crate) fn swap_ops(&mut self, inst: NodeId, main: NodeId) -> Result<Vec<Op>, ComponentError> {
         let Some(old_main) = self.doc.get(inst).filter(|n| is_outer(n)).and_then(|n| n.link).and_then(ComponentLink::main) else {
             return Err(ComponentError::NotInstance);
         };
@@ -237,7 +259,7 @@ impl Editor {
             return Err(ComponentError::NotMain);
         }
         if main == old_main {
-            return Ok(());
+            return Ok(Vec::new());
         }
         if self.doc.get(inst).and_then(|n| n.parent).is_some_and(|p| would_cycle(&self.doc, main, p)) {
             return Err(ComponentError::Cycle);
@@ -260,10 +282,7 @@ impl Editor {
                 ops.push(Op::SetNode { old: Box::new(old), new: Box::new(new) });
             }
         }
-        // Settle rebuilds the instance from its new main in the same step.
-        let sel = self.selection.clone();
-        self.commit(ops, sel.clone(), sel);
-        Ok(())
+        Ok(ops)
     }
 
     /// Clears the overrides of `id`: on an outer instance, of every node in it; on a node
@@ -296,7 +315,10 @@ impl Editor {
         if self.busy() {
             return Err(ComponentError::Busy);
         }
-        let main = self.instance_main(id).filter(|m| self.doc.get(*m).is_some()).ok_or(ComponentError::NotInstance)?;
+        let main = self.instance_main(id).ok_or(ComponentError::NotInstance)?;
+        if self.doc.get(main).is_none() {
+            return Err(ComponentError::MainMissing);
+        }
         let page = page_of(&self.doc, main).ok_or(ComponentError::NotMain)?;
         self.set_current_page(page);
         self.select_ids(&[main], false);

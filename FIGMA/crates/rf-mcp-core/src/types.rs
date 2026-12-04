@@ -559,6 +559,9 @@ pub struct NodeInfo {
     /// Instance nodes: the properties changed on this instance (kept when the main changes).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<String>,
+    /// Layers of a main component: the component properties they follow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bound_to: Vec<String>,
     /// Frames with auto layout: how they place their children.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<crate::LayoutIo>,

@@ -370,6 +370,9 @@ fn validate_refs(doc: &Document, refs: wave4::Refs) -> Result<(), IoError> {
     if let Some(n) = nodes.iter().find(|n| !n.proto.is_valid()) {
         return Err(bad(format!("node {:?}: invalid prototype data (interactions, flows, presenter settings)", n.id)));
     }
+    if let Some(n) = nodes.iter().find(|n| !n.comp.is_valid()) {
+        return Err(bad(format!("node {:?}: invalid component properties (names, texts, limits)", n.id)));
+    }
     wave4::validate_wave4(doc, &nodes, refs)
 }
 
@@ -586,6 +589,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         var_modes: Default::default(),
         handoff: Default::default(),
         proto: Default::default(),
+        comp: Default::default(),
     };
     nodes.push(root_node);
     unique_style_ids(value.get("styles"))?;
