@@ -247,6 +247,24 @@ fn export_writes_shapes_groups_defs_opacity_and_blend() {
 }
 
 #[test]
+fn ellipse_arcs_export_as_paths() {
+    let mut d = Document::new(1);
+    let mut n = NewNode::new(NodeKind::Ellipse, "donut", Size::new(40.0, 40.0));
+    n.props = rf_model::ellipse_props(0.0, 360.0, 0.5);
+    n.fills = vec![Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })];
+    let id = d.insert(d.first_page(), 0, n).unwrap();
+    let svg = export_svg(&d, &[id], 1.0).unwrap();
+    assert!(!svg.contains("<ellipse") && svg.contains("<path d=\"M"), "{svg}");
+    // The hole survives the round trip: the middle stays empty, the ring filled.
+    let back = import_svg(&svg, "x").unwrap().doc;
+    for doc in [&d, &back] {
+        let Some(p) = render(doc, 40) else { return };
+        assert_eq!(px(&p, 40, 20, 20), [255, 255, 255], "the hole");
+        assert_eq!(px(&p, 40, 35, 20), [255, 0, 0], "the ring");
+    }
+}
+
+#[test]
 fn export_then_import_renders_the_same() {
     let d = drawing();
     let svg = export_svg(&d, &[], 1.0).unwrap();

@@ -251,6 +251,15 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
                 return Err(bad(format!("node {id:?}: star inner ratio must be in {MIN_STAR_RATIO}..={MAX_STAR_RATIO}")));
             }
         }
+        NodeProps::EllipseArc { start, sweep, inner_ratio } if !rf_model::valid_ellipse_arc(*start, *sweep, *inner_ratio) => {
+            return Err(bad(format!(
+                "node {id:?}: an ellipse arc needs a start within ±{} degrees, a sweep in 0..={} degrees and an inner \
+                 ratio in 0..={}",
+                rf_model::MAX_ARC_START,
+                rf_model::MAX_ARC_SWEEP,
+                rf_model::MAX_ARC_RATIO
+            )));
+        }
         NodeProps::RegularPolygon { sides } if !(MIN_POINT_COUNT..=MAX_POINT_COUNT).contains(sides) => {
             return Err(bad(format!("node {id:?}: polygon sides must be in {MIN_POINT_COUNT}..={MAX_POINT_COUNT}")));
         }

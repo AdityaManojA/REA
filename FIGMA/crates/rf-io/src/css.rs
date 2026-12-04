@@ -309,6 +309,7 @@ impl Shape {
             Some(
                 NodeProps::Vector { .. }
                 | NodeProps::Star { .. }
+                | NodeProps::EllipseArc { .. }
                 | NodeProps::RegularPolygon { .. }
                 | NodeProps::Line,
             ) => Shape::Svg,

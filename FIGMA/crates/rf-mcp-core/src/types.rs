@@ -548,6 +548,9 @@ pub struct NodeInfo {
     /// Stars only.
     pub points: Option<u32>,
     pub inner_ratio: Option<f64>,
+    /// Ellipses cut to an arc, a pie or a donut only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc: Option<crate::shapes::ArcIo>,
     pub text: Option<TextOut>,
     /// World end points; lines only.
     pub line: Option<[f64; 4]>,
@@ -657,6 +660,8 @@ pub struct CreateParams {
     pub points: Option<u32>,
     /// Star only: inner radius / outer radius, 0.05..=0.95 (default 0.5).
     pub inner_ratio: Option<f64>,
+    /// Ellipse only: an arc, pie or donut.
+    pub arc: Option<crate::shapes::ArcIo>,
     /// Text only (required for text).
     pub text: Option<TextIn>,
     /// Frame only: auto layout (as in update).
@@ -687,6 +692,8 @@ pub struct UpdateParams {
     pub rotation: Option<f64>,
     /// Rect and frame only.
     pub corner_radius: Option<f64>,
+    /// Ellipse only: an arc, pie or donut (the values given change).
+    pub arc: Option<crate::shapes::ArcIo>,
     /// Frame only.
     pub clips_content: Option<bool>,
     /// Use as a mask: the node is not drawn and its outline clips the siblings above it

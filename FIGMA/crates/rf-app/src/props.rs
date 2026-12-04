@@ -8,7 +8,8 @@
 //! - Text styles (font size, alignment, family, weight, italic, line height, spacing, case,
 //!   decoration, vertical alignment, auto-resize mode) run inside a text-edit session (one
 //!   undo step per change unless a typing session is already open).
-//! - Corner radii, polygon/star counts and star ratio run in the property-edit session too.
+//! - Corner radii, polygon/star counts, star ratio and ellipse arcs run in the property-edit
+//!   session too.
 
 use kurbo::{Rect, Vec2};
 use rf_editor::{Editor, Handle};
@@ -39,6 +40,17 @@ pub enum Value<T> {
     None,
     Same(T),
     Mixed,
+}
+
+impl<T> Value<T> {
+    /// `f` applied to a `Same` value.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Value<U> {
+        match self {
+            Value::None => Value::None,
+            Value::Same(v) => Value::Same(f(v)),
+            Value::Mixed => Value::Mixed,
+        }
+    }
 }
 
 /// `Same` when every item is equal, `Mixed` when two differ, `None` when there are none.
@@ -74,6 +86,10 @@ pub struct Summary {
     pub point_count: Value<u32>,
     /// Inner-radius ratio over stars only.
     pub star_ratio: Value<f64>,
+    /// Arc start and sweep (degrees) and inner-radius ratio, over ellipses only.
+    pub arc_start: Value<f64>,
+    pub arc_sweep: Value<f64>,
+    pub arc_ratio: Value<f64>,
     /// The node and what its text section shows when exactly one text node is selected.
     pub text: Option<(NodeId, text::TextView)>,
 }
@@ -122,6 +138,9 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
             NodeProps::Star { inner_ratio, .. } => Some(inner_ratio),
             _ => None,
         })),
+        arc_start: common(nodes.iter().filter_map(|n| rf_model::ellipse_arc(&n.props)).map(|a| a.0)),
+        arc_sweep: common(nodes.iter().filter_map(|n| rf_model::ellipse_arc(&n.props)).map(|a| a.1)),
+        arc_ratio: common(nodes.iter().filter_map(|n| rf_model::ellipse_arc(&n.props)).map(|a| a.2)),
         text: match nodes[..] {
             [n] => text::text_view(ed, n.id).map(|v| (n.id, v)),
             _ => None,
@@ -146,6 +165,9 @@ pub enum PaintEdit {
     PointCount(u32),
     /// Inner-radius ratio of the stars in the selection.
     StarRatio(f64),
+    /// Arc start, sweep (degrees) or inner-radius ratio of the ellipses in the selection;
+    /// `None` keeps that value.
+    EllipseArc(Option<f64>, Option<f64>, Option<f64>),
     /// Degrees, absolute, each node about its own centre.
     Rotation(f64),
     /// A page's background colour (shown with nothing selected).
@@ -430,6 +452,7 @@ fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
         PaintEdit::Radii(r) => ed.set_corner_radii(r),
         PaintEdit::PointCount(n) => ed.set_point_count(n),
         PaintEdit::StarRatio(r) => ed.set_star_ratio(r),
+        PaintEdit::EllipseArc(start, sweep, ratio) => ed.set_ellipse_arc(start, sweep, ratio),
         PaintEdit::Rotation(d) => ed.set_rotation(d),
         PaintEdit::PageBackground(page, c) => _ = ed.set_page_background(page, c),
     }

@@ -868,6 +868,7 @@ impl Ctx<'_> {
                 NodeProps::Star { inner_ratio, .. } => Some(round3(inner_ratio)),
                 _ => None,
             },
+            arc: shapes::arc_out(&n.props),
             text,
             line,
             visible: n.visible,
@@ -954,6 +955,10 @@ impl Ctx<'_> {
         };
         let point_count = count("sides", p.sides)?.or(count("points", p.points)?);
         let inner_ratio = opt(p.inner_ratio, |v| check_range("inner_ratio", v, MIN_STAR_RATIO, MAX_STAR_RATIO))?;
+        if p.arc.is_some() && kind != CreateKind::Ellipse {
+            return err("arc applies to ellipse only", "remove arc");
+        }
+        let arc = shapes::arc_param(p.arc.as_ref())?;
         if p.text.is_some() != (kind == CreateKind::Text) {
             return err("text is required for kind text and only allowed there", "pass text: {\"content\": \"...\"} with kind text");
         }
@@ -1052,6 +1057,9 @@ impl Ctx<'_> {
             if let Some(r) = inner_ratio {
                 s.ed.set_star_ratio(r);
             }
+            if let Some((start, sweep, ratio)) = arc {
+                s.ed.set_ellipse_arc(start, sweep, ratio);
+            }
             layout::apply(s.ed, id, p.layout.as_ref().map(Some), p.item.as_ref())?;
             let n = s.doc().get(id).expect("just created");
             Ok(Created {
@@ -1095,6 +1103,10 @@ impl Ctx<'_> {
         if p.clips_content.is_some() && node.kind != NodeKind::Frame {
             return err(format!("clips_content applies to frame only; {} is a {}", p.id, kind_name(node.kind)), "remove clips_content");
         }
+        let arc = shapes::arc_param(p.arc.as_ref())?;
+        if arc.is_some() && rf_model::ellipse_arc(&node.props).is_none() {
+            return err(format!("arc applies to ellipse only; {} is a {}", p.id, kind_name(node.kind)), "remove arc");
+        }
         // The text's mode after this call: as asked, else `w` makes an auto-width box wrap.
         let text_mode = match &node.props {
             NodeProps::Text(old) => Some(text.as_ref().map_or(old.auto_resize, |t| t.auto_resize)),
@@ -1109,6 +1121,7 @@ impl Ctx<'_> {
             self.ed.can_be_mask(id).or_else(shapes::shape_err)?;
         }
         let geometry_or_paint = [x, y, w, h, rotation, radius].iter().any(Option::is_some)
+            || arc.is_some()
             || p.clips_content.is_some()
             || p.mask.is_some()
             || p.constraints.is_some()
@@ -1124,7 +1137,7 @@ impl Ctx<'_> {
         if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() && p.handoff.is_none() && p.prototype.is_none() {
             return err(
                 "nothing to update",
-                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff, prototype",
+                "pass at least one of x, y, w, h, rotation, corner_radius, arc, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff, prototype",
             );
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
@@ -1187,6 +1200,9 @@ impl Ctx<'_> {
                         notes.push(format!("corner_radius clamped to {} (half the shorter side)", round3(radii[0])));
                     }
                 }
+            }
+            if let Some((start, sweep, ratio)) = arc {
+                s.ed.set_ellipse_arc(start, sweep, ratio);
             }
             if let Some(c) = p.clips_content {
                 s.ed.set_clips_content(id, c);

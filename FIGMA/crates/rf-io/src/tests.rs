@@ -438,6 +438,30 @@ fn star_and_polygon_counts_are_range_checked_on_load() {
     }
 }
 
+#[test]
+fn ellipse_arcs_round_trip_and_are_range_checked_on_load() {
+    let mut d = Document::new(3);
+    let mut n = NewNode::new(NodeKind::Ellipse, "e", Size::new(10.0, 10.0));
+    n.props = rf_model::ellipse_props(45.0, 270.0, 0.5);
+    let id = d.insert(d.first_page(), 0, n).unwrap();
+    let text = document_to_string(&d).unwrap();
+    assert!(text.contains("EllipseArc"), "{text}");
+    assert_eq!(document_from_str(&text).unwrap(), d);
+    for bad in [
+        NodeProps::EllipseArc { start: 0.0, sweep: 361.0, inner_ratio: 0.0 },
+        NodeProps::EllipseArc { start: 0.0, sweep: -1.0, inner_ratio: 0.0 },
+        NodeProps::EllipseArc { start: 400.0, sweep: 90.0, inner_ratio: 0.0 },
+        NodeProps::EllipseArc { start: 0.0, sweep: 90.0, inner_ratio: 1.5 },
+    ] {
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        nodes_mut(&mut v)[2]["props"] = serde_json::to_value(&bad).unwrap();
+        assert_invalid(load_value(&v));
+        let mut b = d.clone();
+        b.get_mut(id).unwrap().props = bad;
+        assert!(matches!(document_to_string(&b), Err(IoError::Invalid(_))));
+    }
+}
+
 /// A version-1 file written before text existed (no Text props anywhere) still loads.
 #[test]
 fn v1_file_without_text_still_loads() {

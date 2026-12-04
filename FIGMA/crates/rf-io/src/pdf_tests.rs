@@ -238,6 +238,17 @@ fn layers_clips_masks_and_strokes_export() {
 }
 
 #[test]
+fn ellipse_arcs_export_as_their_outline() {
+    let mut d = Document::new(1);
+    let page = d.first_page();
+    let pie = add(&mut d, page, NodeKind::Ellipse, (0.0, 0.0, 60.0, 60.0), vec![solid(1.0, 0.0, 0.0)]);
+    d.get_mut(pie).unwrap().props = rf_model::ellipse_props(0.0, 90.0, 0.0);
+    let r = export_pdf(&d, &[pie]).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(page_sizes(&r.bytes), vec![(30.0, 30.0)], "the quarter pie's own extent");
+}
+
+#[test]
 fn effects_are_reported_not_hidden() {
     let mut d = Document::new(1);
     let page = d.first_page();

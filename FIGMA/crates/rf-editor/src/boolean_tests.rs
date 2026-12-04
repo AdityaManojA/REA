@@ -218,6 +218,27 @@ fn flatten_and_outline_stroke() {
 }
 
 #[test]
+fn arcs_flatten_and_combine_as_their_outline() {
+    let (mut ed, [_, r, e, _, _]) = scene();
+    let mut doc = ed.doc().clone();
+    // A half donut: the lower half (0° to 180°, clockwise from the right) of the ring.
+    doc.get_mut(e).unwrap().props = rf_model::ellipse_props(0.0, 180.0, 0.5);
+    ed.replace_document(doc);
+    ed.select_ids(&[e], false);
+    let f = ed.flatten_selection().unwrap();
+    let NodeProps::Vector { path } = &ed.doc().get(f).unwrap().props else { panic!() };
+    let half_ring = std::f64::consts::PI * (50.0 * 50.0 - 25.0 * 25.0) / 2.0;
+    close(area_of(path), half_ring, 5e-3);
+    let hit = |ed: &Editor, id, x: f64, y: f64| rf_scene::hit_test(ed.doc(), Point::new(x, y), 0.0) == Some(id);
+    assert!(hit(&ed, f, 110.0, 100.0) && !hit(&ed, f, 110.0, 65.0) && !hit(&ed, f, 150.0, 30.0), "ring, hole, missing half");
+    assert!(ed.undo());
+    // Union with the square: the donut's hole stays a hole where the square does not cover it.
+    ed.select_ids(&[r, e], false);
+    let u = ed.boolean_selection(BoolOp::Union).unwrap();
+    assert!(hit(&ed, u, 20.0, 20.0) && hit(&ed, u, 150.0, 70.0) && !hit(&ed, u, 125.0, 65.0) && !hit(&ed, u, 150.0, 30.0));
+}
+
+#[test]
 fn masks_toggle_as_one_step_and_refuse_what_has_no_outline() {
     let (mut ed, [a, r, e, _, t]) = scene();
     ed.select_ids(&[r], false);
