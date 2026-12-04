@@ -2,10 +2,12 @@
 //! each side), the 3×3 alignment grid and space between for auto-layout frames; width and
 //! height sizing (fixed / hug / fill), min / max sizes and absolute position for a layer
 //! inside an auto-layout frame (and an auto-layout frame's own hug or fixed sides).
+//! Wave 8: grids (columns and rows typed as tracks, a child's cell), wrapping columns,
+//! baseline alignment and strokes in layout.
 //! Edits apply to every selected node it concerns, keeping each one's other settings.
 
 use egui::{RichText, Sense, Stroke};
-use rf_model::{AutoLayout, CrossAlign, LayoutDirection, LayoutItem, MainAlign, NodeId, NodeProps, SizeMode, MAX_LAYOUT_LENGTH};
+use rf_model::{AutoLayout, CrossAlign, GridCell, LayoutDirection, LayoutItem, MainAlign, NodeId, NodeProps, SizeMode, Track, MAX_GRID_TRACKS, MAX_LAYOUT_LENGTH};
 
 use super::paint_panel::field;
 use super::{test_rect, Action, Editor, Model, Ui, ACCENT, TEXT_WEAK};
@@ -59,18 +61,24 @@ pub(super) fn layout_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     if sel.is_empty() {
         return;
     }
-    let frames: Vec<(NodeId, AutoLayout)> = sel.iter().filter_map(|id| Some((*id, doc.get(*id)?.layout?))).collect();
+    let frames: Vec<(NodeId, AutoLayout)> = sel.iter().filter_map(|id| Some((*id, doc.get(*id)?.layout.clone()?))).collect();
     // Nodes whose sizing auto layout uses: inside one, or auto-layout frames themselves.
     let items: Vec<NodeId> = sel.iter().copied().filter(|id| ed.in_auto_layout(*id) || frames.iter().any(|f| f.0 == *id)).collect();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Auto layout").strong());
         if let Some((_, first)) = frames.first() {
-            for (dir, name) in [(LayoutDirection::Horizontal, "Row"), (LayoutDirection::Vertical, "Column")] {
-                let r = ui.selectable_label(first.direction == dir, name).on_hover_text("Children side by side, or one below the other");
+            for (dir, name) in [(LayoutDirection::Horizontal, "Row"), (LayoutDirection::Vertical, "Column"), (LayoutDirection::Grid, "Grid")] {
+                let r = ui.selectable_label(first.direction == dir, name).on_hover_text("Children side by side, one below the other, or in the cells of a grid");
                 test_rect(ui, &format!("layout {}", name.to_lowercase()), r.rect);
                 if r.clicked() && first.direction != dir {
-                    out.push(layouts(&frames, false, |l| l.direction = dir));
+                    out.push(layouts(&frames, false, |l| {
+                        l.direction = dir;
+                        // A new grid: two hugging columns.
+                        if dir == LayoutDirection::Grid && l.columns.is_empty() {
+                            l.columns = vec![Track::Hug; 2];
+                        }
+                    }));
                 }
             }
         }
@@ -103,7 +111,7 @@ fn layouts(frames: &[(NodeId, AutoLayout)], dragging: bool, f: impl Fn(&mut Auto
     let changes = frames
         .iter()
         .map(|(id, l)| {
-            let mut l = *l;
+            let mut l = l.clone();
             f(&mut l);
             (*id, Some(l))
         })
@@ -111,11 +119,13 @@ fn layouts(frames: &[(NodeId, AutoLayout)], dragging: bool, f: impl Fn(&mut Auto
     Action::LayoutEdit(LayoutEdit::Layout { changes, dragging })
 }
 
-/// The alignment grid, and beside it gap, padding, wrap and space between.
+/// The alignment grid, and beside it gap, padding, wrap, space between, baseline and strokes;
+/// a grid's columns and rows below.
 fn frame_controls(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Action>) {
-    let first = frames[0].1;
+    let first = &frames[0].1;
     let all = |f: fn(&AutoLayout) -> f64| common(frames.iter().map(|(_, l)| f(l)));
     let horizontal = first.direction == LayoutDirection::Horizontal;
+    let grid = first.direction == LayoutDirection::Grid;
     let range = 0.0..=MAX_LAYOUT_LENGTH;
     let per_side = ui.data(|d| d.get_temp::<bool>(sides_key())).unwrap_or(false);
     ui.horizontal(|ui| {
@@ -126,8 +136,9 @@ fn frame_controls(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Ac
                 if let Some((v, d)) = field(ui, "layout gap", all(|l| l.gap), 0.0, range.clone(), 1.0, "", 44.0) {
                     out.push(layouts(frames, d, |l| l.gap = v));
                 }
-                if horizontal && first.wrap {
-                    ui.label(RichText::new("Rows").color(TEXT_WEAK));
+                if first.wraps() || grid {
+                    let name = if horizontal || grid { "Rows" } else { "Cols" };
+                    ui.label(RichText::new(name).color(TEXT_WEAK)).on_hover_text(if horizontal || grid { "Space between rows" } else { "Space between columns" });
                     if let Some((v, d)) = field(ui, "layout cross gap", all(|l| l.cross_gap), 0.0, range.clone(), 1.0, "", 44.0) {
                         out.push(layouts(frames, d, |l| l.cross_gap = v));
                     }
@@ -151,24 +162,44 @@ fn frame_controls(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Ac
                     ui.data_mut(|d| d.insert_temp(sides_key(), !per_side));
                 }
             });
-            ui.horizontal(|ui| {
-                if horizontal {
+            if !grid {
+                ui.horizontal(|ui| {
                     let mut wrap = first.wrap;
-                    let r = ui.checkbox(&mut wrap, "Wrap").on_hover_text("Children flow onto further rows when a row is full");
+                    let r = ui.checkbox(&mut wrap, "Wrap").on_hover_text("Children flow onto further rows (columns) when one is full");
                     test_rect(ui, "layout wrap", r.rect);
                     if r.changed() {
                         out.push(layouts(frames, false, |l| l.wrap = wrap));
                     }
+                    let mut between = first.main_align == MainAlign::SpaceBetween;
+                    let r = ui.checkbox(&mut between, "Space between").on_hover_text("Auto gap: spread the children out, first and last at the padding");
+                    test_rect(ui, "layout space between", r.rect);
+                    if r.changed() {
+                        out.push(layouts(frames, false, |l| l.main_align = if between { MainAlign::SpaceBetween } else { MainAlign::Start }));
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if horizontal {
+                    let mut baseline = first.cross_align == CrossAlign::Baseline;
+                    let r = ui.checkbox(&mut baseline, "Baseline").on_hover_text("Line up the children's first text baselines");
+                    test_rect(ui, "layout baseline", r.rect);
+                    if r.changed() {
+                        out.push(layouts(frames, false, |l| l.cross_align = if baseline { CrossAlign::Baseline } else { CrossAlign::Start }));
+                    }
                 }
-                let mut between = first.main_align == MainAlign::SpaceBetween;
-                let r = ui.checkbox(&mut between, "Space between").on_hover_text("Spread the children out: first and last at the padding");
-                test_rect(ui, "layout space between", r.rect);
+                let mut strokes = first.strokes_in_layout;
+                let r = ui.checkbox(&mut strokes, "Strokes").on_hover_text("Include the children's strokes in the layout (the parts outside their boxes)");
+                test_rect(ui, "layout strokes", r.rect);
                 if r.changed() {
-                    out.push(layouts(frames, false, |l| l.main_align = if between { MainAlign::SpaceBetween } else { MainAlign::Start }));
+                    out.push(layouts(frames, false, |l| l.strokes_in_layout = strokes));
                 }
             });
         });
     });
+    if grid {
+        tracks_field(ui, frames, true, out);
+        tracks_field(ui, frames, false, out);
+    }
     if per_side {
         ui.horizontal(|ui| {
             for (i, side) in SIDES.iter().enumerate() {
@@ -187,15 +218,16 @@ fn frame_controls(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Ac
 /// main alignment and rows the cross one; in a column layout the other way round. With space
 /// between only the cross alignment changes.
 fn align_grid(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Action>) {
-    let l = frames[0].1;
-    let horizontal = l.direction == LayoutDirection::Horizontal;
+    let l = &frames[0].1;
+    // A grid aligns its children in their cells: across by the main alignment.
+    let horizontal = l.direction != LayoutDirection::Vertical;
     let main = match l.main_align {
         MainAlign::Start | MainAlign::SpaceBetween => 0,
         MainAlign::Center => 1,
         MainAlign::End => 2,
     };
     let cross = match l.cross_align {
-        CrossAlign::Start => 0,
+        CrossAlign::Start | CrossAlign::Baseline => 0,
         CrossAlign::Center => 1,
         CrossAlign::End => 2,
     };
@@ -225,6 +257,100 @@ fn align_grid(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Action
             }
         }
     }
+}
+
+/// Columns or rows of the grids as typed tracks (`100 hug 1fr`), applied when the field
+/// lets go and every track is valid.
+fn tracks_field(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], columns: bool, out: &mut Vec<Action>) {
+    let get = |l: &AutoLayout| if columns { l.columns.clone() } else { l.rows.clone() };
+    let shown = match common(frames.iter().map(|(_, l)| get(l))) {
+        Value::Same(t) => t.iter().map(Track::label).collect::<Vec<_>>().join(" "),
+        _ => String::new(),
+    };
+    let name = if columns { "columns" } else { "rows" };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(if columns { "Cols" } else { "Rows" }).color(TEXT_WEAK));
+        // The typed text lives in egui's memory while the field has focus.
+        let id = ui.make_persistent_id(("rf-layout-tracks", name));
+        let mut text = ui.data_mut(|m| m.get_temp::<String>(id)).unwrap_or(shown);
+        let hint = if columns { "e.g. 100 hug 1fr" } else { "hug" };
+        let r = ui
+            .add(egui::TextEdit::singleline(&mut text).desired_width(150.0).hint_text(hint))
+            .on_hover_text("Sizes: a number (fixed), hug (fits its children) or 1fr (a share of the room left)");
+        test_rect(ui, &format!("layout {name}"), r.rect);
+        if r.has_focus() {
+            ui.data_mut(|m| m.insert_temp(id, text.clone()));
+        } else {
+            ui.data_mut(|m| m.remove::<String>(id));
+        }
+        if r.lost_focus() {
+            match parse_tracks(&text) {
+                Some(t) => out.push(layouts(frames, false, |l| if columns { l.columns = t.clone() } else { l.rows = t.clone() })),
+                None => _ = ui.label(RichText::new("numbers, hug or 1fr").color(TEXT_WEAK).small()),
+            }
+        }
+    });
+}
+
+/// Tracks separated by spaces or commas; `None` when one is not valid or there are too many.
+pub(super) fn parse_tracks(text: &str) -> Option<Vec<Track>> {
+    let t: Vec<Track> = text.split([' ', ',']).filter(|s| !s.is_empty()).map(Track::parse).collect::<Option<_>>()?;
+    (t.len() <= usize::from(MAX_GRID_TRACKS) && t.iter().all(Track::is_valid)).then_some(t)
+}
+
+/// One number of a cell: test key, label, tooltip, its value as shown and how to set it.
+type CellPart = (&'static str, &'static str, &'static str, fn(&GridCell) -> u16, fn(&mut GridCell, u16));
+
+/// A grid child's cell: automatic (the next free one), or column, row and spans (shown from 1).
+fn cell_controls(ui: &mut Ui, ed: &Editor, items: &[NodeId], out: &mut Vec<Action>) {
+    let doc = ed.doc();
+    let cells: Vec<Option<GridCell>> = items.iter().filter_map(|id| doc.get(*id).map(|n| n.item.cell)).collect();
+    let fixed = cells.iter().all(Option::is_some);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Cell").color(TEXT_WEAK));
+        let mut auto = !fixed;
+        let r = ui.checkbox(&mut auto, "Auto").on_hover_text("Placed in the next free cell; off: in the cell given");
+        test_rect(ui, "layout cell auto", r.rect);
+        if r.changed() {
+            // Pinned where it sits now.
+            let changes = items
+                .iter()
+                .filter_map(|id| {
+                    let mut it = ed.doc().get(*id)?.item;
+                    (it.size_h, it.size_v) = ed.layout_modes(*id)?;
+                    it.cell = if auto { None } else { ed.grid_cell(*id) };
+                    Some((*id, it))
+                })
+                .collect();
+            out.push(Action::LayoutEdit(LayoutEdit::Item { changes, dragging: false }));
+        }
+        if !fixed {
+            return;
+        }
+        let max = f64::from(MAX_GRID_TRACKS);
+        let parts: [CellPart; 4] = [
+            ("col", "Col", "Column", |c| c.column + 1, |c, v| c.column = v - 1),
+            ("row", "Row", "Row", |c| c.row + 1, |c, v| c.row = v - 1),
+            ("col span", "Span", "Columns spanned", |c| c.column_span, |c, v| c.column_span = v),
+            ("row span", "x", "Rows spanned", |c| c.row_span, |c, v| c.row_span = v),
+        ];
+        for (key, label, tip, get, set) in parts {
+            let v = common(cells.iter().flatten().map(|c| f64::from(get(c))));
+            ui.label(RichText::new(label).color(TEXT_WEAK)).on_hover_text(tip);
+            if let Some((v, d)) = field(ui, &format!("layout cell {key}"), v, 1.0, 1.0..=max, 0.1, "", 30.0) {
+                out.push(items_edit(ed, items, d, |it| {
+                    if let Some(c) = &mut it.cell {
+                        set(c, v.round() as u16);
+                        // Kept within the grid's limit.
+                        c.column_span = c.column_span.min(MAX_GRID_TRACKS - c.column.min(MAX_GRID_TRACKS - 1));
+                        c.row_span = c.row_span.min(MAX_GRID_TRACKS - c.row.min(MAX_GRID_TRACKS - 1));
+                        c.column = c.column.min(MAX_GRID_TRACKS - c.column_span);
+                        c.row = c.row.min(MAX_GRID_TRACKS - c.row_span);
+                    }
+                }));
+            }
+        }
+    });
 }
 
 /// `items` with sizing as layout sees it (what `Editor::set_items` takes), each changed by `f`.
@@ -285,6 +411,13 @@ fn item_controls(ui: &mut Ui, ed: &Editor, items: &[NodeId], out: &mut Vec<Actio
                 limit(ui, ed, items, axis, false, out);
             });
         }
+    }
+    let in_grid = |id: &NodeId| {
+        let parent = doc.get(*id).and_then(|n| n.parent).and_then(|p| doc.get(p));
+        parent.and_then(|p| p.layout.as_ref()).is_some_and(|l| l.direction == LayoutDirection::Grid)
+    };
+    if items.iter().all(|id| in_grid(id) && doc.get(*id).is_some_and(|n| !n.item.absolute)) {
+        cell_controls(ui, ed, items, out);
     }
     if can_fill {
         let mut absolute = n.item.absolute;

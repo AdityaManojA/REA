@@ -8,14 +8,18 @@
 //! `SetGeometry` and `SetProps` (text auto-resize modes) ops. It never runs on load. Drags
 //! preview the same pass from a snapshot (`crate::layout::Preview`).
 //!
-//! Rules (see `rf_model::layout`): children in `children` order (the back-most first);
+//! Rules (see `rf_model::layout`; wave 8 adds wrapping columns, baseline alignment, strokes
+//! in layout and grids, `compute_grid`): children in `children` order (the back-most first);
 //! hidden and absolute children are skipped (absolute ones follow their constraints when the
 //! frame's size changes); groups, vectors and rotated or skewed children keep their size and
 //! are placed by their bounding box; a line only stretches along its length; text hugs by
 //! its auto-resize mode and is measured with the installed measurer (none: kept as is).
 
 use kurbo::{Affine, Point, Rect, Size};
-use rf_model::{CrossAlign, Document, LayoutDirection, LayoutItem, MainAlign, Node, NodeId, NodeKind, NodeProps, SizeMode, TextAutoResize, TextProps};
+use rf_model::{
+    supports_sides, AutoLayout, CrossAlign, Document, GridCell, LayoutDirection, LayoutItem, LineHeight, MainAlign, Node, NodeId, NodeKind, NodeProps, SizeMode, StrokeAlign, TextAutoResize,
+    TextProps, Track,
+};
 
 use crate::layout::{set_state, LayoutState};
 use crate::{set_geometry, structure, Geometry, Op, TextMeasure, EPS};
@@ -246,9 +250,67 @@ fn natural(doc: &Document, m: Option<&TextMeasure>, id: NodeId, w: Option<f64>, 
 
 fn cross_offset(align: CrossAlign, free: f64) -> f64 {
     match align {
-        CrossAlign::Start => 0.0,
+        CrossAlign::Start | CrossAlign::Baseline => 0.0,
         CrossAlign::Center => free / 2.0,
         CrossAlign::End => free,
+    }
+}
+
+/// The room `id`'s visible strokes take outside its box (left, top, right, bottom; parent
+/// units) when its auto-layout parent includes strokes in layout; else none.
+fn stroke_room(doc: &Document, id: NodeId) -> [f64; 4] {
+    let Some(n) = doc.get(id) else { return [0.0; 4] };
+    let parent = n.parent.and_then(|p| doc.get(p)).and_then(|p| p.layout.as_ref());
+    if !parent.is_some_and(|l| l.strokes_in_layout) {
+        return [0.0; 4];
+    }
+    let (sx, sy) = diagonal(n.transform).map_or((1.0, 1.0), |(a, d)| (a.abs(), d.abs()));
+    let mut room = [0.0f64; 4];
+    for s in n.strokes.iter().filter(|s| s.paint.visible()) {
+        let outside = match s.align {
+            StrokeAlign::Inside => 0.0,
+            StrokeAlign::Center => 0.5,
+            StrokeAlign::Outside => 1.0,
+        };
+        let w = match s.sides {
+            Some(d) if supports_sides(n) => [d.left, d.top, d.right, d.bottom],
+            _ => [s.width; 4],
+        };
+        for (i, r) in room.iter_mut().enumerate() {
+            let scale = if i % 2 == 0 { sx } else { sy };
+            *r = r.max(w[i].max(0.0) * outside * scale);
+        }
+    }
+    room
+}
+
+/// `v` (with `extra` room around the box) clamped as the box's min / max asks.
+fn clamp_outer(v: f64, extra: f64, lo: Option<f64>, hi: Option<f64>) -> f64 {
+    clamp(v - extra, lo, hi) + extra
+}
+
+/// The pixel line height of `p`'s first line.
+fn line_height(p: &TextProps) -> f64 {
+    match p.line_height {
+        LineHeight::Auto => 1.2 * p.font_size,
+        LineHeight::Percent(v) => f64::from(v) / 100.0 * p.font_size,
+        LineHeight::Px(v) => f64::from(v),
+    }
+}
+
+/// How far below the top of `id`'s bounding box (sized `size`, parent units) its first
+/// baseline lies: a text's first line (0.8 em below the top of the em box centred in its
+/// line, as the SVG export places it), an auto-layout frame's first child's, else the bottom.
+fn baseline(doc: &Document, m: Option<&TextMeasure>, id: NodeId, size: Size) -> f64 {
+    let Some(n) = doc.get(id) else { return size.height };
+    let Some((a, d)) = diagonal(n.transform).filter(|(a, d)| *a > 0.0 && *d > 0.0 && n.kind != NodeKind::Group) else { return size.height };
+    match &n.props {
+        NodeProps::Text(p) => ((line_height(p) - p.font_size) / 2.0 + 0.8 * p.font_size) * d,
+        _ if n.layout.as_ref().is_some_and(|l| l.direction != LayoutDirection::Grid) => {
+            let plan = compute(doc, m, id, Some(size.width / a), Some(size.height / d));
+            plan.kids.first().map_or(size.height, |k| (k.origin.y + baseline(doc, m, k.id, k.size)) * d)
+        }
+        _ => size.height,
     }
 }
 
@@ -259,6 +321,10 @@ struct Kid {
     cross: SizeMode,
     item: LayoutItem,
     resize: (bool, bool),
+    /// Room for strokes: left, top, right, bottom.
+    room: [f64; 4],
+    /// Room along the main and the cross axis (both sides).
+    extra: (f64, f64),
 }
 
 /// Lays out auto-layout frame `frame` with its own size set to `w` × `h` (`None`: hug the
@@ -266,9 +332,12 @@ struct Kid {
 /// where each flow child goes. A frame without auto layout keeps its size and places nothing.
 pub(crate) fn compute(doc: &Document, m: Option<&TextMeasure>, frame: NodeId, w: Option<f64>, h: Option<f64>) -> Plan {
     let Some(n) = doc.get(frame) else { return Plan::default() };
-    let Some(l) = n.layout else { return Plan { size: n.size, kids: Vec::new() } };
+    let Some(l) = &n.layout else { return Plan { size: n.size, kids: Vec::new() } };
+    if l.direction == LayoutDirection::Grid {
+        return compute_grid(doc, m, n, l, w, h);
+    }
     let horiz = l.direction == LayoutDirection::Horizontal;
-    let wrap = l.wrap && horiz;
+    let wrap = l.wraps();
     let [pl, pt, pr, pb] = l.padding;
     let (pad_main, pad_cross) = if horiz { (pl + pr, pt + pb) } else { (pt + pb, pl + pr) };
     let (given_main, given_cross) = if horiz { (w, h) } else { (h, w) };
@@ -283,13 +352,18 @@ pub(crate) fn compute(doc: &Document, m: Option<&TextMeasure>, frame: NodeId, w:
             let k = doc.get(*c).filter(|k| k.visible && !k.item.absolute)?;
             let (mw, mh) = modes(doc, *c);
             let (main, cross) = if horiz { (mw, mh) } else { (mh, mw) };
-            Some(Kid { id: *c, main, cross, item: k.item, resize: resizable(k) })
+            let room = stroke_room(doc, *c);
+            let (ew, eh) = (room[0] + room[2], room[1] + room[3]);
+            let extra = if horiz { (ew, eh) } else { (eh, ew) };
+            Some(Kid { id: *c, main, cross, item: k.item, resize: resizable(k), room, extra })
         })
         .collect();
     let count = kids.len();
+    // Sizes with the room for strokes around them.
     let size_of = |k: &Kid, main: Option<f64>, cross: Option<f64>| {
-        let (a, b) = wh(main, cross);
-        mc(natural(doc, m, k.id, a, b))
+        let (a, b) = wh(main.map(|v| (v - k.extra.0).max(0.0)), cross.map(|v| (v - k.extra.1).max(0.0)));
+        let (sm, sc) = mc(natural(doc, m, k.id, a, b));
+        (sm + k.extra.0, sc + k.extra.1)
     };
 
     // Cross sides that fill: the inner size, or in a hugging frame the largest other child.
@@ -328,7 +402,10 @@ pub(crate) fn compute(doc: &Document, m: Option<&TextMeasure>, frame: NodeId, w:
             let share = (free / open.len() as f64).max(0.0);
             let held: Vec<(usize, f64)> = open
                 .iter()
-                .map(|&i| (i, clamp(share, limits(&kids[i].item, horiz).0, limits(&kids[i].item, horiz).1)))
+                .map(|&i| {
+                    let (lo, hi) = limits(&kids[i].item, horiz);
+                    (i, clamp_outer(share, kids[i].extra.0, lo, hi))
+                })
                 .filter(|(_, v)| *v != share)
                 .collect();
             if held.is_empty() {
@@ -350,7 +427,8 @@ pub(crate) fn compute(doc: &Document, m: Option<&TextMeasure>, frame: NodeId, w:
     // Cross sides with the final main sizes (a wrapping text's height follows its width).
     let mut crosses: Vec<f64> = kids.iter().enumerate().map(|(i, k)| size_of(k, Some(mains[i]), cross_given[i]).1).collect();
 
-    // Rows: one, or greedy rows when wrapping in a known width.
+    // Lines (rows, or columns of a vertical layout): one, or greedy ones when wrapping in a
+    // known size.
     let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
     match inner_main.filter(|_| wrap) {
         Some(inner) => {
@@ -370,18 +448,35 @@ pub(crate) fn compute(doc: &Document, m: Option<&TextMeasure>, frame: NodeId, w:
     }
     rows.retain(|r| !r.is_empty());
     if wrap {
-        // Filling the cross side in a wrapped layout: the height of its row.
+        // Filling the cross side in a wrapped layout: the size of its line.
         for r in &rows {
             let fixed = r.clone().filter(|i| kids[*i].cross != SizeMode::Fill).map(|i| crosses[i]).reduce(f64::max);
             let line = fixed.or_else(|| r.clone().map(|i| crosses[i]).reduce(f64::max)).unwrap_or(0.0);
             for i in r.clone().filter(|i| kids[*i].cross == SizeMode::Fill) {
                 let (lo, hi) = limits(&kids[i].item, !horiz);
-                crosses[i] = clamp(line, lo, hi);
+                crosses[i] = clamp_outer(line, kids[i].extra.1, lo, hi);
             }
         }
     }
+    // Baseline alignment: each child's baseline below its top (room for strokes included);
+    // a line is as tall as the most above plus the most below its baseline.
+    let base: Option<Vec<f64>> = (horiz && l.cross_align == CrossAlign::Baseline).then(|| {
+        kids.iter()
+            .enumerate()
+            .map(|(i, k)| k.room[1] + baseline(doc, m, k.id, Size::new(mains[i] - k.extra.0, crosses[i] - k.extra.1)))
+            .collect()
+    });
+    let above: Vec<f64> = rows.iter().map(|r| base.as_ref().map_or(0.0, |b| r.clone().map(|i| b[i]).fold(0.0, f64::max))).collect();
     let row_main: Vec<f64> = rows.iter().map(|r| r.clone().map(|i| mains[i]).sum::<f64>() + l.gap * (r.len() - 1) as f64).collect();
-    let row_cross: Vec<f64> = rows.iter().map(|r| r.clone().map(|i| crosses[i]).fold(0.0, f64::max)).collect();
+    let row_cross: Vec<f64> = rows
+        .iter()
+        .enumerate()
+        .map(|(j, r)| {
+            let tallest = r.clone().map(|i| crosses[i]).fold(0.0, f64::max);
+            let below = base.as_ref().map_or(0.0, |b| r.clone().map(|i| crosses[i] - b[i]).fold(0.0, f64::max));
+            tallest.max(above[j] + below)
+        })
+        .collect();
     let cross_gap = if wrap { l.cross_gap } else { 0.0 };
     let content_main = row_main.iter().copied().fold(0.0, f64::max);
     let content_cross = row_cross.iter().sum::<f64>() + cross_gap * rows.len().saturating_sub(1) as f64;
@@ -409,18 +504,161 @@ pub(crate) fn compute(doc: &Document, m: Option<&TextMeasure>, frame: NodeId, w:
             MainAlign::SpaceBetween => (0.0, l.gap),
         };
         for i in row.clone() {
-            let off = at_c + cross_offset(l.cross_align, line - crosses[i]);
+            let k = &kids[i];
+            let off = at_c
+                + match &base {
+                    Some(b) => above[r] - b[i],
+                    None => cross_offset(l.cross_align, line - crosses[i]),
+                };
+            let [rl, rt, ..] = k.room;
+            let (mi, ci) = (mains[i] - k.extra.0, crosses[i] - k.extra.1);
             let (origin, size) = if horiz {
-                (Point::new(pl + at_m, pt + off), Size::new(mains[i], crosses[i]))
+                (Point::new(pl + at_m + rl, pt + off + rt), Size::new(mi, ci))
             } else {
-                (Point::new(pl + off, pt + at_m), Size::new(crosses[i], mains[i]))
+                (Point::new(pl + off + rl, pt + at_m + rt), Size::new(ci, mi))
             };
-            placed.push(Placed { id: kids[i].id, origin, size, resize: kids[i].resize });
+            placed.push(Placed { id: k.id, origin, size, resize: k.resize });
             at_m += mains[i] + gap;
         }
         at_c += row_cross[r] + cross_gap;
     }
     Plan { size: if horiz { Size::new(main, cross) } else { Size::new(cross, main) }, kids: placed }
+}
+
+/// Offset of a box in a cell `free` larger than it, by `align` across.
+fn main_offset(align: MainAlign, free: f64) -> f64 {
+    match align {
+        MainAlign::Start | MainAlign::SpaceBetween => 0.0,
+        MainAlign::Center => free / 2.0,
+        MainAlign::End => free,
+    }
+}
+
+/// Grid track sizes: fixed ones as given, hugging ones (and `fr` ones when the inner size
+/// is not known) from `hug(track)`, `fr` ones sharing what the others and the gaps leave of
+/// `inner`.
+fn track_sizes(tracks: &[Track], inner: Option<f64>, gap: f64, hug: impl Fn(usize) -> f64) -> Vec<f64> {
+    let mut out: Vec<f64> = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| match t {
+            Track::Fixed(v) => *v,
+            Track::Fr(_) if inner.is_some() => 0.0,
+            Track::Hug | Track::Fr(_) => hug(i),
+        })
+        .collect();
+    let weight = |t: &Track| if let Track::Fr(f) = t { *f } else { 0.0 };
+    let total: f64 = tracks.iter().map(weight).sum();
+    if let (Some(inner), true) = (inner, total > 0.0) {
+        let used: f64 = out.iter().sum::<f64>() + gap * tracks.len().saturating_sub(1) as f64;
+        let free = (inner - used).max(0.0);
+        for (i, t) in tracks.iter().enumerate() {
+            if let Track::Fr(f) = t {
+                out[i] = free * f / total;
+            }
+        }
+    }
+    out
+}
+
+/// Total size of `n` tracks from `at` with the gaps between them.
+fn span(sizes: &[f64], at: usize, n: usize, gap: f64) -> f64 {
+    sizes[at..at + n].iter().sum::<f64>() + gap * n.saturating_sub(1) as f64
+}
+
+/// Where every one of `items` goes in a grid `columns` wide (at least 1): (column, row,
+/// column span, row span). Those with a cell take it (the grid widens to fit them); the
+/// others take the next free cell, row by row. Also the number of columns.
+pub(crate) fn grid_cells(items: &[Option<GridCell>], columns: usize) -> (Vec<[usize; 4]>, usize) {
+    let as_usize = |c: &GridCell| [c.column, c.row, c.column_span.max(1), c.row_span.max(1)].map(usize::from);
+    let cols = items.iter().flatten().map(|c| as_usize(c)[0] + as_usize(c)[2]).fold(columns.max(1), usize::max);
+    let mut taken = std::collections::HashSet::new();
+    for [c, r, cs, rs] in items.iter().flatten().map(as_usize) {
+        for x in c..c + cs {
+            for y in r..r + rs {
+                taken.insert((x, y));
+            }
+        }
+    }
+    let mut next = 0;
+    let cells = items
+        .iter()
+        .map(|cell| match cell {
+            Some(c) => as_usize(c),
+            None => {
+                while taken.contains(&(next % cols, next / cols)) {
+                    next += 1;
+                }
+                let at = (next % cols, next / cols);
+                taken.insert(at);
+                next += 1;
+                [at.0, at.1, 1, 1]
+            }
+        })
+        .collect();
+    (cells, cols)
+}
+
+/// `compute` for a grid (see `rf_model::layout`).
+fn compute_grid(doc: &Document, m: Option<&TextMeasure>, n: &Node, l: &AutoLayout, w: Option<f64>, h: Option<f64>) -> Plan {
+    let [pl, pt, pr, pb] = l.padding;
+    let kids: Vec<(NodeId, &Node)> = n.children.iter().filter_map(|c| doc.get(*c).filter(|k| k.visible && !k.item.absolute).map(|k| (*c, k))).collect();
+    let (cells, ncols) = grid_cells(&kids.iter().map(|(_, k)| k.item.cell).collect::<Vec<_>>(), l.columns.len());
+    let nrows = cells.iter().map(|c| c[1] + c[3]).fold(l.rows.len(), usize::max);
+    let track = |ts: &[Track], i: usize| ts.get(i).copied().unwrap_or(Track::Hug);
+    let cols: Vec<Track> = (0..ncols).map(|i| track(&l.columns, i)).collect();
+    let rows: Vec<Track> = (0..nrows).map(|i| track(&l.rows, i)).collect();
+    let modes: Vec<(SizeMode, SizeMode)> = kids.iter().map(|(id, _)| modes(doc, *id)).collect();
+    let rooms: Vec<[f64; 4]> = kids.iter().map(|(id, _)| stroke_room(doc, *id)).collect();
+    let extra = |i: usize| (rooms[i][0] + rooms[i][2], rooms[i][1] + rooms[i][3]);
+
+    // Columns from the children's own widths, then each child's width.
+    let own: Vec<Size> = kids.iter().map(|(id, _)| natural(doc, m, *id, None, None)).collect();
+    let inner_w = w.map(|v| (v - pl - pr).max(0.0));
+    // A hugging track fits its one-track children that do not fill, or when all of them
+    // fill, those.
+    let hug = |axis: usize, track: usize, size: &dyn Fn(usize) -> f64| {
+        let fills = |i: usize| if axis == 0 { modes[i].0 } else { modes[i].1 } == SizeMode::Fill;
+        let mine: Vec<usize> = (0..kids.len()).filter(|i| cells[*i][axis] == track && cells[*i][axis + 2] == 1).collect();
+        let pool: Vec<usize> = mine.iter().copied().filter(|i| !fills(*i)).collect();
+        let pool = if pool.is_empty() { mine } else { pool };
+        pool.into_iter().map(size).fold(0.0, f64::max)
+    };
+    let col_w = track_sizes(&cols, inner_w, l.gap, |c| hug(0, c, &|i| own[i].width + extra(i).0));
+    let widths: Vec<f64> = (0..kids.len())
+        .map(|i| match modes[i].0 {
+            SizeMode::Fill => clamp_outer(span(&col_w, cells[i][0], cells[i][2], l.gap), extra(i).0, kids[i].1.item.min_w, kids[i].1.item.max_w),
+            _ => own[i].width + extra(i).0,
+        })
+        .collect();
+    // Rows from the children's heights at those widths, then each child's height.
+    let tall: Vec<f64> = (0..kids.len()).map(|i| natural(doc, m, kids[i].0, Some((widths[i] - extra(i).0).max(0.0)), None).height + extra(i).1).collect();
+    let inner_h = h.map(|v| (v - pt - pb).max(0.0));
+    let row_h = track_sizes(&rows, inner_h, l.cross_gap, |r| hug(1, r, &|i| tall[i]));
+    let heights: Vec<f64> = (0..kids.len())
+        .map(|i| match modes[i].1 {
+            SizeMode::Fill => clamp_outer(span(&row_h, cells[i][1], cells[i][3], l.cross_gap), extra(i).1, kids[i].1.item.min_h, kids[i].1.item.max_h),
+            _ => tall[i],
+        })
+        .collect();
+
+    let content_w = span(&col_w, 0, ncols, l.gap);
+    let content_h = if nrows == 0 { 0.0 } else { span(&row_h, 0, nrows, l.cross_gap) };
+    let width = w.unwrap_or_else(|| clamp(content_w + pl + pr, n.item.min_w, n.item.max_w));
+    let height = h.unwrap_or_else(|| clamp(content_h + pt + pb, n.item.min_h, n.item.max_h));
+    let placed = (0..kids.len())
+        .map(|i| {
+            let [c, r, cs, rs] = cells[i];
+            let x = pl + span(&col_w, 0, c, l.gap) + if c > 0 { l.gap } else { 0.0 };
+            let y = pt + span(&row_h, 0, r, l.cross_gap) + if r > 0 { l.cross_gap } else { 0.0 };
+            let dx = main_offset(l.main_align, span(&col_w, c, cs, l.gap) - widths[i]);
+            let dy = cross_offset(l.cross_align, span(&row_h, r, rs, l.cross_gap) - heights[i]);
+            let (ew, eh) = extra(i);
+            let origin = Point::new(x + dx + rooms[i][0], y + dy + rooms[i][1]);
+            Placed { id: kids[i].0, origin, size: Size::new(widths[i] - ew, heights[i] - eh), resize: resizable(kids[i].1) }
+        })
+        .collect();
+    Plan { size: Size::new(width, height), kids: placed }
 }
 
 // ---- writing a layout ----
@@ -514,7 +752,7 @@ pub(crate) fn snapshot(doc: &Document, roots: &[NodeId]) -> Vec<Saved> {
             NodeProps::Text(p) => Some(p.clone()),
             _ => None,
         };
-        out.push(Saved { id, geometry: (n.transform, n.size), text, state: (n.layout, n.item) });
+        out.push(Saved { id, geometry: (n.transform, n.size), text, state: (n.layout.clone(), n.item) });
         stack.extend(n.children.iter().rev());
     }
     out
@@ -527,7 +765,7 @@ pub(crate) fn restore(doc: &mut Document, saved: &[Saved]) {
             continue;
         }
         set_geometry(doc, s.id, s.geometry);
-        set_state(doc, s.id, s.state);
+        set_state(doc, s.id, s.state.clone());
         if let (Some(p), Some(n)) = (&s.text, doc.get_mut(s.id)) {
             n.props = NodeProps::Text(p.clone());
         }
@@ -551,9 +789,9 @@ pub(crate) fn changed_ops(doc: &Document, saved: &[Saved], skip: impl Fn(NodeId)
                 }
             }
         }
-        let state = (n.layout, n.item);
+        let state = (n.layout.clone(), n.item);
         if state != s.state {
-            ops.push(Op::SetLayout { node: s.id, old: s.state, new: state });
+            ops.push(Op::SetLayout { node: s.id, old: s.state.clone(), new: state });
         }
     }
     ops

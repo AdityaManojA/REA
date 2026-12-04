@@ -26,8 +26,9 @@ pub(crate) fn validate_wave4(doc: &Document, nodes: &[&Node], refs: Refs) -> Res
 
 // ---- part 1: auto layout ----
 
-/// Auto layout only on frames, with gap and padding in range; layout-item limits in range
-/// with min <= max. (Hug or Fill where they do not apply is ignored, not an error.)
+/// Auto layout only on frames, with gap, padding and grid tracks in range; layout-item limits
+/// in range with min <= max, and grid cells in range. (Hug or Fill where they do not apply,
+/// and a cell outside a grid, are ignored, not errors.)
 fn validate_layout(nodes: &[&Node]) -> Result<(), IoError> {
     for n in nodes {
         let id = n.id;
@@ -36,11 +37,11 @@ fn validate_layout(nodes: &[&Node]) -> Result<(), IoError> {
                 return Err(bad(format!("node {id:?}: only frames have auto layout")));
             }
             if !l.is_valid() {
-                return Err(bad(format!("node {id:?}: auto layout gap and padding must be in 0..={}", rf_model::MAX_LAYOUT_LENGTH)));
+                return Err(bad(format!("node {id:?}: auto layout gap, padding and fixed grid tracks must be in 0..={}, fr tracks above 0, at most {} tracks", rf_model::MAX_LAYOUT_LENGTH, rf_model::MAX_GRID_TRACKS)));
             }
         }
         if !n.item.is_valid() {
-            return Err(bad(format!("node {id:?}: layout min/max sizes must be in 0..={} with min <= max", rf_model::MAX_LAYOUT_LENGTH)));
+            return Err(bad(format!("node {id:?}: layout min/max sizes must be in 0..={} with min <= max, grid cells within {} tracks", rf_model::MAX_LAYOUT_LENGTH, rf_model::MAX_GRID_TRACKS)));
         }
     }
     Ok(())

@@ -1,6 +1,6 @@
 //! Editor overlay: selection outline and handles, marquee, in-progress shape, ruler guides,
-//! layout grids, snapping lines, Alt distance measurements and Inspect mode's hover outline
-//! and spacing bands. Never part of an export.
+//! layout grids, snapping lines, Alt distance measurements, Inspect mode's hover outline
+//! and spacing bands, and auto layout's padding and gap handles. Never part of an export.
 //!
 //! Inputs are in world space; everything is drawn in screen space so line widths and
 //! handle sizes stay constant at any zoom.
@@ -76,8 +76,11 @@ pub struct Overlay {
     pub vector: Option<crate::vector_overlay::VectorMarks>,
     /// Inspect mode: the hovered layer's outline.
     pub hover: Option<Rect>,
-    /// Inspect mode: an auto-layout frame's padding and gaps, as translucent bands.
+    /// Inspect mode, or a padding or gap handle hovered or dragged: an auto-layout frame's
+    /// padding and gaps, as translucent bands.
     pub spacing: Vec<Rect>,
+    /// The selected auto-layout frame's padding and gap handles: short bars.
+    pub spacing_handles: Vec<Line>,
     /// Prototype editing: connections, the connect handle, a connection being dragged.
     pub proto: Option<crate::proto_overlay::ProtoMarks>,
 }
@@ -192,6 +195,11 @@ pub fn build_overlay(overlay: &Overlay, view: &Viewport, out: &mut Scene) {
     }
     for r in &overlay.spacing {
         out.fill(Fill::NonZero, id, SPACING_FILL, None, &view.to_affine().transform_rect_bbox(*r));
+    }
+    for l in &overlay.spacing_handles {
+        let s = screen_line(view, *l);
+        out.stroke(&Stroke::new(4.0), id, WHITE, None, &s);
+        out.stroke(&Stroke::new(2.0), id, MEASURE_COLOR, None, &s);
     }
     if let Some(h) = overlay.hover {
         out.stroke(&line, id, SELECTION_BLUE, None, &to_screen(view, h));

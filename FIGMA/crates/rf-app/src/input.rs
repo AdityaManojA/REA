@@ -17,6 +17,7 @@ mod inspect;
 pub use inspect::READ_ONLY;
 mod prototype;
 pub use prototype::Pick;
+mod spacing;
 pub use text_input::{ImeIn, TextKey};
 
 /// A press that moves less than this (screen pixels) is a click.
@@ -320,6 +321,8 @@ enum Press {
     Text,
     /// A new guide out of a ruler (`index` None) or an existing guide being dragged.
     Guide { axis: GuideAxis, index: Option<usize> },
+    /// An auto-layout frame's padding or gap handle (`input/spacing.rs`), from `value`.
+    Spacing { frame: NodeId, which: spacing::Spacing, value: f64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -514,6 +517,8 @@ impl Input {
                         labels.push(Label { at: g.line.midpoint(), text: length_text(g.value), kind: LabelKind::Gap });
                     }
                 }
+                // Drawn by `spacing_marks`.
+                Press::Spacing { .. } => {}
                 Press::Guide { axis, .. } => {
                     let position = self.guide_pos(axis);
                     o.guides.push(GuideMark { axis, position, active: true });
@@ -538,6 +543,7 @@ impl Input {
         if self.inspect {
             self.inspect_marks(&mut o, &mut labels);
         }
+        self.spacing_marks(&mut o, &mut labels);
         if self.prototype && !self.inspect {
             o.proto = Some(self.proto_marks(&mut labels));
         }
@@ -998,6 +1004,9 @@ impl Input {
         if let Some(h) = handle {
             return Press::Resize(h);
         }
+        if let Some((frame, which, value)) = self.spacing_at(world) {
+            return Press::Spacing { frame, which, value };
+        }
         if let Some(i) = self.guide_at(world) {
             return Press::Guide { axis: self.editor.guides()[i].axis, index: Some(i) };
         }
@@ -1058,6 +1067,7 @@ impl Input {
                         Press::Move { .. } if mods.alt || self.mods.alt => self.editor.begin_move_duplicate(),
                         Press::Move { .. } => self.editor.begin_move(),
                         Press::Resize(h) => self.editor.begin_resize(h),
+                        Press::Spacing { .. } => self.editor.begin_paint_edit(),
                         _ => {}
                     }
                     if matches!(press, Press::Move { .. } | Press::Resize(_)) && self.editor.is_dragging() {
@@ -1070,6 +1080,9 @@ impl Input {
                 }
                 if matches!(press, Press::Resize(_)) {
                     text::fit_heights(&mut self.editor);
+                }
+                if let Press::Spacing { frame, which, value } = press {
+                    self.spacing_drag(frame, which, value, start, screen);
                 }
                 true
             }
@@ -1103,6 +1116,7 @@ impl Input {
                     (Press::Move { .. }, true) if self.mods.ctrl => self.editor.end_drag_free_at(b),
                     (Press::Move { .. }, true) => self.editor.end_drag_at(b),
                     (Press::Resize(_), true) => self.editor.end_drag(),
+                    (Press::Spacing { .. }, true) => self.editor.end_paint_edit(),
                     (Press::Move { reclick: true }, false) => self.select_at(a, mods),
                     // Ctrl: any depth; otherwise the children of the entered container.
                     (Press::Marquee, true) if mods.ctrl => self.editor.select_in_rect(Rect::from_points(a, b), mods.shift),
@@ -1278,6 +1292,10 @@ impl Input {
         self.vector_cancel();
         if self.editor.is_dragging() {
             self.editor.cancel_drag();
+        }
+        if let Gesture::Left { press: Press::Spacing { .. }, dragging: true, .. } = self.gesture {
+            // The values set so far stay, as one undo step.
+            self.editor.end_paint_edit();
         }
         self.gesture = Gesture::Idle;
         self.snap = None;

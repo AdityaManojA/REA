@@ -15,7 +15,7 @@ use rf_model::{
     effective_align, BindField, BlendMode, Color, CrossAlign, Document, Effect, Gradient, ImageId,
     ImageScaleMode, LayoutDirection, LineHeight, MainAlign, Node, NodeId, NodeKind, NodeProps,
     PaddingSide, Paint, SizeMode, StrokeAlign, StyleId, TextAlign, TextAutoResize, TextCase,
-    TextVerticalAlign, VarValue, VariableId,
+    TextVerticalAlign, Track, VarValue, VariableId,
 };
 use rf_scene::measure::parent_frame;
 use rf_scene::{node_bounds, world_transform};
@@ -274,7 +274,7 @@ fn inspect_place(doc: &Document, id: NodeId) -> Place {
         return Place::Root;
     };
     let f = doc.get(frame).expect("parent_frame returns a node");
-    match f.layout {
+    match &f.layout {
         Some(l) if n.parent == Some(frame) && !n.item.absolute => Place::Flow(l.direction),
         _ => world_transform(doc, frame).map_or(Place::Root, |t| Place::Absolute(t.inverse())),
     }
@@ -547,7 +547,7 @@ impl<'a> Cx<'a> {
             (true, w, sw, BindField::Width, "width"),
             (false, h, sh, BindField::Height, "height"),
         ] {
-            let main = flow.is_some_and(|d| (d == LayoutDirection::Horizontal) == horizontal);
+            let main = flow.is_some_and(|d| d != LayoutDirection::Grid && (d == LayoutDirection::Horizontal) == horizontal);
             match mode {
                 SizeMode::Fixed => {
                     let v = self.bound(n, field, self.len(len), true);
@@ -563,8 +563,13 @@ impl<'a> Cx<'a> {
                 }
                 SizeMode::Hug => {}
                 SizeMode::Fill if main => out.push("flex", "1 1 0"),
+                SizeMode::Fill if flow == Some(LayoutDirection::Grid) && horizontal => out.push("justify-self", "stretch"),
                 SizeMode::Fill => out.push("align-self", "stretch"),
             }
+        }
+        if let (Some(LayoutDirection::Grid), Some(c)) = (flow, n.item.cell) {
+            out.push("grid-column", format!("{} / span {}", c.column + 1, c.column_span));
+            out.push("grid-row", format!("{} / span {}", c.row + 1, c.row_span));
         }
         let it = n.item;
         for (prop, v) in [
@@ -579,29 +584,47 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// An auto-layout frame as a flex container.
+    /// An auto-layout frame as a flex container (a grid as a CSS grid).
     fn flex(&mut self, n: &Node, out: &mut Decls) {
-        let Some(l) = n.layout else { return };
-        out.push("display", "flex");
-        out.push(
-            "flex-direction",
-            if l.direction == LayoutDirection::Horizontal {
-                "row"
-            } else {
-                "column"
-            },
-        );
-        if l.wrap && l.direction == LayoutDirection::Horizontal {
-            out.push("flex-wrap", "wrap");
+        let Some(l) = &n.layout else { return };
+        let grid = l.direction == LayoutDirection::Grid;
+        let horizontal = l.direction == LayoutDirection::Horizontal;
+        if grid {
+            out.push("display", "grid");
+            for (prop, tracks) in [("grid-template-columns", &l.columns), ("grid-template-rows", &l.rows)] {
+                if !tracks.is_empty() {
+                    let v: Vec<String> = tracks
+                        .iter()
+                        .map(|t| match t {
+                            Track::Fixed(v) => self.len(*v),
+                            Track::Hug => "max-content".to_string(),
+                            Track::Fr(f) => format!("{}fr", num(*f)),
+                        })
+                        .collect();
+                    out.push(prop, v.join(" "));
+                }
+            }
+        } else {
+            out.push("display", "flex");
+            out.push("flex-direction", if horizontal { "row" } else { "column" });
+            if l.wraps() {
+                out.push("flex-wrap", "wrap");
+            }
         }
-        if l.main_align != MainAlign::SpaceBetween && l.gap > 0.0
+        // The gap along the flow, and between wrapped lines (grid: columns, then rows).
+        let (main_gap, line_gap) = match (grid || horizontal, grid || l.wraps()) {
+            (_, false) => ("gap", ""),
+            (true, true) => ("column-gap", "row-gap"),
+            (false, true) => ("row-gap", "column-gap"),
+        };
+        if (grid || l.main_align != MainAlign::SpaceBetween) && l.gap > 0.0
             || n.bindings.contains_key(&BindField::Gap)
         {
             let v = self.bound(n, BindField::Gap, self.len(l.gap), true);
-            out.push(if l.wrap { "column-gap" } else { "gap" }, v);
+            out.push(main_gap, v);
         }
-        if l.wrap && l.direction == LayoutDirection::Horizontal && l.cross_gap > 0.0 {
-            out.push("row-gap", self.len(l.cross_gap));
+        if !line_gap.is_empty() && l.cross_gap > 0.0 {
+            out.push(line_gap, self.len(l.cross_gap));
         }
         let sides = [
             PaddingSide::Top,
@@ -628,6 +651,26 @@ impl<'a> Cx<'a> {
             };
             out.push("padding", v);
         }
+        if grid {
+            // Children align in their cells.
+            out.push(
+                "justify-items",
+                match l.main_align {
+                    MainAlign::Start | MainAlign::SpaceBetween => "start",
+                    MainAlign::Center => "center",
+                    MainAlign::End => "end",
+                },
+            );
+            out.push(
+                "align-items",
+                match l.cross_align {
+                    CrossAlign::Start | CrossAlign::Baseline => "start",
+                    CrossAlign::Center => "center",
+                    CrossAlign::End => "end",
+                },
+            );
+            return;
+        }
         out.push(
             "justify-content",
             match l.main_align {
@@ -643,6 +686,8 @@ impl<'a> Cx<'a> {
                 CrossAlign::Start => "flex-start",
                 CrossAlign::Center => "center",
                 CrossAlign::End => "flex-end",
+                CrossAlign::Baseline if horizontal => "baseline",
+                CrossAlign::Baseline => "flex-start",
             },
         );
     }

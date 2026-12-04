@@ -217,7 +217,7 @@ impl Writer<'_> {
             .filter_map(|c| doc.get(*c))
             .filter(|c| c.visible)
             .map(|c| {
-                let p = match n.layout {
+                let p = match &n.layout {
                     Some(l) if n.kind == NodeKind::Frame && !c.item.absolute => {
                         Place::Flow(l.direction)
                     }

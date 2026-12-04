@@ -171,7 +171,7 @@ impl Op {
             Op::SetNode { new, .. } => set_node(doc, new),
             Op::SetStyleRefs { node, new, .. } => set_style_refs(doc, *node, *new),
             Op::SetDocData { new, .. } => *doc.data_mut() = (**new).clone(),
-            Op::SetLayout { node, new, .. } => layout::set_state(doc, *node, *new),
+            Op::SetLayout { node, new, .. } => layout::set_state(doc, *node, new.clone()),
         }
     }
 
@@ -194,7 +194,7 @@ impl Op {
             Op::SetNode { old, .. } => set_node(doc, old),
             Op::SetStyleRefs { node, old, .. } => set_style_refs(doc, *node, *old),
             Op::SetDocData { old, .. } => *doc.data_mut() = (**old).clone(),
-            Op::SetLayout { node, old, .. } => layout::set_state(doc, *node, *old),
+            Op::SetLayout { node, old, .. } => layout::set_state(doc, *node, old.clone()),
         }
     }
 
@@ -210,7 +210,7 @@ impl Op {
             (Op::SetNode { new: dst, .. }, Op::SetNode { new, .. }) if new.id == dst.id => *dst = new.clone(),
             (Op::SetStyleRefs { node: n, new: dst, .. }, Op::SetStyleRefs { node, new, .. }) if node == n => *dst = *new,
             (Op::SetDocData { new: dst, .. }, Op::SetDocData { new, .. }) => *dst = new.clone(),
-            (Op::SetLayout { node: n, new: dst, .. }, Op::SetLayout { node, new, .. }) if node == n => *dst = *new,
+            (Op::SetLayout { node: n, new: dst, .. }, Op::SetLayout { node, new, .. }) if node == n => *dst = new.clone(),
             _ => return false,
         }
         true

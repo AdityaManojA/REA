@@ -327,3 +327,31 @@ fn part3_instances_round_trip_and_bad_links_are_refused() {
     y.doc.get_mut(fi).unwrap().link = Some(ComponentLink::Instance { main: y.f });
     invalid(&y.doc, "f and g containing each other");
 }
+
+#[test]
+fn wave8_layout_data_round_trips_and_is_checked() {
+    use rf_model::{CrossAlign, GridCell, LayoutDirection, Track};
+    let mut x = fx();
+    x.doc.get_mut(x.f).unwrap().layout = Some(AutoLayout {
+        direction: LayoutDirection::Grid,
+        cross_align: CrossAlign::Baseline,
+        strokes_in_layout: true,
+        columns: vec![Track::Fixed(20.0), Track::Hug, Track::Fr(1.5)],
+        rows: vec![Track::Hug],
+        ..Default::default()
+    });
+    x.doc.get_mut(x.r).unwrap().item = LayoutItem { cell: Some(GridCell { column: 1, row: 0, column_span: 2, row_span: 1 }), ..Default::default() };
+    let text = document_to_string(&x.doc).unwrap();
+    let back = document_from_str(&text).unwrap();
+    assert_eq!(back, x.doc);
+    assert_eq!(document_to_string(&back).unwrap(), text);
+    let mut bad = x.doc.clone();
+    bad.get_mut(x.f).unwrap().layout.as_mut().unwrap().columns = vec![Track::Fr(-1.0)];
+    invalid(&bad, "negative fr");
+    let mut bad = x.doc.clone();
+    bad.get_mut(x.f).unwrap().layout.as_mut().unwrap().rows = vec![Track::Hug; 101];
+    invalid(&bad, "too many rows");
+    let mut bad = x.doc.clone();
+    bad.get_mut(x.r).unwrap().item.cell = Some(GridCell { column: 0, row: 0, column_span: 0, row_span: 1 });
+    invalid(&bad, "zero span");
+}

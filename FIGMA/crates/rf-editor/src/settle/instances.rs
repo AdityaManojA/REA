@@ -230,7 +230,7 @@ fn merged(cur: &Node, src: &Node, root: bool) -> Node {
         n.props = src.props.clone();
     }
     if !keep(F::Layout) {
-        (n.layout, n.item) = (src.layout, src.item);
+        (n.layout, n.item) = (src.layout.clone(), src.item);
     }
     if !keep(F::Bindings) {
         (n.bindings, n.var_modes) = (src.bindings.clone(), src.var_modes.clone());

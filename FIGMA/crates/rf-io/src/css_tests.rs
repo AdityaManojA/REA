@@ -120,6 +120,52 @@ fn auto_layout_frame_is_a_flexbox_with_its_gap_and_padding() {
 }
 
 #[test]
+fn wrapping_columns_baseline_and_grids_map_to_css() {
+    use rf_model::{GridCell, LayoutDirection, Track};
+    let (mut doc, f) = doc_with_frame();
+    doc.get_mut(f).unwrap().layout = Some(AutoLayout {
+        direction: LayoutDirection::Vertical,
+        wrap: true,
+        gap: 4.0,
+        cross_gap: 6.0,
+        main_align: MainAlign::SpaceBetween,
+        ..Default::default()
+    });
+    let css = node_css(&doc, f, CssUnit::Px);
+    assert_eq!(
+        (css.get("flex-direction"), css.get("flex-wrap"), css.get("column-gap"), css.get("row-gap")),
+        (Some("column"), Some("wrap"), Some("6px"), None),
+        "the gap is spaced out; columns are 6 apart"
+    );
+    assert_eq!(css.get("justify-content"), Some("space-between"));
+    doc.get_mut(f).unwrap().layout = Some(AutoLayout { cross_align: CrossAlign::Baseline, ..Default::default() });
+    assert_eq!(node_css(&doc, f, CssUnit::Px).get("align-items"), Some("baseline"));
+    doc.get_mut(f).unwrap().layout = Some(AutoLayout {
+        direction: LayoutDirection::Grid,
+        gap: 8.0,
+        cross_gap: 2.0,
+        columns: vec![Track::Fixed(100.0), Track::Hug, Track::Fr(2.0)],
+        main_align: MainAlign::Center,
+        ..Default::default()
+    });
+    let kid = add(&mut doc, f, NodeKind::RoundedRectangle, 0.0, 0.0, 50.0, 20.0);
+    doc.get_mut(kid).unwrap().item = LayoutItem {
+        size_h: SizeMode::Fill,
+        cell: Some(GridCell { column: 1, row: 0, column_span: 2, row_span: 1 }),
+        ..Default::default()
+    };
+    let css = node_css(&doc, f, CssUnit::Px);
+    assert_eq!(css.get("display"), Some("grid"));
+    assert_eq!(css.get("grid-template-columns"), Some("100px max-content 2fr"));
+    assert_eq!(css.get("grid-template-rows"), None, "rows added as needed");
+    assert_eq!((css.get("column-gap"), css.get("row-gap")), (Some("8px"), Some("2px")));
+    assert_eq!((css.get("justify-items"), css.get("align-items")), (Some("center"), Some("start")));
+    let k = node_css(&doc, kid, CssUnit::Px);
+    assert_eq!((k.get("grid-column"), k.get("grid-row")), (Some("2 / span 2"), Some("1 / span 1")));
+    assert_eq!((k.get("justify-self"), k.get("width"), k.get("flex-shrink")), (Some("stretch"), None, None));
+}
+
+#[test]
 fn bound_fill_and_paint_style_become_custom_properties() {
     let (mut doc, f) = doc_with_frame();
     let r = add(

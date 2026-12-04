@@ -51,7 +51,7 @@ pub use styles::{
     CreateStyleParams, DeleteStyleParams, ListStylesParams, SlotIo, StyleCreated, StyleDeleted, StyleKindIo, StyleOut, StyleRefsIn, StyleRefsOut, StyleUpdated,
     StylesOut, TextStyleIo, UpdateStyleParams,
 };
-pub use layout::{CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo};
+pub use layout::{CellIo, CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo, TrackIo};
 pub use inspect::{AnnotationIo, CodeOut, CssUnitIo, ColorFormatIo, DevLinkIo, ExportCodeParams, HandoffIn, HandoffOut, InspectOut, InspectParams, ReadyIo};
 pub use present::{InputAction, InputParams, PlayParams, PlayState, StateParams};
 pub use prototype::{FlowOut, FlowsOut, OverflowIo, PresenterOut, ProtoIn, ProtoOut, ScrollIo};

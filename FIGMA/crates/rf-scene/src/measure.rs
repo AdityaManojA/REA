@@ -83,7 +83,7 @@ pub struct LayoutSpacing {
     /// Left, top, right, bottom.
     pub padding: [f64; 4],
     pub gap: f64,
-    /// Wrapping layouts: the gap between rows.
+    /// Wrapping layouts: the gap between rows (columns when vertical); grids: between rows.
     pub cross_gap: Option<f64>,
     /// The padding bands inside the frame's edges (only sides with padding).
     pub padding_rects: Vec<Rect>,
@@ -95,7 +95,7 @@ pub struct LayoutSpacing {
 /// The spacing of frame `id`; `None` when it has no auto layout.
 pub fn layout_spacing(doc: &Document, id: NodeId) -> Option<LayoutSpacing> {
     let n = doc.get(id)?;
-    let l = n.layout?;
+    let l = n.layout.as_ref()?;
     let to_world = world_transform(doc, id)?;
     let to_frame = to_world.inverse();
     let (w, h) = (n.size.width, n.size.height);
@@ -136,7 +136,7 @@ pub fn layout_spacing(doc: &Document, id: NodeId) -> Option<LayoutSpacing> {
         };
         gaps.push((world(r), len));
     }
-    let cross_gap = (l.wrap && l.direction == LayoutDirection::Horizontal).then_some(l.cross_gap);
+    let cross_gap = (l.wraps() || l.direction == LayoutDirection::Grid).then_some(l.cross_gap);
     Some(LayoutSpacing {
         padding: l.padding,
         gap: l.gap,

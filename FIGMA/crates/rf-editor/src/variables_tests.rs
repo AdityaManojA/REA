@@ -395,14 +395,14 @@ fn bound_gap_and_padding_write_into_the_layout_and_the_layout_follows() {
     let x_of = |f: &Fx, id: NodeId| node(f, id).transform.translation().x;
     assert_eq!(f.ed.bind(&[f.frame], BindField::Gap, gap), Ok(1));
     assert_eq!(f.ed.bind(&[f.frame], BindField::Padding(rf_model::PaddingSide::Left), pad), Ok(1));
-    let l = node(&f, f.frame).layout.unwrap();
+    let l = node(&f, f.frame).layout.clone().unwrap();
     assert_eq!((l.gap, l.padding[0], l.padding[1]), (8.0, 5.0, 0.0), "written into the layout fields");
     let first = x_of(&f, f.rect);
     assert_eq!(first, 5.0, "left padding");
     assert_eq!(x_of(&f, f.text) - first, 20.0 + 8.0, "the layout placed the next child by the bound gap");
     let (frame, col, dark) = (f.frame, f.col, f.dark);
     one_step(&mut f.ed, |ed| assert_eq!(ed.set_frame_mode(&[frame], col, Some(dark)), Ok(1)));
-    assert_eq!(node(&f, f.frame).layout.unwrap().gap, 30.0);
+    assert_eq!(node(&f, f.frame).layout.clone().unwrap().gap, 30.0);
     assert_eq!(x_of(&f, f.text) - x_of(&f, f.rect), 50.0);
     assert!(f.ed.undo());
     assert_eq!(x_of(&f, f.text) - x_of(&f, f.rect), 28.0);
@@ -416,5 +416,5 @@ fn a_gap_binding_on_a_frame_without_layout_waits_for_the_layout() {
     assert!(node(&f, f.frame).layout.is_none(), "nothing to write into yet");
     let layout = rf_model::AutoLayout { gap: 1.0, ..Default::default() };
     assert!(f.ed.set_layout(f.frame, Some(layout)));
-    assert_eq!(node(&f, f.frame).layout.unwrap().gap, 12.0, "the binding applies as soon as the frame has a layout");
+    assert_eq!(node(&f, f.frame).layout.clone().unwrap().gap, 12.0, "the binding applies as soon as the frame has a layout");
 }

@@ -261,7 +261,7 @@ fn layout_section(ui: &mut Ui, doc: &Document, n: &Node) {
             if n.blend_mode != rf_model::BlendMode::Normal {
                 row(ui, "Blend", n.blend_mode.name());
             }
-            if let Some(l) = n.layout {
+            if let Some(l) = &n.layout {
                 row(
                     ui,
                     "Auto layout",
@@ -270,14 +270,14 @@ fn layout_section(ui: &mut Ui, doc: &Document, n: &Node) {
                 row(
                     ui,
                     "Gap",
-                    if l.main_align == rf_model::MainAlign::SpaceBetween {
+                    if l.main_align == rf_model::MainAlign::SpaceBetween && l.direction != rf_model::LayoutDirection::Grid {
                         "auto (space between)".into()
                     } else {
                         n2(l.gap)
                     },
                 );
-                if l.wrap {
-                    row(ui, "Row gap", n2(l.cross_gap));
+                if l.wraps() || l.direction == rf_model::LayoutDirection::Grid {
+                    row(ui, if l.direction == rf_model::LayoutDirection::Vertical { "Column gap" } else { "Row gap" }, n2(l.cross_gap));
                 }
                 let [pl, pt, pr, pb] = l.padding;
                 row(

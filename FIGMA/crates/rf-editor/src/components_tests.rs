@@ -440,7 +440,7 @@ fn copied_fields_include_style_refs_bindings_and_layout() {
     assert_eq!(n.bindings.get(&BindField::Opacity), Some(&var));
     assert_eq!(n.item.size_h, SizeMode::Fill);
     let root = e.doc().get(i).unwrap();
-    assert_eq!(root.layout.map(|l| l.gap), Some(4.0));
+    assert_eq!(root.layout.as_ref().map(|l| l.gap), Some(4.0));
     assert_eq!(root.var_modes.len(), 1);
     // A layout set on the instance is an override and survives the main's next change.
     let mut new = root.clone();
@@ -451,7 +451,7 @@ fn copied_fields_include_style_refs_bindings_and_layout() {
     e.commit(vec![Op::SetNode { old: Box::new(old), new: Box::new(new) }], sel.clone(), sel);
     assert_eq!(e.doc().get(i).unwrap().overrides, vec![OverrideField::Layout]);
     set_fill(&mut e, r, solid(0.6));
-    assert_eq!(e.doc().get(i).unwrap().layout.map(|l| l.gap), Some(9.0));
+    assert_eq!(e.doc().get(i).unwrap().layout.as_ref().map(|l| l.gap), Some(9.0));
 }
 
 #[test]
