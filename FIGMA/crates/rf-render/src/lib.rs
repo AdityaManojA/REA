@@ -25,6 +25,7 @@ pub use overlay::{
 pub use text::{fit_text_box, infer_auto_resize, measure_text, TextLayout, TextLayouter};
 pub use text_runs::{node_glyph_runs, GlyphRun, RunGlyph};
 pub use text_caret::{build_text_edit_overlay, with_node_layout, CaretMove, TextEditMarks};
+pub use effects::{render_effect, EffectImage, EffectPart};
 pub use gpu::{offscreen_device, render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
 pub use image::{decode_image, DecodedImage, MAX_DRAW_SIDE};
 

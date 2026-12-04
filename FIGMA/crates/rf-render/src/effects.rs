@@ -174,6 +174,80 @@ fn combined_blur(fx: &[Effect], which: impl Fn(&Effect) -> bool) -> f64 {
     visible(fx).filter(|e| which(e)).map(|e| e.blur() * e.blur()).sum::<f64>().sqrt()
 }
 
+/// One kind of a node's effects, drawn on its own by [`render_effect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectPart {
+    /// Below the node.
+    DropShadows,
+    /// Over its fills (over the children of a group).
+    InnerShadows,
+    /// The node and its children, blurred: stands for them.
+    LayerBlur,
+    /// What lies behind it on its page, blurred, inside its outline.
+    BackgroundBlur,
+}
+
+impl EffectPart {
+    /// True when `e` is drawn by this part.
+    pub fn has(self, e: &Effect) -> bool {
+        matches!(
+            (self, e),
+            (EffectPart::DropShadows, Effect::DropShadow { .. })
+                | (EffectPart::InnerShadows, Effect::InnerShadow { .. })
+                | (EffectPart::LayerBlur, Effect::LayerBlur { .. })
+                | (EffectPart::BackgroundBlur, Effect::BackgroundBlur { .. })
+        )
+    }
+}
+
+/// A rendered [`EffectPart`]: straight-alpha RGBA8 pixels covering `rect` (node-local units).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectImage {
+    pub rect: Rect,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Renders `part` of node `id`'s visible effects alone, as the canvas draws them, in the
+/// node's local space at `scale` pixels per unit (less when a side would exceed
+/// `MAX_SIDE`), for exporters that draw the node itself another way (PDF). `Ok(None)` when
+/// the node has no such visible effect.
+pub fn render_effect(doc: &Document, id: NodeId, part: EffectPart, scale: f64, backend: crate::BackendChoice) -> Result<Option<EffectImage>, RenderError> {
+    let Some(node) = doc.get(id) else { return Ok(None) };
+    if !visible(&node.effects).any(|e| part.has(e)) {
+        return Ok(None);
+    }
+    let rect = effects_bounds(&node.effects, content_bounds(doc, node)).union(local_path(node).bounding_box());
+    let scale = scale.min(MAX_SIDE / rect.width()).min(MAX_SIDE / rect.height());
+    if !(rect.area() > 0.0 && scale.is_finite() && scale > 0.0) {
+        return Ok(None);
+    }
+    let (w, h) = ((rect.width() * scale).ceil() as u32, (rect.height() * scale).ceil() as u32);
+    let t = Affine::scale(scale) * Affine::translate(-rect.origin().to_vec2());
+    let mut scene = Scene::new();
+    let drawn = crate::text::with_layouter(|text| {
+        begin();
+        let fx = &node.effects;
+        match part {
+            EffectPart::DropShadows => drop_shadows(doc, t, node, fx, text, &mut scene),
+            EffectPart::InnerShadows if node.kind == NodeKind::Group => after_children(doc, t, node, text, &mut scene),
+            EffectPart::InnerShadows => inner_shadows(doc, t, node, fx, text, &mut scene),
+            // A blur of 0 draws nothing: the node is drawn as it is.
+            EffectPart::LayerBlur => return layer_blur(doc, t, node, fx, text, &mut scene),
+            EffectPart::BackgroundBlur => background_blur(doc, t, node, fx, text, &mut scene),
+        }
+        true
+    });
+    if !drawn {
+        return Ok(None);
+    }
+    let rgba = crate::render_offscreen(backend, &scene, w, h, peniko::Color::TRANSPARENT);
+    sweep();
+    let size = (f64::from(w) / scale, f64::from(h) / scale);
+    Ok(Some(EffectImage { rect: Rect::from_origin_size(rect.origin(), size), width: w, height: h, rgba: rgba? }))
+}
+
 fn rgba(c: rf_model::Color) -> [f32; 4] {
     [c.r, c.g, c.b, c.a]
 }
