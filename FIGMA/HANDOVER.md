@@ -1,7 +1,8 @@
 # Handover for the next working session
 
 State on 2026-12-05: waves 1–7 of [ROADMAP.md](ROADMAP.md) are done and pushed (936 tests, clippy
-clean). Next is **wave 8 — depth on waves 3 and 4** (see the roadmap table), then waves 9 onward.
+clean). The full history and every decision so far are in
+[`docs/rf-history.md`](../docs/rf-history.md). Next is **wave 8 — depth on waves 3 and 4** (see the roadmap table), then waves 9 onward.
 
 ## How the work is run
 - The owner's rules: no Claude/AI attribution anywhere in commits, PRs, code or docs; simple beats
