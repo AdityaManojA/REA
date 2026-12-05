@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{valid_effects, Effect, LineHeight, NodeId, Paint, RunStyle, TextCase, TextProps, MAX_PAINTS, MAX_SPACING};
+use crate::{valid_effects, valid_grids, Effect, LayoutGrid, LineHeight, NodeId, Paint, RunStyle, TextCase, TextProps, MAX_PAINTS, MAX_SPACING};
 
 /// A document holds at most this many styles.
 pub const MAX_STYLES: usize = 1000;
@@ -28,6 +28,8 @@ pub enum StyleKind {
     Paint,
     Text,
     Effect,
+    /// The layout grids of a frame.
+    Grid,
 }
 
 /// A text style: the character style of `RunStyle` (without `fill`, which belongs to paint
@@ -83,6 +85,8 @@ pub enum StyleValue {
     Paint(Vec<Paint>),
     Text(TextStyleValue),
     Effect(Vec<Effect>),
+    /// A frame's layout grids.
+    Grid(Vec<LayoutGrid>),
 }
 
 impl StyleValue {
@@ -91,16 +95,18 @@ impl StyleValue {
             StyleValue::Paint(_) => StyleKind::Paint,
             StyleValue::Text(_) => StyleKind::Text,
             StyleValue::Effect(_) => StyleKind::Effect,
+            StyleValue::Grid(_) => StyleKind::Grid,
         }
     }
 
     /// Passes the checks node values of the same kind pass: at most `MAX_PAINTS` valid
-    /// paints, a valid text style, valid effects.
+    /// paints, a valid text style, valid effects, valid grids.
     pub fn is_valid(&self) -> bool {
         match self {
             StyleValue::Paint(p) => p.len() <= MAX_PAINTS && p.iter().all(Paint::is_valid),
             StyleValue::Text(t) => t.is_valid(),
             StyleValue::Effect(e) => valid_effects(e),
+            StyleValue::Grid(g) => valid_grids(g),
         }
     }
 }
@@ -123,7 +129,8 @@ impl Style {
 
 /// The styles a node's properties are linked to. `fill` and `stroke` refer to paint styles
 /// (the stroke style sets the paints of the node's strokes, keeping their widths and
-/// options), `text` to a text style (text nodes only), `effect` to an effect style.
+/// options), `text` to a text style (text nodes only), `effect` to an effect style, `grid` to a
+/// layout grid style (frames only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StyleRefs {
@@ -135,6 +142,8 @@ pub struct StyleRefs {
     pub text: Option<StyleId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effect: Option<StyleId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<StyleId>,
 }
 
 impl StyleRefs {
@@ -145,14 +154,14 @@ impl StyleRefs {
 
     /// Each reference with the kind of style it must point to.
     pub fn iter(&self) -> impl Iterator<Item = (StyleId, StyleKind)> {
-        [(self.fill, StyleKind::Paint), (self.stroke, StyleKind::Paint), (self.text, StyleKind::Text), (self.effect, StyleKind::Effect)]
+        [(self.fill, StyleKind::Paint), (self.stroke, StyleKind::Paint), (self.text, StyleKind::Text), (self.effect, StyleKind::Effect), (self.grid, StyleKind::Grid)]
             .into_iter()
             .filter_map(|(id, k)| id.map(|id| (id, k)))
     }
 
     /// Replaces each reference with `f(reference)`; `None` drops it.
     pub fn retain_map(&mut self, mut f: impl FnMut(StyleId) -> Option<StyleId>) {
-        for slot in [&mut self.fill, &mut self.stroke, &mut self.text, &mut self.effect] {
+        for slot in [&mut self.fill, &mut self.stroke, &mut self.text, &mut self.effect, &mut self.grid] {
             *slot = slot.and_then(&mut f);
         }
     }
@@ -174,16 +183,18 @@ mod tests {
             Style { id: sid(5), name: "Brand/Red".into(), value: StyleValue::Paint(vec![red.clone()]) },
             Style { id: sid(6), name: "Body".into(), value: StyleValue::Text(TextStyleValue::from_text(&TextProps::new("x", 14.0))) },
             Style { id: sid(7), name: "Shadow".into(), value: StyleValue::Effect(vec![Effect::new(EffectKind::DropShadow)]) },
+            Style { id: sid(8), name: "Layout/Cols".into(), value: StyleValue::Grid(vec![LayoutGrid::tracks_of(crate::GridKind::Columns)]) },
         ];
         for s in &styles {
             assert!(s.is_valid(), "{s:?}");
             let back: Style = serde_json::from_str(&serde_json::to_string(s).unwrap()).unwrap();
             assert_eq!(&back, s);
         }
-        assert_eq!(styles.iter().map(|s| s.value.kind()).collect::<Vec<_>>(), [StyleKind::Paint, StyleKind::Text, StyleKind::Effect]);
+        assert_eq!(styles.iter().map(|s| s.value.kind()).collect::<Vec<_>>(), [StyleKind::Paint, StyleKind::Text, StyleKind::Effect, StyleKind::Grid]);
         assert!(!Style { name: String::new(), ..styles[0].clone() }.is_valid());
         assert!(!Style { name: "x".repeat(MAX_STYLE_NAME_CHARS + 1), ..styles[0].clone() }.is_valid());
         assert!(!StyleValue::Paint(vec![red; MAX_PAINTS + 1]).is_valid());
+        assert!(!StyleValue::Grid(vec![LayoutGrid { cell: 0.0, ..Default::default() }]).is_valid());
         let mut t = TextStyleValue::default();
         assert!(t.is_valid());
         t.chars.fill = Some(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });

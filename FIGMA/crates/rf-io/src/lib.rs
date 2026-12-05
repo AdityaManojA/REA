@@ -237,6 +237,14 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
     if n.clips_content && n.kind != rf_model::NodeKind::Frame {
         return Err(bad(format!("node {id:?}: only frames clip their content")));
     }
+    if !n.layout_grids.is_empty() && (n.kind != rf_model::NodeKind::Frame || !rf_model::valid_grids(&n.layout_grids)) {
+        return Err(bad(format!(
+            "node {id:?}: layout grids belong on frames, at most {} with cells in {}..={} and columns or rows with a count in 1..=200",
+            rf_model::MAX_LAYOUT_GRIDS,
+            rf_model::MIN_GRID_CELL,
+            rf_model::MAX_GRID_CELL
+        )));
+    }
     match &n.props {
         NodeProps::RoundedRect { radii } => {
             if !finite_all(radii) || radii.iter().any(|r| *r < 0.0) {
@@ -386,7 +394,7 @@ fn validate_refs(doc: &Document, refs: wave4::Refs) -> Result<(), IoError> {
 }
 
 /// Pages: the root holds 1..=`MAX_PAGES` pages and nothing else; a page sits only under
-/// the root and has no geometry; only pages hold guides, at finite positions.
+/// the root and has no geometry; a section sits only directly on a page; only pages hold guides, at finite positions.
 fn validate_pages(doc: &Document) -> Result<(), IoError> {
     let kids = doc.children(doc.root());
     if kids.is_empty() {
@@ -409,6 +417,9 @@ fn validate_pages(doc: &Document) -> Result<(), IoError> {
         }
         if page && (n.transform != kurbo::Affine::IDENTITY || n.size != kurbo::Size::ZERO) {
             return Err(bad(format!("page {id:?} must have no transform or size")));
+        }
+        if n.kind == rf_model::NodeKind::Section && !n.parent.and_then(|p| doc.get(p)).is_some_and(|p| p.kind == rf_model::NodeKind::Page) {
+            return Err(bad(format!("section {id:?} must sit directly on a page")));
         }
         if !n.guides.is_empty() && !page {
             return Err(bad(format!("node {id:?}: only pages have guides")));
@@ -582,7 +593,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         opacity: 1.0,
         blend_mode: rf_model::BlendMode::Normal,
         export_settings: Vec::new(),
-        layout_grid: None,
+        layout_grids: Vec::new(),
         guides: Vec::new(),
         clips_content: false,
         constraints: rf_model::Constraints::default(),

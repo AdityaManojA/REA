@@ -31,6 +31,10 @@ pub enum NodeKind {
     /// A page: a direct child of the document root holding its own artboards and layers.
     /// Never selected, hit or exported as a node; its first solid fill is its background.
     Page,
+    /// A section: a labelled, filled area directly on a page that holds frames and other
+    /// layers (never another section). Like an artboard its interior is canvas, not a target;
+    /// it never clips, and moving or resizing it leaves its contents' positions to the editor.
+    Section,
 }
 
 /// Background of a page without a solid fill (the canvas colour).
@@ -75,6 +79,7 @@ pub use text_style::{MixedStyle, ResolvedStyle, RunStyle, StyleEdit, StyleRun, M
 mod component;
 mod layout;
 mod pairs;
+mod grid;
 mod style;
 mod variable;
 pub use component::{
@@ -83,6 +88,7 @@ pub use component::{
     MAX_PROP_TEXT_CHARS,
 };
 pub use layout::{AutoLayout, CrossAlign, GridCell, LayoutDirection, LayoutItem, MainAlign, SizeMode, Track, MAX_FR, MAX_GRID_TRACKS, MAX_LAYOUT_LENGTH};
+pub use grid::{GridAlign, valid_grids, GridKind, LayoutGrid, MAX_GRID_CELL, MAX_LAYOUT_GRIDS, MIN_GRID_CELL};
 pub use style::{Style, StyleId, StyleKind, StyleRefs, StyleValue, TextStyleValue, MAX_STYLES, MAX_STYLE_NAME_CHARS};
 pub use variable::{
     BindField, CollectionId, Mode, ModeId, PaddingSide, VarKind, VarValue, Variable, VariableCollection, VariableId, MAX_COLLECTIONS,
@@ -409,10 +415,11 @@ pub struct Node {
     /// load with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub export_settings: Vec<ExportSetting>,
-    /// Frames only: a uniform grid drawn over the frame while editing (never exported).
-    /// Files written before this field existed load with none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout_grid: Option<LayoutGrid>,
+    /// Frames only: the layout grids (square cells, columns, rows) drawn over the frame while
+    /// editing (never exported). Files written before this field existed load with none. Written
+    /// as `layout_grid`: one square grid as the single object older files hold, else a list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "layout_grid", with = "grid::one_or_many")]
+    pub layout_grids: Vec<LayoutGrid>,
     /// Pages only: the page's ruler guides. Files written before pages existed load with none
     /// here (their document-wide guides go to the first page).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -558,7 +565,8 @@ impl NewNode {
             | NodeKind::Group
             | NodeKind::Instance
             | NodeKind::Symbol
-            | NodeKind::Page => NodeProps::None,
+            | NodeKind::Page
+            | NodeKind::Section => NodeProps::None,
         };
         NewNode {
             kind,
@@ -646,32 +654,6 @@ impl From<DocumentRepr> for Document {
         };
         d.migrate_to_pages(r.guides);
         d
-    }
-}
-
-/// Inclusive cell-size range of a layout grid, world units.
-pub const MIN_GRID_CELL: f64 = 1.0;
-pub const MAX_GRID_CELL: f64 = 10_000.0;
-
-/// A uniform layout grid on a frame: square cells of `cell` world units from the frame's
-/// top-left corner, drawn in `color`. An editing aid: never exported or rendered.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct LayoutGrid {
-    pub cell: f64,
-    pub color: Color,
-}
-
-impl Default for LayoutGrid {
-    /// 10-unit cells in translucent red.
-    fn default() -> Self {
-        LayoutGrid { cell: 10.0, color: Color { r: 1.0, g: 0.0, b: 0.0, a: 0.1 } }
-    }
-}
-
-impl LayoutGrid {
-    pub fn is_valid(&self) -> bool {
-        let c = self.color;
-        (MIN_GRID_CELL..=MAX_GRID_CELL).contains(&self.cell) && [c.r, c.g, c.b, c.a].iter().all(|v| (0.0..=1.0).contains(v))
     }
 }
 
@@ -790,7 +772,7 @@ impl Document {
             opacity: 1.0,
             blend_mode: BlendMode::Normal,
             export_settings: Vec::new(),
-            layout_grid: None,
+            layout_grids: Vec::new(),
             guides: Vec::new(),
             clips_content: n.kind == NodeKind::Frame,
             constraints: Constraints::default(),

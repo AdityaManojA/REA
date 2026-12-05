@@ -11,6 +11,7 @@
 mod components;
 mod dispatch;
 mod effects;
+mod grids;
 mod inspect;
 mod layout;
 mod pages;
@@ -51,6 +52,7 @@ pub use styles::{
     CreateStyleParams, DeleteStyleParams, ListStylesParams, SlotIo, StyleCreated, StyleDeleted, StyleKindIo, StyleOut, StyleRefsIn, StyleRefsOut, StyleUpdated,
     StylesOut, TextStyleIo, UpdateStyleParams,
 };
+pub use grids::{GridAlignIo, GridKindIo, LayoutGridIo};
 pub use layout::{CellIo, CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo, TrackIo};
 pub use inspect::{AnnotationIo, CodeOut, CssUnitIo, ColorFormatIo, DevLinkIo, ExportCodeParams, HandoffIn, HandoffOut, InspectOut, InspectParams, ReadyIo};
 pub use present::{InputAction, InputParams, PlayParams, PlayState, StateParams};
@@ -400,11 +402,12 @@ pub fn kind_name(k: NodeKind) -> &'static str {
         NodeKind::Ellipse => "ellipse",
         NodeKind::RegularPolygon => "polygon",
         NodeKind::Page => "page",
+        NodeKind::Section => "section",
     }
 }
 
 fn is_container(n: &Node, root: NodeId) -> bool {
-    n.id == root || (n.parent.is_some() && matches!(n.kind, NodeKind::Frame | NodeKind::Group))
+    n.id == root || (n.parent.is_some() && matches!(n.kind, NodeKind::Frame | NodeKind::Group | NodeKind::Section))
 }
 
 fn to_json<T: Serialize>(v: &T) -> serde_json::Value {
@@ -856,6 +859,7 @@ impl Ctx<'_> {
             constraints: (n.parent.is_some() && n.kind != NodeKind::Page).then(|| structure::constraints_out(n.constraints)),
             effects: effects::effects_out(&n.effects),
             styles: styles::refs_out(&n.style_refs),
+            layout_grids: grids::grids_out(&n.layout_grids),
             sides: match n.props {
                 NodeProps::RegularPolygon { sides } => Some(sides),
                 _ => None,
@@ -927,6 +931,7 @@ impl Ctx<'_> {
         let blend = p.blend_mode.map(paints::blend_to_model);
         let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
         let effects = effects::effects_param(&p.effects)?;
+        let grids = grids::grids_param(&p.layout_grids)?;
         layout::check(p.layout.as_ref(), p.item.as_ref())?;
         let kind = p.kind;
         let is_line = kind == CreateKind::Line;
@@ -941,6 +946,12 @@ impl Ctx<'_> {
         }
         if p.clips_content.is_some() && kind != CreateKind::Frame {
             return err("clips_content applies to frame only", "remove clips_content");
+        }
+        if grids.is_some() && kind != CreateKind::Frame {
+            return err("layout_grids applies to frame only", "remove layout_grids");
+        }
+        if kind == CreateKind::Section && p.parent.is_some() {
+            return err("a section sits on the page, not in a parent", "remove parent; frames and layers can be created inside the section afterwards");
         }
         if p.sides.is_some() && kind != CreateKind::Polygon {
             return err("sides applies to polygon only", "remove sides (stars take points)");
@@ -967,7 +978,7 @@ impl Ctx<'_> {
         let label = format!("Create {kind:?}").to_lowercase();
         self.edit(&label, |s| {
             let id = match kind {
-                CreateKind::Rect | CreateKind::Ellipse | CreateKind::Polygon | CreateKind::Star | CreateKind::Frame => {
+                CreateKind::Rect | CreateKind::Ellipse | CreateKind::Polygon | CreateKind::Star | CreateKind::Frame | CreateKind::Section => {
                     let x = coord("x", need("x", p.x)?)?;
                     let y = coord("y", need("y", p.y)?)?;
                     let w = size_value("w", need("w", p.w)?)?;
@@ -978,6 +989,7 @@ impl Ctx<'_> {
                     let r = Rect::new(x, y, x + w, y + h);
                     match kind {
                         CreateKind::Frame => s.ed.add_frame(r),
+                        CreateKind::Section => s.ed.add_section(r),
                         CreateKind::Rect => s.ed.add_shape(ShapeKind::Rectangle, r),
                         CreateKind::Ellipse => s.ed.add_shape(ShapeKind::Ellipse, r),
                         CreateKind::Polygon => s.ed.add_shape(ShapeKind::Polygon, r),
@@ -1052,6 +1064,9 @@ impl Ctx<'_> {
             if let Some(e) = effects.clone() {
                 s.ed.set_effects(e);
             }
+            if let Some(g) = grids.clone() {
+                s.ed.set_layout_grids(id, g);
+            }
             if let Some(c) = point_count {
                 s.ed.set_point_count(c);
             }
@@ -1085,12 +1100,13 @@ impl Ctx<'_> {
         let opacity = paints::opacity_param(p.opacity)?;
         let blend = p.blend_mode.map(paints::blend_to_model);
         let effects = effects::effects_param(&p.effects)?;
+        let grids = grids::grids_param(&p.layout_grids)?;
         layout::check(p.layout.as_ref().and_then(Option::as_ref), p.item.as_ref())?;
         let name = p.name.as_deref().map(check_name).transpose()?;
         if let Some(st) = &p.style {
             let has_fills = p.fill.is_some() || p.fills.is_some();
             let has_strokes = p.stroke.is_some() || p.strokes.is_some();
-            self.check_style_conflicts(st, has_fills, has_strokes, p.effects.is_some(), p.text.as_ref())?;
+            self.check_style_conflicts(st, has_fills, has_strokes, p.effects.is_some(), p.layout_grids.is_some(), p.text.as_ref())?;
         }
         let node = self.doc().get(id).expect("checked").clone();
         let text = match (&p.text, &node.props) {
@@ -1103,6 +1119,9 @@ impl Ctx<'_> {
         }
         if p.clips_content.is_some() && node.kind != NodeKind::Frame {
             return err(format!("clips_content applies to frame only; {} is a {}", p.id, kind_name(node.kind)), "remove clips_content");
+        }
+        if grids.is_some() && node.kind != NodeKind::Frame {
+            return err(format!("layout_grids applies to frame only; {} is a {}", p.id, kind_name(node.kind)), "remove layout_grids");
         }
         let arc = shapes::arc_param(p.arc.as_ref())?;
         if arc.is_some() && rf_model::ellipse_arc(&node.props).is_none() {
@@ -1127,6 +1146,7 @@ impl Ctx<'_> {
             || p.mask.is_some()
             || p.constraints.is_some()
             || effects.is_some()
+            || grids.is_some()
             || fill.is_some()
             || stroke.is_some()
             || opacity.is_some()
@@ -1138,7 +1158,7 @@ impl Ctx<'_> {
         if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() && p.handoff.is_none() && p.prototype.is_none() {
             return err(
                 "nothing to update",
-                "pass at least one of x, y, w, h, rotation, corner_radius, arc, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff, prototype",
+                "pass at least one of x, y, w, h, rotation, corner_radius, arc, clips_content, mask, constraints, effects, layout_grids, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff, prototype",
             );
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
@@ -1216,6 +1236,9 @@ impl Ctx<'_> {
             }
             if let Some(e) = effects.clone() {
                 s.ed.set_effects(e);
+            }
+            if let Some(g) = grids.clone() {
+                s.ed.set_layout_grids(id, g);
             }
             if let Some(f) = fill.clone() {
                 s.ed.set_fills(f);

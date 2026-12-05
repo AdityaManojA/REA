@@ -104,7 +104,7 @@ pub const GET_TREE: &str = concat!(
 pub const GET_NODES: &str = concat!(
     "Full properties of up to 50 nodes: bounds, local size, rotation (degrees), fills and strokes ",
     "(bottom to top; hex, or a paint object for gradients / paint opacity), opacity, blend_mode, ",
-    "corner radii, clips_content (frames), mask (when used as one), constraints, text properties, line end points, children, flags, styles (linked shared styles), handoff (annotations, dev links, ready status), prototype (interactions, missing destinations, overflow, scroll).",
+    "corner radii, clips_content (frames), mask (when used as one), constraints, text properties, line end points, children, flags, styles (linked shared styles), layout_grids (frames), handoff (annotations, dev links, ready status), prototype (interactions, missing destinations, overflow, scroll).",
     coords!()
 );
 pub const GET_SELECTION: &str = concat!("Ids and union bounds of the current selection (in the app: what the user has selected now).", coords!());
@@ -112,7 +112,8 @@ pub const SET_SELECTION: &str =
     "Select nodes by id (replaces the selection, or adds with additive=true; [] clears). Not an undo step. Ids look like \"1:23\".";
 pub const CREATE: &str = concat!(
     "Create one node; returns id and bounds. kind: rect | ellipse (arc {start, sweep, inner_ratio}: an arc, pie or donut) | polygon (sides) | star (points, ",
-    "inner_ratio) | frame (in a frame: nested, else an artboard): x, y, w, h >= 1; line (x1, y1, x2, y2); ",
+    "inner_ratio) | frame (in a frame: nested, else an artboard; layout_grids) | section (labelled area on the page for frames and layers; ",
+    "no parent): x, y, w, h >= 1; line (x1, y1, x2, y2); ",
     "text (x, y, text.content; w wraps; h needs text.auto_resize fixed). ",
     "parent: a frame, group or the root (default: the artboard under the node, else the root). ",
     "fill (hex or gradient), stroke {color, width}, fills/strokes; null = none; opacity, blend_mode, ",

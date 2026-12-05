@@ -115,7 +115,7 @@ fn properties_region(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             export_panel::image_section(ui, m.editor, out);
             export_panel::export_section(ui, m.editor, out);
             structure_panel::structure_section(ui, m, out);
-            layout_grid_row(ui, m, out);
+            grid_panel::grid_section(ui, m, out);
         }
     }
     styles_panel::styles_section(ui, m, out);

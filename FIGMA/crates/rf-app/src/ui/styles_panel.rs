@@ -1,6 +1,6 @@
 //! Shared styles (wave 4, part 2): the "Local styles" list (grouped by `/` in the names, with
-//! create, rename, edit and delete) and the compact style picker beside the Fill, Stroke, Text
-//! and Effects sections. (Not `rf_model::StyleEdit`, which is a text-run edit.)
+//! create, rename, edit and delete) and the compact style picker beside the Fill, Stroke, Text,
+//! Effects and Layout grid sections. (Not `rf_model::StyleEdit`, which is a text-run edit.)
 //!
 //! Every control reports a [`StyleEdit`] (`Action::StyleEdit`); `main.rs` applies it with
 //! [`StyleEdit::apply`], one undo step each.
@@ -50,6 +50,7 @@ fn default_name(doc: &Document, slot: StyleSlot) -> String {
         StyleSlot::Stroke => "Stroke style",
         StyleSlot::Text => "Text style",
         StyleSlot::Effect => "Effect style",
+        StyleSlot::Grid => "Layout grid style",
     };
     let highest = doc
         .data()
@@ -92,6 +93,7 @@ impl StyleEdit {
                     StyleKind::Paint => StyleSlot::Fill,
                     StyleKind::Text => StyleSlot::Text,
                     StyleKind::Effect => StyleSlot::Effect,
+                    StyleKind::Grid => StyleSlot::Grid,
                 };
                 let value = nodes.iter().find_map(|n| value_of(n, slot));
                 value.is_some_and(|v| ed.update_style(style, v).is_ok())
@@ -115,7 +117,7 @@ enum SlotState {
 /// What the pickers need, published once a frame.
 #[derive(Debug, Clone, PartialEq)]
 struct Picker {
-    slots: [SlotState; 4],
+    slots: [SlotState; StyleSlot::ALL.len()],
     /// (id, name, kind) of every style, by name.
     styles: Vec<(StyleId, String, StyleKind)>,
 }
@@ -131,7 +133,14 @@ fn slot_index(slot: StyleSlot) -> usize {
 fn picker_of(ed: &Editor) -> Picker {
     let nodes = selected(ed);
     let slots = StyleSlot::ALL.map(|slot| {
-        let mut refs = nodes.iter().filter(|n| slot != StyleSlot::Text || matches!(n.props, NodeProps::Text(_))).map(|n| slot.get(&n.style_refs));
+        let mut refs = nodes
+            .iter()
+            .filter(|n| match slot {
+                StyleSlot::Text => matches!(n.props, NodeProps::Text(_)),
+                StyleSlot::Grid => n.kind == rf_model::NodeKind::Frame,
+                _ => true,
+            })
+            .map(|n| slot.get(&n.style_refs));
         match refs.next() {
             None => SlotState::Hidden,
             Some(first) if refs.all(|r| r == first) => SlotState::Same(first),
@@ -239,6 +248,7 @@ fn badge(ui: &mut Ui, s: &Style) {
         }
         StyleValue::Text(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Aa", egui::FontId::proportional(11.0), TEXT_WEAK),
         StyleValue::Effect(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "fx", egui::FontId::proportional(11.0), TEXT_WEAK),
+        StyleValue::Grid(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "gr", egui::FontId::proportional(11.0), TEXT_WEAK),
     }
 }
 
@@ -265,6 +275,7 @@ pub(super) fn styles_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
                     (StyleSlot::Stroke, "Stroke style from selection"),
                     (StyleSlot::Text, "Text style from selection"),
                     (StyleSlot::Effect, "Effect style from selection"),
+                    (StyleSlot::Grid, "Layout grid style from selection"),
                 ];
                 for (slot, label) in items {
                     let usable = nodes.iter().any(|n| value_of(n, slot).is_some());
@@ -316,6 +327,7 @@ fn style_row(ui: &mut Ui, m: &Model, s: &Style, can_apply: bool, out: &mut Vec<A
                 StyleKind::Paint => &[(StyleSlot::Stroke, "Stroke"), (StyleSlot::Fill, "Fill")],
                 StyleKind::Text => &[(StyleSlot::Text, "Apply")],
                 StyleKind::Effect => &[(StyleSlot::Effect, "Apply")],
+                StyleKind::Grid => &[(StyleSlot::Grid, "Apply")],
             };
             for (slot, label) in slots {
                 let b = ui.add_enabled(can_apply, egui::Button::new(RichText::new(*label).small()));
@@ -350,6 +362,10 @@ fn style_editor(ui: &mut Ui, m: &Model, s: &Style, key: &str, out: &mut Vec<Acti
             StyleValue::Paint(paints) => paint_colours(ui, s, paints, key, out),
             StyleValue::Text(t) => text_size(ui, s, t, key, out),
             StyleValue::Effect(_) => {}
+            StyleValue::Grid(grids) => {
+                let id = s.id;
+                super::grid_panel::grid_rows(ui, Id::unique(("rf-style-grid", id)), grids, &|g| Action::StyleEdit(StyleEdit::SetValue { style: id, value: StyleValue::Grid(g) }), out);
+            }
         }
         ui.horizontal(|ui| {
             let has = selected(m.editor).iter().any(|n| StyleSlot::ALL.iter().any(|slot| slot.kind() == s.value.kind() && value_of(n, *slot).is_some()));

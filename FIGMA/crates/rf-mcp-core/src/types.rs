@@ -543,6 +543,9 @@ pub struct NodeInfo {
     /// The shared styles the node is linked to (absent when none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub styles: Option<crate::StyleRefsOut>,
+    /// Frames only: the layout grids (listed only when there are some).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layout_grids: Vec<crate::LayoutGridIo>,
     /// Polygons only.
     pub sides: Option<u32>,
     /// Stars only.
@@ -612,6 +615,9 @@ pub enum CreateKind {
     Frame,
     Polygon,
     Star,
+    /// A section on the page (x, y, w, h; no parent): a named, filled area that holds frames
+    /// and other layers; layers wholly inside it move into it. Moving it moves its contents.
+    Section,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -657,6 +663,8 @@ pub struct CreateParams {
     pub constraints: Option<ConstraintsIo>,
     /// Shadows and blurs, in drawing order (at most 8).
     pub effects: Option<Vec<EffectIo>>,
+    /// Frame only: layout grids (square cells, columns, rows; at most 8).
+    pub layout_grids: Option<Vec<crate::LayoutGridIo>>,
     /// Polygon only: 3..=60 (default 3).
     pub sides: Option<u32>,
     /// Star only: 3..=60 (default 5).
@@ -706,6 +714,8 @@ pub struct UpdateParams {
     pub constraints: Option<ConstraintsIo>,
     /// Replaces the node's shadows and blurs (at most 8; [] = none).
     pub effects: Option<Vec<EffectIo>>,
+    /// Frame only: replaces the layout grids (square cells, columns, rows; at most 8; [] = none).
+    pub layout_grids: Option<Vec<crate::LayoutGridIo>>,
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<PaintIn>")]
     pub fill: Option<Option<PaintIn>>,

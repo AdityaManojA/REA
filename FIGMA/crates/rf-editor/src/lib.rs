@@ -32,6 +32,7 @@ mod layout;
 mod pages;
 mod refs;
 mod restore;
+mod sections;
 mod settle;
 mod structure;
 mod styles;
@@ -138,7 +139,7 @@ enum Op {
     Remove { nodes: Vec<Node>, index: usize },
     /// A page's ruler guides.
     SetGuides { page: NodeId, old: Vec<Guide>, new: Vec<Guide> },
-    SetGrid { node: NodeId, old: Option<LayoutGrid>, new: Option<LayoutGrid> },
+    SetGrid { node: NodeId, old: Vec<LayoutGrid>, new: Vec<LayoutGrid> },
     SetEffects { node: NodeId, old: Vec<rf_model::Effect>, new: Vec<rf_model::Effect> },
     /// Clip content and constraints.
     SetStructure { node: NodeId, old: structure::Structure, new: structure::Structure },
@@ -167,7 +168,7 @@ impl Op {
             Op::Insert { nodes, index } => restore(doc, nodes, *index),
             Op::Remove { nodes, .. } => remove(doc, nodes[0].id),
             Op::SetGuides { page, new, .. } => _ = doc.set_page_guides(*page, new.clone()),
-            Op::SetGrid { node, new, .. } => set_grid(doc, *node, *new),
+            Op::SetGrid { node, new, .. } => set_grid(doc, *node, new),
             Op::SetEffects { node, new, .. } => effects::set(doc, *node, new),
             Op::SetStructure { node, new, .. } => structure::set_structure(doc, *node, *new),
             Op::SetNode { new, .. } => set_node(doc, new),
@@ -190,7 +191,7 @@ impl Op {
             Op::Insert { nodes, .. } => remove(doc, nodes[0].id),
             Op::Remove { nodes, index } => restore(doc, nodes, *index),
             Op::SetGuides { page, old, .. } => _ = doc.set_page_guides(*page, old.clone()),
-            Op::SetGrid { node, old, .. } => set_grid(doc, *node, *old),
+            Op::SetGrid { node, old, .. } => set_grid(doc, *node, old),
             Op::SetEffects { node, old, .. } => effects::set(doc, *node, old),
             Op::SetStructure { node, old, .. } => structure::set_structure(doc, *node, *old),
             Op::SetNode { old, .. } => set_node(doc, old),
@@ -284,9 +285,9 @@ fn set_props(doc: &mut Document, id: NodeId, p: &NodeProps) {
     }
 }
 
-fn set_grid(doc: &mut Document, id: NodeId, g: Option<LayoutGrid>) {
+fn set_grid(doc: &mut Document, id: NodeId, g: &[LayoutGrid]) {
     if let Some(n) = doc.get_mut(id) {
-        n.layout_grid = g;
+        n.layout_grids = g.to_vec();
     } else {
         debug_assert!(false, "history refers to a missing node");
     }
@@ -765,7 +766,7 @@ impl Editor {
         }
         let single = self.selection.len() == 1 && targets.len() == 1;
         let frame = targets[0].id;
-        let constrained = (single && matches!(kind, DragKind::Resize(_)) && self.doc.get(frame).is_some_and(|n| n.kind == NodeKind::Frame))
+        let constrained = (single && matches!(kind, DragKind::Resize(_)) && self.doc.get(frame).is_some_and(|n| matches!(n.kind, NodeKind::Frame | NodeKind::Section)))
             .then(|| (frame, targets[0].orig.1, structure::snapshot(&self.doc, frame)));
         let ids: Vec<NodeId> = targets.iter().map(|t| t.id).collect();
         let layout = matches!(kind, DragKind::Resize(_)).then(|| layout::Preview::new(&self.doc, &ids)).flatten();
@@ -854,7 +855,11 @@ impl Editor {
         if let Some((frame, old, saved)) = &drag.constrained {
             // From the state at drag start every time: exact, no drift.
             structure::restore_saved(&mut self.doc, saved);
-            structure::follow_resize(&mut self.doc, *frame, *old);
+            if self.doc.get(*frame).is_some_and(|n| n.kind == NodeKind::Section) {
+                sections::hold_contents(&mut self.doc, *frame, drag.targets[0].orig.0);
+            } else {
+                structure::follow_resize(&mut self.doc, *frame, *old);
+            }
         }
         if let Some(p) = &drag.layout {
             p.run(&mut self.doc, self.text_measure.as_ref());
@@ -965,17 +970,17 @@ impl Editor {
         self.set_guides(new)
     }
 
-    /// Sets or removes frame `id`'s layout grid as one undo step. False when busy, `id` is
-    /// not a frame, the grid is invalid or unchanged.
-    pub fn set_layout_grid(&mut self, id: NodeId, grid: Option<LayoutGrid>) -> bool {
+    /// Replaces frame `id`'s layout grids (none removes them) as one undo step. False when
+    /// busy, `id` is not a frame, the grids are invalid or unchanged.
+    pub fn set_layout_grids(&mut self, id: NodeId, grids: Vec<LayoutGrid>) -> bool {
         let Some(n) = self.doc.get(id) else { return false };
-        if self.busy() || n.kind != NodeKind::Frame || grid.is_some_and(|g| !g.is_valid()) || n.layout_grid == grid {
+        if self.busy() || n.kind != NodeKind::Frame || !rf_model::valid_grids(&grids) || n.layout_grids == grids {
             return false;
         }
-        let old = n.layout_grid;
-        set_grid(&mut self.doc, id, grid);
+        let old = n.layout_grids.clone();
+        set_grid(&mut self.doc, id, &grids);
         let sel = self.selection.clone();
-        self.commit(vec![Op::SetGrid { node: id, old, new: grid }], sel.clone(), sel);
+        self.commit(vec![Op::SetGrid { node: id, old, new: grids }], sel.clone(), sel);
         true
     }
 
@@ -1502,7 +1507,7 @@ impl Editor {
     /// the page.
     fn drop_target(&self, anchor: Point) -> NodeId {
         let root = self.page;
-        let frame = self.doc.children(root).iter().rev().copied().find(|id| {
+        let frame = draw_order_in(&self.doc, root).into_iter().rev().find(|id| {
             self.doc.get(*id).is_some_and(|n| n.visible)
                 && is_artboard(&self.doc, *id)
                 && !rf_model::in_instance(&self.doc, *id)
@@ -1528,14 +1533,14 @@ impl Editor {
         let anchor = r.center();
         let doc = &self.doc;
         let host = draw_order_in(doc, self.page).into_iter().rev().find(|id| {
-            doc.get(*id).is_some_and(|n| n.kind == NodeKind::Frame)
+            doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Frame | NodeKind::Section))
                 && !rf_model::in_instance(doc, *id)
                 && world_bounds(doc, *id).is_some_and(|b| b.contains(anchor))
                 && world_transform(doc, *id).is_some_and(invertible)
         });
         let mut new = NewNode::new(NodeKind::Frame, self.next_default_name("Frame"), Size::new(r.width(), r.height()));
         new.transform = Affine::translate((r.x0, r.y0));
-        match host {
+        match host.filter(|h| doc.get(*h).is_some_and(|n| n.kind == NodeKind::Frame)) {
             Some(_) => {
                 let grey = Color { r: 0.7, g: 0.7, b: 0.7, a: 1.0 };
                 new.strokes.push(Stroke { paint: Paint::Solid(grey), width: 1.0, ..Default::default() });

@@ -264,7 +264,8 @@ fn merged(cur: &Node, src: &Node, root: bool) -> Node {
             take(&mut n, src, f);
         }
     }
-    (n.clips_content, n.layout_grid) = (src.clips_content, src.layout_grid);
+    n.clips_content = src.clips_content;
+    n.layout_grids.clone_from(&src.layout_grids);
     if root {
         return n;
     }

@@ -101,11 +101,15 @@ pub fn paint(p: &Painter, canvas: Rect, m: &Marks) {
 fn label(p: &Painter, view: &Viewport, l: &Label) {
     let s = view.to_affine() * l.at;
     let at = Pos2::new(s.x as f32, s.y as f32);
+    if l.kind == LabelKind::Section {
+        _ = p.text(at - egui::vec2(0.0, 4.0), Align2::LEFT_BOTTOM, &l.text, FontId::proportional(12.0), Color32::from_gray(170));
+        return;
+    }
     let fill = match l.kind {
         LabelKind::Measure | LabelKind::Guide => MEASURE,
         LabelKind::Gap => SNAP,
         // A flow's starting point: the selection blue.
-        LabelKind::Flow => DROP,
+        LabelKind::Flow | LabelKind::Section => DROP,
     };
     let galley = p.layout_no_wrap(l.text.clone(), FontId::proportional(10.0), Color32::WHITE);
     let r = Rect::from_center_size(at, galley.size() + egui::vec2(8.0, 4.0));

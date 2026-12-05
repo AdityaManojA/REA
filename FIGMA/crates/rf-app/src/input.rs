@@ -50,6 +50,8 @@ pub const PALETTE: [[u8; 3]; 6] = [
 pub enum Tool {
     Select,
     Frame,
+    /// Draws a section on the page.
+    Section,
     Rectangle,
     Ellipse,
     Polygon,
@@ -257,6 +259,8 @@ pub enum LabelKind {
     Guide,
     /// A flow's starting point (wave 6, Prototype tab).
     Flow,
+    /// A section's name, drawn as plain text with its bottom-left corner at the label's point.
+    Section,
 }
 
 /// A number drawn on the canvas next to the overlay (by the UI painter, so it stays crisp).
@@ -317,6 +321,8 @@ enum Press {
     Draw(ShapeKind),
     /// Frame tool: an artboard, or a nested frame inside one.
     Frame,
+    /// Section tool: a section on the page.
+    Section,
     /// Text tool: a click makes an auto-width box, a drag sets the wrap width.
     Text,
     /// A new guide out of a ruler (`index` None) or an existing guide being dragged.
@@ -500,7 +506,7 @@ impl Input {
                 Press::Marquee => o.marquee = Some(rect),
                 // Exactly the box pointer_up will create.
                 Press::Draw(ShapeKind::Ellipse) => o.draft = Some(Draft::Ellipse(self.draw_rect(start, self.cursor))),
-                Press::Draw(ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star) | Press::Frame => {
+                Press::Draw(ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star) | Press::Frame | Press::Section => {
                     o.draft = Some(Draft::Rectangle(self.draw_rect(start, self.cursor)));
                 }
                 Press::Text => o.draft = Some(Draft::Rectangle(self.text_rect(start, self.cursor))),
@@ -532,7 +538,7 @@ impl Input {
                 }
             }
             let line_angle = press == Press::Draw(ShapeKind::Line) && self.mods.shift;
-            if matches!(press, Press::Draw(_) | Press::Frame | Press::Text) && !line_angle {
+            if matches!(press, Press::Draw(_) | Press::Frame | Press::Section | Press::Text) && !line_angle {
                 o.snap_lines = self.snap_point(self.world(self.cursor)).1.lines;
             }
         }
@@ -544,6 +550,7 @@ impl Input {
             self.inspect_marks(&mut o, &mut labels);
         }
         self.spacing_marks(&mut o, &mut labels);
+        self.section_labels(&mut labels);
         if self.prototype && !self.inspect {
             o.proto = Some(self.proto_marks(&mut labels));
         }
@@ -555,6 +562,17 @@ impl Input {
             o.vector = Some(v);
         }
         (o, labels)
+    }
+
+    /// The name of every section of the page, above its top-left corner.
+    fn section_labels(&self, labels: &mut Vec<Label>) {
+        let doc = self.editor.doc();
+        for &id in doc.children(self.editor.current_page()) {
+            let Some(n) = doc.get(id).filter(|n| n.kind == rf_model::NodeKind::Section && n.visible) else { continue };
+            if let Some(b) = world_bounds(doc, id) {
+                labels.push(Label { at: b.origin(), text: n.name.clone(), kind: LabelKind::Section });
+            }
+        }
     }
 
     /// Alt held (always in Inspect mode) over another node (or the selection's parent
@@ -576,22 +594,28 @@ impl Input {
         other.and_then(|id| node_bounds(doc, id)).map_or_else(Vec::new, |b| snap::measure(sel, b))
     }
 
-    /// Layout grids of the visible frames that have one, over their world bounds.
+    /// Layout grids of the visible frames that have any, over their world bounds.
     fn layout_grids(&self) -> Vec<rf_render::GridMark> {
         let doc = self.editor.doc();
         let visible = self.visible_world();
-        rf_scene::draw_order_in(doc, self.editor.current_page())
-            .into_iter()
-            .filter_map(|id| {
-                let g = doc.get(id)?.layout_grid?;
-                let frame = world_bounds(doc, id)?;
-                if visible.is_some_and(|v| v.intersect(frame).area() <= 0.0) {
-                    return None;
-                }
+        let mut out = Vec::new();
+        for id in rf_scene::draw_order_in(doc, self.editor.current_page()) {
+            let Some(n) = doc.get(id).filter(|n| !n.layout_grids.is_empty()) else { continue };
+            let Some(frame) = world_bounds(doc, id) else { continue };
+            if visible.is_some_and(|v| v.intersect(frame).area() <= 0.0) {
+                continue;
+            }
+            for g in &n.layout_grids {
                 let c = g.color;
-                Some(rf_render::GridMark { frame, cell: g.cell, color: vello::peniko::Color::new([c.r, c.g, c.b, c.a]) })
-            })
-            .collect()
+                let shape = match g.kind {
+                    rf_model::GridKind::Cells => rf_render::GridShape::Cells(g.cell),
+                    rf_model::GridKind::Columns => rf_render::GridShape::Columns(g.tracks(frame.x0, frame.width())),
+                    rf_model::GridKind::Rows => rf_render::GridShape::Rows(g.tracks(frame.y0, frame.height())),
+                };
+                out.push(rf_render::GridMark { frame, shape, color: vello::peniko::Color::new([c.r, c.g, c.b, c.a]) });
+            }
+        }
+        out
     }
 
     /// Ruler zero: the top-left corner of the artboard holding the whole selection when
@@ -631,10 +655,10 @@ impl Input {
                 t.add_guide(*g);
             }
         }
-        // The layout grid of the frame the drag happens in.
-        if let (true, Some(g)) = (self.opts.grids, doc.get(parent).and_then(|n| n.layout_grid)) {
-            if let Some(frame) = world_bounds(doc, parent) {
-                t.add_grid(frame, g.cell);
+        // The layout grids of the frame the drag happens in.
+        if let (true, Some(n), Some(frame)) = (self.opts.grids, doc.get(parent), world_bounds(doc, parent)) {
+            for g in &n.layout_grids {
+                t.add_grid(frame, g);
             }
         }
         t
@@ -977,6 +1001,7 @@ impl Input {
         let press = match tool {
             None => Press::Guide { axis: self.ruler_axis(screen).unwrap_or(GuideAxis::X), index: None },
             Some(Tool::Frame) => Press::Frame,
+            Some(Tool::Section) => Press::Section,
             Some(Tool::Rectangle) => Press::Draw(ShapeKind::Rectangle),
             Some(Tool::Ellipse) => Press::Draw(ShapeKind::Ellipse),
             Some(Tool::Polygon) => Press::Draw(ShapeKind::Polygon),
@@ -986,7 +1011,7 @@ impl Input {
             // The pen's presses are taken by `vector_down`.
             Some(Tool::Select | Tool::Pen) => self.select_press(world, mods),
         };
-        if matches!(press, Press::Draw(_) | Press::Frame | Press::Text) {
+        if matches!(press, Press::Draw(_) | Press::Frame | Press::Section | Press::Text) {
             // A new shape goes into the artboard under its press point, else the top level.
             let (doc, page) = (self.editor.doc(), self.editor.current_page());
             let parent = snap::artboard_at_in(doc, page, world).unwrap_or(page);
@@ -1136,6 +1161,10 @@ impl Input {
                     }
                     (Press::Frame, true) => {
                         self.editor.add_frame(self.draw_rect(start, screen));
+                        self.tool = Tool::Select;
+                    }
+                    (Press::Section, true) => {
+                        self.editor.add_section(self.draw_rect(start, screen));
                         self.tool = Tool::Select;
                     }
                     (Press::Guide { axis, index }, _) => self.finish_guide(axis, index, dragging, screen),

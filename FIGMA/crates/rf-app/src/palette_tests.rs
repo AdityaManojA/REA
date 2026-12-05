@@ -62,7 +62,7 @@ fn shortcuts() {
 fn table_covers_every_command() {
     let cmds = commands();
     let has = |a: &Action| cmds.iter().any(|c| c.action == *a);
-    let tools = [Tool::Select, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text, Tool::Pen];
+    let tools = [Tool::Select, Tool::Frame, Tool::Section, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text, Tool::Pen];
     let files = [FileAction::New, FileAction::Open, FileAction::Save, FileAction::SaveAs, FileAction::ExportPng];
     let aligns = [AlignMode::Left, AlignMode::HCenter, AlignMode::Right, AlignMode::Top, AlignMode::VMiddle, AlignMode::Bottom];
     let orders = [ZOrder::Forward, ZOrder::Backward, ZOrder::Front, ZOrder::Back];
@@ -79,7 +79,7 @@ fn table_covers_every_command() {
     // Exhaustive: a new variant of any of these enums must be listed above.
     for t in tools {
         match t {
-            Tool::Select | Tool::Frame | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text | Tool::Pen => {}
+            Tool::Select | Tool::Frame | Tool::Section | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text | Tool::Pen => {}
         }
     }
     for f in files {
@@ -151,7 +151,7 @@ fn table_covers_every_command() {
             Action::Page(p) => !matches!(p, PageCmd::Go(_) | PageCmd::Duplicate(Some(_)) | PageCmd::Delete(Some(_)) | PageCmd::Move(Some(_), _)),
             Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
             Action::Select { .. } | Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Rename { .. } => false,
-            Action::SetGrid { .. } | Action::Structure(_) => false,
+            Action::SetGrids { .. } | Action::Structure(_) => false,
             Action::LayoutEdit(_) | Action::StyleEdit(_) | Action::ComponentEdit(_) | Action::VariableEdit(_) => false,
             Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } => false,
             Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture => false,

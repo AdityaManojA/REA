@@ -20,7 +20,7 @@ mod text_caret;
 pub use demo::demo_document;
 pub use fonts::{font_families, FontFamilyInfo, DEFAULT_FAMILY};
 pub use overlay::{
-    build_overlay, Draft, GridMark, GuideMark, Overlay, GUIDE_ACTIVE, GUIDE_COLOR, HANDLE_PX, MEASURE_COLOR, SELECTION_BLUE, SNAP_COLOR,
+    build_overlay, Draft, GridMark, GridShape, GuideMark, Overlay, GUIDE_ACTIVE, GUIDE_COLOR, HANDLE_PX, MEASURE_COLOR, SELECTION_BLUE, SNAP_COLOR,
 };
 pub use text::{fit_text_box, infer_auto_resize, measure_text, TextLayout, TextLayouter};
 pub use text_runs::{node_glyph_runs, GlyphRun, RunGlyph};

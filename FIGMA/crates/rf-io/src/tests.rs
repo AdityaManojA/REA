@@ -763,3 +763,49 @@ fn mixed_style_runs_round_trip_and_are_checked_on_load() {
     nodes_mut(&mut v)[2]["props"]["Text"]["runs"] = serde_json::json!([{"start": "a", "end": 2, "style": {}}]);
     assert!(matches!(load_value(&v), Err(IoError::Parse(_))));
 }
+
+fn node_named<'a>(v: &'a mut Value, name: &str) -> &'a mut Value {
+    nodes_mut(v).iter_mut().find(|n| n["name"] == name).unwrap()
+}
+
+#[test]
+fn layout_grids_round_trip_load_old_files_and_validate() {
+    use rf_model::{GridKind, LayoutGrid};
+    let mut d = sample();
+    let frame = d.children(d.first_page())[0];
+    let grids = vec![LayoutGrid { cell: 8.0, ..Default::default() }, LayoutGrid::tracks_of(GridKind::Columns)];
+    d.get_mut(frame).unwrap().layout_grids = grids.clone();
+    assert_eq!(document_from_str(&document_to_string(&d).unwrap()).unwrap(), d);
+    // Files from before column and row grids hold one grid object, and save it unchanged.
+    let mut v = serde_json::from_str::<Value>(&document_to_string(&d).unwrap()).unwrap();
+    let first = node_named(&mut v, "frame")["layout_grid"][0].clone();
+    node_named(&mut v, "frame")["layout_grid"] = first;
+    let old = load_value(&v).unwrap();
+    assert_eq!(old.get(frame).unwrap().layout_grids, grids[..1]);
+    assert_eq!(serde_json::from_str::<Value>(&document_to_string(&old).unwrap()).unwrap(), v);
+    // Out of range, too many, or on something that is not a frame.
+    let mut v = sample_value();
+    node_named(&mut v, "frame")["layout_grid"] = serde_json::json!([{"kind": "Columns", "count": 0, "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 0.1}}]);
+    assert_invalid(load_value(&v));
+    node_named(&mut v, "frame")["layout_grid"] = serde_json::to_value(vec![LayoutGrid::default(); 9]).unwrap();
+    assert_invalid(load_value(&v));
+    let mut v = sample_value();
+    node_named(&mut v, "n0")["layout_grid"] = serde_json::to_value(vec![LayoutGrid::default()]).unwrap();
+    assert_invalid(load_value(&v));
+}
+
+#[test]
+fn sections_round_trip_and_sit_only_on_a_page() {
+    let mut d = Document::new(1);
+    let mut s = NewNode::new(NodeKind::Section, "Section 1", Size::new(300.0, 200.0));
+    s.fills.push(Paint::Solid(Color { r: 0.9, g: 0.9, b: 0.9, a: 1.0 }));
+    let s = d.insert(d.first_page(), 0, s).unwrap();
+    d.insert(s, 0, NewNode::new(NodeKind::Frame, "inside", Size::new(50.0, 50.0))).unwrap();
+    let back = document_from_str(&document_to_string(&d).unwrap()).unwrap();
+    assert_eq!(back, d);
+    assert!(!back.get(s).unwrap().clips_content);
+    // A section inside another section is refused on save.
+    let mut d2 = d.clone();
+    d2.insert(s, 1, NewNode::new(NodeKind::Section, "nested", Size::new(10.0, 10.0))).unwrap();
+    assert!(matches!(document_to_string(&d2), Err(IoError::Invalid(_))));
+}

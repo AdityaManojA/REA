@@ -66,7 +66,7 @@ pub fn edits_design(action: &Action) -> bool {
         Action::SetVisible { .. }
         | Action::SetLocked { .. }
         | Action::Rename { .. }
-        | Action::SetGrid { .. }
+        | Action::SetGrids { .. }
         | Action::Structure(_) => true,
         Action::TextBegin(_)
         | Action::TextContent { .. }

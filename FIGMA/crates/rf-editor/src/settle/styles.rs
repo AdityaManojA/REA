@@ -24,7 +24,7 @@ pub(super) fn apply(doc: &mut Document, measure: Option<&TextMeasure>, ops: &[Op
 /// The node an op changed, when it is an op that can change a styled property.
 fn touched(op: &Op) -> Option<NodeId> {
     match op {
-        Op::SetPaint { node, .. } | Op::SetText { node, .. } | Op::SetProps { node, .. } | Op::SetEffects { node, .. } => Some(*node),
+        Op::SetPaint { node, .. } | Op::SetText { node, .. } | Op::SetProps { node, .. } | Op::SetEffects { node, .. } | Op::SetGrid { node, .. } => Some(*node),
         Op::SetNode { new, .. } => Some(new.id),
         _ => None,
     }

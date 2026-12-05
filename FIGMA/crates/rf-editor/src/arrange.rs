@@ -488,7 +488,8 @@ impl Editor {
         if !copy_images(&mut self.doc, clip, image_refs(clip)) {
             return Vec::new();
         }
-        let parent = self.drop_target(b.center() + world_delta);
+        // A section only goes on the page.
+        let parent = if tops.iter().any(|t| clip.get(*t).is_some_and(|n| n.kind == NodeKind::Section)) { self.page } else { self.drop_target(b.center() + world_delta) };
         let Some(pw) = world_transform(&self.doc, parent).filter(|a| invertible(*a)) else { return Vec::new() };
         let (mut placed, mut pasted, mut map) = (Vec::new(), Vec::new(), IdMap::new());
         for top in tops {

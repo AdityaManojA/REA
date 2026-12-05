@@ -380,3 +380,41 @@ fn add_style_makes_a_free_standing_style_in_one_step() {
     assert!(ed.undo() && ed.undo());
     assert!(ed.doc().data().styles.is_empty());
 }
+
+#[test]
+fn layout_grid_styles_follow_the_style_detach_on_manual_edit_and_are_one_step() {
+    use rf_model::{GridKind, LayoutGrid};
+    let mut ed = Editor::new(Document::new(1));
+    let a = ed.add_frame(Rect::new(0.0, 0.0, 200.0, 100.0)).unwrap();
+    let b = ed.add_frame(Rect::new(300.0, 0.0, 500.0, 100.0)).unwrap();
+    let r = ed.add_shape(ShapeKind::Rectangle, Rect::new(600.0, 0.0, 640.0, 40.0)).unwrap();
+    let cols = vec![LayoutGrid::tracks_of(GridKind::Columns)];
+    assert!(matches!(ed.create_style(a, StyleSlot::Grid, "Grids/Twelve"), Err(StyleError::NothingToStyle(_))), "no grids yet");
+    assert!(ed.set_layout_grids(a, cols.clone()));
+    let s = ed.create_style(a, StyleSlot::Grid, "Grids/Twelve").unwrap();
+    assert_eq!(node(&ed, a).style_refs.grid, Some(s));
+    assert_eq!(ed.doc().data().style(s).unwrap().value, StyleValue::Grid(cols.clone()));
+    assert_eq!(ed.apply_style(&[b, r], StyleSlot::Grid, s), Ok(1), "frames only");
+    assert_eq!(node(&ed, b).layout_grids, cols);
+    assert_eq!(ed.apply_style(&[b], StyleSlot::Fill, s), Err(StyleError::WrongKind { expected: StyleKind::Paint, found: StyleKind::Grid }));
+    assert_eq!(ed.update_style(s, StyleValue::Grid(Vec::new())), Err(StyleError::NothingToStyle(StyleSlot::Grid)), "a grid style needs a grid");
+    // Editing the style updates every user in one undo step.
+    let rows = vec![LayoutGrid { count: Some(3), ..LayoutGrid::tracks_of(GridKind::Rows) }, LayoutGrid::default()];
+    let before = steps(&ed);
+    ed.update_style(s, StyleValue::Grid(rows.clone())).unwrap();
+    assert_eq!(steps(&ed), before + 1);
+    assert_eq!((node(&ed, a).layout_grids.clone(), node(&ed, b).layout_grids.clone()), (rows.clone(), rows.clone()));
+    assert!(ed.undo());
+    assert_eq!((node(&ed, a).layout_grids.clone(), node(&ed, b).layout_grids.clone()), (cols.clone(), cols.clone()));
+    assert!(ed.redo());
+    // A manual edit detaches that frame only.
+    assert!(ed.set_layout_grids(b, vec![LayoutGrid::default()]));
+    assert_eq!(node(&ed, b).style_refs.grid, None);
+    assert_eq!(node(&ed, a).style_refs.grid, Some(s));
+    assert!(ed.undo());
+    assert_eq!(node(&ed, b).style_refs.grid, Some(s), "undo restores the link with the grids");
+    // Deleting the style keeps the grids.
+    ed.delete_style(s).unwrap();
+    assert_eq!(node(&ed, a).layout_grids, rows);
+    assert!(node(&ed, a).style_refs.is_empty());
+}

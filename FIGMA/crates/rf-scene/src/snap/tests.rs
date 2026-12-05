@@ -1,6 +1,6 @@
 use super::*;
 use kurbo::{Affine, Size};
-use rf_model::{NewNode, NodeKind};
+use rf_model::{GridKind, LayoutGrid, NewNode, NodeKind};
 
 fn rect_node(doc: &mut Document, parent: NodeId, r: Rect) -> NodeId {
     let mut n = NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(r.width(), r.height()));
@@ -207,11 +207,26 @@ fn ruler_steps_follow_1_2_5_over_six_orders_of_zoom() {
 #[test]
 fn grid_lines_fill_the_frame() {
     let mut t = SnapTargets::default();
-    t.add_grid(Rect::new(10.0, 0.0, 50.0, 25.0), 10.0);
+    t.add_grid(Rect::new(10.0, 0.0, 50.0, 25.0), &LayoutGrid::default());
     assert_eq!(xs(&t), vec![20.0, 30.0, 40.0]);
     assert_eq!(t.y.iter().map(|t| t.pos).collect::<Vec<_>>(), vec![10.0, 20.0]);
-    t.add_grid(Rect::new(0.0, 0.0, 1e9, 10.0), 1.0);
+    t.add_grid(Rect::new(0.0, 0.0, 1e9, 10.0), &LayoutGrid { cell: 1.0, ..Default::default() });
     assert_eq!(t.len(), 5, "an absurdly dense grid is ignored");
+}
+
+#[test]
+fn column_and_row_grids_snap_to_both_edges_of_each_track() {
+    let mut t = SnapTargets::default();
+    let cols = LayoutGrid { count: Some(2), gutter: 20.0, ..LayoutGrid::tracks_of(GridKind::Columns) };
+    t.add_grid(Rect::new(100.0, 0.0, 220.0, 50.0), &cols);
+    assert_eq!(xs(&t), vec![100.0, 150.0, 170.0, 220.0]);
+    assert!(t.y.is_empty());
+    let rows = LayoutGrid { count: Some(2), gutter: 0.0, margin: 10.0, ..LayoutGrid::tracks_of(GridKind::Rows) };
+    t.add_grid(Rect::new(100.0, 0.0, 220.0, 50.0), &rows);
+    assert_eq!(t.y.iter().map(|t| t.pos).collect::<Vec<_>>(), vec![10.0, 25.0, 25.0, 40.0]);
+    let s = snap_rect(Rect::new(151.0, 3.0, 191.0, 12.0), Edges::ALL, Edges::ALL, &t, 2.0, false);
+    assert_eq!((s.x, s.y), (true, true));
+    assert_eq!(Rect::new(151.0, 3.0, 191.0, 12.0) + s.offset, Rect::new(150.0, 1.0, 190.0, 10.0));
 }
 
 /// 5,000 siblings. The app collects targets once when a drag starts and snaps on every

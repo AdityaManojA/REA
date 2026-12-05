@@ -339,7 +339,7 @@ fn many_text_nodes_build_time() {
 /// zoomed far in stays cheap (only on-screen lines are built).
 #[test]
 fn offscreen_overlay_layout_grid() {
-    let grid = |frame, cell| GridMark { frame, cell, color: vello::peniko::Color::from_rgba8(0, 255, 0, 255) };
+    let grid = |frame, cell| GridMark { frame, shape: GridShape::Cells(cell), color: vello::peniko::Color::from_rgba8(0, 255, 0, 255) };
     let mut huge = Scene::new();
     let o = Overlay { grids: vec![grid(kurbo::Rect::new(0.0, 0.0, 1.0e6, 1.0e6), 1.0)], ..Default::default() };
     build_overlay(&o, &Viewport { pan: Vec2::ZERO, zoom: 256.0 }, &mut huge);
@@ -361,6 +361,39 @@ fn offscreen_overlay_layout_grid() {
     assert_eq!(px(5, 30), [0, 255, 0, 255], "grid line at y 30");
     assert_eq!(px(5, 5), [0, 0, 0, 255], "inside a cell");
     assert_eq!(px(10, 50), [0, 0, 0, 255], "outside the frame");
+}
+
+/// Column and row grids are filled bands in their colour, only inside the frame.
+#[test]
+fn offscreen_overlay_column_and_row_grids() {
+    let green = vello::peniko::Color::from_rgba8(0, 255, 0, 255);
+    let frame = kurbo::Rect::new(10.0, 10.0, 50.0, 50.0);
+    let mut scene = Scene::new();
+    let o = Overlay {
+        grids: vec![
+            GridMark { frame, shape: GridShape::Columns(vec![(10.0, 20.0), (30.0, 40.0)]), color: green },
+            GridMark { frame, shape: GridShape::Rows(vec![(40.0, 50.0)]), color: green },
+        ],
+        ..Default::default()
+    };
+    build_overlay(&o, &VIEW, &mut scene);
+    let bg = vello::peniko::Color::from_rgba8(0, 0, 0, 255);
+    let pixels = match render_offscreen(BackendChoice::Auto, &scene, 64, 64, bg) {
+        Ok(p) => p,
+        Err(RenderError::NoAdapter(_)) => {
+            println!("SKIPPED: no GPU adapter");
+            return;
+        }
+        Err(e) => panic!("offscreen render failed: {e}"),
+    };
+    let px = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+    assert_eq!(px(15, 25), [0, 255, 0, 255], "inside the first column");
+    assert_eq!(px(35, 20), [0, 255, 0, 255], "inside the second column");
+    assert_eq!(px(25, 20), [0, 0, 0, 255], "between the columns");
+    assert_eq!(px(25, 45), [0, 255, 0, 255], "inside the row");
+    assert_eq!(px(25, 35), [0, 0, 0, 255], "above the row");
+    assert_eq!(px(15, 55), [0, 0, 0, 255], "below the frame");
+    assert_eq!(px(5, 25), [0, 0, 0, 255], "left of the frame");
 }
 
 /// Two pages with different content: only the page asked for is drawn, over its own

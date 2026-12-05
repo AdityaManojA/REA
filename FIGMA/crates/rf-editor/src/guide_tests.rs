@@ -1,7 +1,7 @@
 //! Tests for ruler guide commands.
 
 use super::*;
-use rf_model::{GuideAxis, LayoutGrid};
+use rf_model::{GridKind, GuideAxis, LayoutGrid, MAX_LAYOUT_GRIDS};
 
 fn g(axis: GuideAxis, position: f64) -> Guide {
     Guide { axis, position }
@@ -58,31 +58,35 @@ fn guides_survive_save_and_load_and_old_files_load() {
 }
 
 #[test]
-fn layout_grid_on_frames_with_undo_copies_and_files() {
+fn layout_grids_on_frames_with_undo_copies_and_files() {
     let mut doc = Document::new(1);
     let f = doc.insert(doc.first_page(), 0, NewNode::new(NodeKind::Frame, "F", Size::new(100.0, 100.0))).unwrap();
     let r = doc.insert(doc.first_page(), 1, NewNode::new(NodeKind::RoundedRectangle, "r", Size::new(10.0, 10.0))).unwrap();
     let mut e = Editor::new(doc);
     let grid = LayoutGrid { cell: 8.0, ..LayoutGrid::default() };
-    assert!(!e.set_layout_grid(r, Some(grid)), "frames only");
-    assert!(!e.set_layout_grid(f, Some(LayoutGrid { cell: 0.5, ..grid })), "cell below the minimum");
-    assert!(e.set_layout_grid(f, Some(grid)));
-    assert!(!e.set_layout_grid(f, Some(grid)), "unchanged");
-    assert_eq!(e.doc().get(f).unwrap().layout_grid, Some(grid));
+    let cols = LayoutGrid::tracks_of(GridKind::Columns);
+    let grids = vec![grid, cols];
+    assert!(!e.set_layout_grids(r, vec![grid]), "frames only");
+    assert!(!e.set_layout_grids(f, vec![LayoutGrid { cell: 0.5, ..grid }]), "cell below the minimum");
+    assert!(!e.set_layout_grids(f, vec![LayoutGrid { count: Some(0), ..cols }]), "no columns");
+    assert!(!e.set_layout_grids(f, vec![grid; MAX_LAYOUT_GRIDS + 1]), "too many");
+    assert!(e.set_layout_grids(f, grids.clone()));
+    assert!(!e.set_layout_grids(f, grids.clone()), "unchanged");
+    assert_eq!(e.doc().get(f).unwrap().layout_grids, grids);
     // Survives save and load; a duplicate carries it.
     let back = rf_io::document_from_str(&rf_io::document_to_string(e.doc()).unwrap()).unwrap();
-    assert_eq!(back.get(f).unwrap().layout_grid, Some(grid));
+    assert_eq!(back.get(f).unwrap().layout_grids, grids);
     e.select_ids(&[f], false);
     e.duplicate_selection();
     let copy = e.selection()[0];
     assert_ne!(copy, f);
-    assert_eq!(e.doc().get(copy).unwrap().layout_grid, Some(grid));
+    assert_eq!(e.doc().get(copy).unwrap().layout_grids, grids);
     e.undo();
-    assert!(e.set_layout_grid(f, None));
+    assert!(e.set_layout_grids(f, Vec::new()));
     e.undo();
-    assert_eq!(e.doc().get(f).unwrap().layout_grid, Some(grid));
+    assert_eq!(e.doc().get(f).unwrap().layout_grids, grids);
     e.undo();
-    assert_eq!(e.doc().get(f).unwrap().layout_grid, None);
+    assert!(e.doc().get(f).unwrap().layout_grids.is_empty());
     // Files without grids do not mention them.
     assert!(!rf_io::document_to_string(e.doc()).unwrap().contains("layout_grid"));
 }
