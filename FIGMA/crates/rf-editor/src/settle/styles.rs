@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use rf_model::{Document, NodeId, StyleId};
 
 use crate::styles::{all_ids, matches, write};
+use crate::variables::style_value_for;
 use crate::{set_node, Op, StyleSlot, TextMeasure};
 
 pub(super) fn apply(doc: &mut Document, measure: Option<&TextMeasure>, ops: &[Op]) -> Vec<Op> {
@@ -24,7 +25,7 @@ pub(super) fn apply(doc: &mut Document, measure: Option<&TextMeasure>, ops: &[Op
 /// The node an op changed, when it is an op that can change a styled property.
 fn touched(op: &Op) -> Option<NodeId> {
     match op {
-        Op::SetPaint { node, .. } | Op::SetText { node, .. } | Op::SetProps { node, .. } | Op::SetEffects { node, .. } => Some(*node),
+        Op::SetPaint { node, .. } | Op::SetText { node, .. } | Op::SetProps { node, .. } | Op::SetEffects { node, .. } | Op::SetGrid { node, .. } => Some(*node),
         Op::SetNode { new, .. } => Some(new.id),
         _ => None,
     }
@@ -43,7 +44,7 @@ fn detach_edited(doc: &mut Document, ops: &[Op]) -> Vec<Op> {
         let old = n.style_refs;
         let mut new = old;
         for slot in StyleSlot::ALL {
-            let edited = slot.get(&old).and_then(|s| doc.data().style(s)).is_some_and(|s| !matches(n, slot, &s.value));
+            let edited = slot.get(&old).and_then(|s| doc.data().style(s)).is_some_and(|s| !matches(n, slot, &style_value_for(doc, id, s)));
             if edited {
                 slot.set(&mut new, None);
             }

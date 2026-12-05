@@ -287,7 +287,7 @@ pub enum EffectType {
     DropShadow,
     InnerShadow,
     LayerBlur,
-    /// Stored and editable; not drawn yet.
+    /// Blurs what lies behind the node, inside its outline.
     BackgroundBlur,
 }
 
@@ -543,11 +543,17 @@ pub struct NodeInfo {
     /// The shared styles the node is linked to (absent when none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub styles: Option<crate::StyleRefsOut>,
+    /// Frames only: the layout grids (listed only when there are some).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layout_grids: Vec<crate::LayoutGridIo>,
     /// Polygons only.
     pub sides: Option<u32>,
     /// Stars only.
     pub points: Option<u32>,
     pub inner_ratio: Option<f64>,
+    /// Ellipses cut to an arc, a pie or a donut only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc: Option<crate::shapes::ArcIo>,
     pub text: Option<TextOut>,
     /// World end points; lines only.
     pub line: Option<[f64; 4]>,
@@ -559,6 +565,9 @@ pub struct NodeInfo {
     /// Instance nodes: the properties changed on this instance (kept when the main changes).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<String>,
+    /// Layers of a main component: the component properties they follow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bound_to: Vec<String>,
     /// Frames with auto layout: how they place their children.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<crate::LayoutIo>,
@@ -606,6 +615,9 @@ pub enum CreateKind {
     Frame,
     Polygon,
     Star,
+    /// A section on the page (x, y, w, h; no parent): a named, filled area that holds frames
+    /// and other layers; layers wholly inside it move into it. Moving it moves its contents.
+    Section,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -651,12 +663,16 @@ pub struct CreateParams {
     pub constraints: Option<ConstraintsIo>,
     /// Shadows and blurs, in drawing order (at most 8).
     pub effects: Option<Vec<EffectIo>>,
+    /// Frame only: layout grids (square cells, columns, rows; at most 8).
+    pub layout_grids: Option<Vec<crate::LayoutGridIo>>,
     /// Polygon only: 3..=60 (default 3).
     pub sides: Option<u32>,
     /// Star only: 3..=60 (default 5).
     pub points: Option<u32>,
     /// Star only: inner radius / outer radius, 0.05..=0.95 (default 0.5).
     pub inner_ratio: Option<f64>,
+    /// Ellipse only: an arc, pie or donut.
+    pub arc: Option<crate::shapes::ArcIo>,
     /// Text only (required for text).
     pub text: Option<TextIn>,
     /// Frame only: auto layout (as in update).
@@ -687,6 +703,8 @@ pub struct UpdateParams {
     pub rotation: Option<f64>,
     /// Rect and frame only.
     pub corner_radius: Option<f64>,
+    /// Ellipse only: an arc, pie or donut (the values given change).
+    pub arc: Option<crate::shapes::ArcIo>,
     /// Frame only.
     pub clips_content: Option<bool>,
     /// Use as a mask: the node is not drawn and its outline clips the siblings above it
@@ -696,6 +714,8 @@ pub struct UpdateParams {
     pub constraints: Option<ConstraintsIo>,
     /// Replaces the node's shadows and blurs (at most 8; [] = none).
     pub effects: Option<Vec<EffectIo>>,
+    /// Frame only: replaces the layout grids (square cells, columns, rows; at most 8; [] = none).
+    pub layout_grids: Option<Vec<crate::LayoutGridIo>>,
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<PaintIn>")]
     pub fill: Option<Option<PaintIn>>,

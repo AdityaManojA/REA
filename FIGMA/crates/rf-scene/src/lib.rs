@@ -25,10 +25,16 @@ pub fn world_transform(doc: &Document, id: NodeId) -> Option<Affine> {
     }
 }
 
-/// Bounding box in world space of the node's own outline (children excluded).
+/// Bounding box in world space of the node's own outline (children excluded). An ellipse cut
+/// to an arc keeps its whole ellipse's box (as in Figma), so its size reads and edits as the
+/// ellipse's.
 pub fn world_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     let t = world_transform(doc, id)?;
-    Some((t * local_path(doc.get(id)?)).bounding_box())
+    let n = doc.get(id)?;
+    if matches!(n.props, NodeProps::EllipseArc { .. }) {
+        return Some(t.transform_rect_bbox(Rect::from_origin_size(Point::ZERO, n.size)));
+    }
+    Some((t * local_path(n)).bounding_box())
 }
 
 /// World bounds of everything the node itself draws: its outline plus the full extent of
@@ -84,10 +90,17 @@ pub fn page_of(doc: &Document, id: NodeId) -> Option<NodeId> {
     }
 }
 
-/// An artboard: a `Frame` directly on a page. Its interior is canvas, not a target. The
-/// single definition of the rule; everything else asks here.
+/// An artboard: a `Frame` or a section directly on a page, or a frame directly in a section.
+/// Its interior is canvas, not a target. The single definition of the rule; everything else
+/// asks here.
 pub fn is_artboard(doc: &Document, id: NodeId) -> bool {
-    doc.get(id).is_some_and(|n| n.kind == NodeKind::Frame && n.parent.is_some_and(|p| doc.is_page(p)))
+    let Some(n) = doc.get(id) else { return false };
+    let parent = n.parent.and_then(|p| doc.get(p));
+    match n.kind {
+        NodeKind::Section => parent.is_some_and(|p| p.kind == NodeKind::Page),
+        NodeKind::Frame => parent.is_some_and(|p| matches!(p.kind, NodeKind::Page | NodeKind::Section)),
+        _ => false,
+    }
 }
 
 /// Same as [`is_artboard`] (its older name).
@@ -444,6 +457,19 @@ mod tests {
     }
 
     #[test]
+    fn arcs_are_hit_inside_their_outline_and_keep_the_ellipse_box() {
+        let mut d = Document::new(1);
+        let mut e = NewNode::new(NodeKind::Ellipse, "e", kurbo::Size::new(40.0, 40.0));
+        e.props = rf_model::ellipse_props(0.0, 270.0, 0.5);
+        e.fills.push(fill());
+        let e = d.insert(d.first_page(), 0, e).unwrap();
+        assert_eq!(hit_test(&d, Point::new(35.0, 20.0), 0.0), Some(e), "on the ring");
+        assert_eq!(hit_test(&d, Point::new(20.0, 20.0), 0.0), None, "the donut's hole");
+        assert_eq!(hit_test(&d, Point::new(30.0, 8.0), 0.0), None, "the missing quarter");
+        assert_eq!(world_bounds(&d, e), Some(Rect::new(0.0, 0.0, 40.0, 40.0)));
+    }
+
+    #[test]
     fn text_box_is_hit_anywhere_even_without_fill() {
         let mut d = Document::new(1);
         let mut t = NewNode::new(NodeKind::Text, "t", kurbo::Size::new(100.0, 30.0));
@@ -548,6 +574,29 @@ mod tests {
         d.get_mut(n1).unwrap().visible = false;
         assert_eq!(node_bounds(&d, g), Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
         assert_eq!(node_bounds(&d, n), world_bounds(&d, n), "no visible child: own box");
+    }
+
+    #[test]
+    fn sections_are_artboards_that_hold_artboards_and_layers() {
+        let mut d = Document::new(1);
+        let page = d.first_page();
+        let mut s = NewNode::new(NodeKind::Section, "S", kurbo::Size::new(300.0, 300.0));
+        s.fills.push(fill());
+        let s = d.insert(page, 0, s).unwrap();
+        let mut f = NewNode::new(NodeKind::Frame, "F", kurbo::Size::new(100.0, 100.0));
+        f.fills.push(fill());
+        let f = d.insert(s, 0, f).unwrap();
+        let r = d.insert(f, 0, rect("r", 10.0, 10.0)).unwrap();
+        let loose = d.insert(s, 1, rect("loose", 10.0, 10.0)).unwrap();
+        assert!(is_artboard(&d, s) && is_artboard(&d, f) && !is_artboard(&d, r) && !is_artboard(&d, loose));
+        assert!(!is_container(&d, s) && !is_container(&d, f) && !clips(d.get(s).unwrap()));
+        assert!(in_scope(&d, f, None) && in_scope(&d, loose, None) && in_scope(&d, r, None));
+        // The interior is canvas: only a stroked outline would be hit; layers inside are.
+        assert_eq!(hit_test(&d, Point::new(250.0, 250.0), 0.0), None);
+        assert_eq!(hit_test(&d, Point::new(5.0, 5.0), 0.0), Some(loose));
+        assert_eq!(select_target(&d, Point::new(5.0, 5.0), 0.0, None, false), Some(loose));
+        assert_eq!(snap::artboard_at(&d, Point::new(50.0, 50.0)), Some(f), "a new shape goes into the frame in the section");
+        assert_eq!(snap::artboard_at(&d, Point::new(250.0, 250.0)), Some(s));
     }
 
     #[test]

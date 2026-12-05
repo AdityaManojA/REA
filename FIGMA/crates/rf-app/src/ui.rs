@@ -78,6 +78,7 @@ pub struct ToolButton {
 pub enum Icon {
     Arrow,
     Frame,
+    Section,
     Rectangle,
     Ellipse,
     Polygon,
@@ -90,6 +91,7 @@ pub enum Icon {
 pub const TOOLS: &[ToolButton] = &[
     ToolButton { tool: Tool::Select, name: "Select", shortcut: "V", icon: Icon::Arrow },
     ToolButton { tool: Tool::Frame, name: "Frame", shortcut: "F", icon: Icon::Frame },
+    ToolButton { tool: Tool::Section, name: "Section", shortcut: "", icon: Icon::Section },
     ToolButton { tool: Tool::Rectangle, name: "Rectangle", shortcut: "R", icon: Icon::Rectangle },
     ToolButton { tool: Tool::Ellipse, name: "Ellipse", shortcut: "O", icon: Icon::Ellipse },
     ToolButton { tool: Tool::Polygon, name: "Polygon", shortcut: "", icon: Icon::Polygon },
@@ -115,6 +117,12 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
                 p.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], s);
                 p.line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], s);
             }
+        }
+        Icon::Section => {
+            // A box with its label tab above the top-left corner.
+            let body = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.25), r.right_bottom());
+            p.rect_stroke(body, 1.0, s, StrokeKind::Middle);
+            p.line_segment([r.left_top(), Pos2::new(r.left() + r.width() * 0.45, r.top())], s);
         }
         Icon::Rectangle => _ = p.rect_stroke(r, 1.0, s, StrokeKind::Middle),
         Icon::Ellipse => _ = p.circle_stroke(r.center(), r.width() / 2.0, s),
@@ -182,8 +190,8 @@ pub enum Action {
     EndGesture,
     /// A View menu toggle.
     View(ViewToggle),
-    /// Sets or removes a frame's layout grid.
-    SetGrid { id: NodeId, grid: Option<rf_model::LayoutGrid> },
+    /// Replaces a frame's layout grids.
+    SetGrids { id: NodeId, grids: Vec<rf_model::LayoutGrid> },
     /// Quick actions, find and replace, version snapshots.
     Panel(crate::palette::PanelAction),
     /// Turn Assistant access (the live MCP server) on or off.
@@ -417,36 +425,6 @@ fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     test_rect(ui, "edit", menu.response.rect);
 }
 
-/// Layout grid of a single selected frame: on or off, and its cell size. One undo step per
-/// change: a drag on the size applies when it ends, a typed size when it is committed.
-fn layout_grid_row(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
-    let &[id] = m.editor.selection() else { return };
-    let Some(n) = m.editor.doc().get(id).filter(|n| n.kind == NodeKind::Frame) else { return };
-    let grid = n.layout_grid;
-    ui.horizontal(|ui| {
-        let mut on = grid.is_some();
-        let r = ui.checkbox(&mut on, "Layout grid").on_hover_text("Uniform grid over the frame (Ctrl+' shows or hides all)");
-        test_rect(ui, "grid on", r.rect);
-        if r.changed() {
-            out.push(Action::SetGrid { id, grid: on.then(rf_model::LayoutGrid::default) });
-        }
-        let Some(g) = grid else { return };
-        let key = egui::Id::unique(("rf-grid-cell", id));
-        let mut cell = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(g.cell);
-        let range = rf_model::MIN_GRID_CELL..=rf_model::MAX_GRID_CELL;
-        let r = ui.add(DragValue::new(&mut cell).range(range).speed(0.25).max_decimals(2).update_while_editing(false));
-        test_rect(ui, "grid cell", r.rect);
-        if r.dragged() {
-            ui.data_mut(|d| d.insert_temp(key, cell));
-        } else {
-            ui.data_mut(|d| d.remove::<f64>(key));
-            if (r.drag_stopped() || r.changed()) && cell != g.cell {
-                out.push(Action::SetGrid { id, grid: Some(rf_model::LayoutGrid { cell, ..g }) });
-            }
-        }
-    });
-}
-
 /// The View menu: rulers, guides, grids and snapping (checkable), and zoom.
 fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let o = m.marks.opts;
@@ -661,8 +639,33 @@ fn properties(ui: &mut Ui, m: &Model, s: &Summary, focus_text: bool, out: &mut V
     effects_panel::section(ui, &s.effects, out);
 }
 
-/// Independent corner radii (behind a toggle) and polygon / star counts and ratio.
+/// Independent corner radii (behind a toggle), ellipse arcs and polygon / star counts and ratio.
 fn shape_section(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
+    if s.arc_start != Value::None {
+        // Start in degrees; sweep and ratio in percent, as Figma shows them.
+        ui.horizontal_wrapped(|ui| {
+            let fields = [
+                ("start", "Start°", s.arc_start, 1.0),
+                ("sweep", "Sweep %", s.arc_sweep.map(|v| v / 3.6), 0.5),
+                ("ratio", "Ratio %", s.arc_ratio.map(|v| v * 100.0), 0.5),
+            ];
+            for (i, (key, label, value, speed)) in fields.into_iter().enumerate() {
+                let edit = move |v: f64| match i {
+                    0 => PaintEdit::EllipseArc(Some(v), None, None),
+                    1 => PaintEdit::EllipseArc(None, Some(v * 3.6), None),
+                    _ => PaintEdit::EllipseArc(None, None, Some(v / 100.0)),
+                };
+                ui.label(egui::RichText::new(label).color(TEXT_WEAK));
+                let (v, mixed) = match value {
+                    Value::Same(v) => (v, false),
+                    _ => (0.0, true),
+                };
+                let min = if i == 0 { f64::MIN } else { 0.0 };
+                let r = number_with_rect(ui, v, mixed, speed, min, |v, dragging| Action::Paint { edit: edit(v), dragging }, out);
+                test_rect(ui, &format!("arc {key}"), r);
+            }
+        });
+    }
     if let Value::Same(radii) = s.radii {
         let key = egui::Id::unique("rf-independent-corners");
         let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
@@ -1121,6 +1124,11 @@ fn paint_kind_icon(p: &egui::Painter, r: Rect, kind: NodeKind, color: Color32) {
             }
         }
         NodeKind::Group => _ = p.rect_stroke(r, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside),
+        NodeKind::Section => {
+            // A box with a label tab above its top-left corner.
+            p.rect_stroke(Rect::from_min_max(Pos2::new(r.left(), r.top() + 3.0), r.right_bottom()), 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+            p.line_segment([r.left_top(), Pos2::new(r.left() + r.width() * 0.5, r.top())], s);
+        }
         _ => _ = p.rect_stroke(r.shrink(1.0), 1.5, s, egui::StrokeKind::Inside),
     }
 }
@@ -1317,6 +1325,7 @@ impl Gui {
 
 mod effects_panel;
 mod export_panel;
+mod grid_panel;
 mod paint_panel;
 mod pages_panel;
 pub use pages_panel::PageCmd;
@@ -1324,6 +1333,7 @@ mod stroke_panel;
 mod structure_panel;
 pub use structure_panel::StructureEdit;
 // Wave 4 sections; each owns its file.
+mod component_props_panel;
 mod components_panel;
 mod inspect_panel;
 mod layout_panel;

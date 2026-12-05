@@ -40,7 +40,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Text: line height, letter and paragraph spacing, case, underline, auto-resize modes | S | Done |
 | Frame tool (artboards and nested frames) | S | Done |
 | Polygon and star tools; per-corner radius | S | Done |
-| Arcs, pies and donuts on ellipses | S | Planned |
+| Arcs, pies and donuts on ellipses | S | Done (wave 8) |
 | Pages | S | Done (add, duplicate, delete, rename, reorder, background; per-page guides and view; files from before pages load as one page) |
 
 ## Wave 2 — precision and interchange
@@ -129,20 +129,22 @@ models were dropped by decision: Claude only.
 
 ## Wave 8 — depth on waves 3 and 4
 
+Done 2026-12-05 (1,006 tests).
+
 | Feature | Effort | Status |
 |---|---|---|
-| Component properties: boolean, text, instance swap (preferred values), variant; exposed nested instances; descriptions | M | Planned |
-| Push instance changes to the main; go to main; restore a deleted main | S | Planned |
-| Variable aliases, scopes, groups; variables inside styles | M | Planned |
-| Variables import and export as JSON (design tokens) | S | Planned |
-| Auto layout: vertical wrap, auto gap (space between), text baseline alignment, on-canvas padding and gap handles, strokes included in layout | M | Planned |
-| Grid auto layout (fixed / hug / `fr` tracks, spans) | M | Planned |
-| Layout grid styles; column and row layout grids | S | Planned |
-| Sections | S | Planned |
-| Background blur drawn (stored today, not drawn) | M | Planned |
-| Arcs, pies and donuts on ellipses (from wave 1) | S | Planned |
-| PDF export: shadows and blur as images; dev links open in the browser on click (from wave 5) | S | Planned |
-| Code export as React components with Tailwind classes (next to HTML + CSS) | M | Planned |
+| Component properties: boolean, text, instance swap (preferred values), variant; exposed nested instances; descriptions | M | Done (variant values only on outer instances; while a property value is set it wins over a direct override of the bound layer) |
+| Push instance changes to the main; go to main; restore a deleted main | S | Done (deleting a main keeps its instances linked; restore rebuilds the layers but not the old property definitions; push writes overrides, not property values) |
+| Variable aliases, scopes, groups; variables inside styles | M | Done (style colours bind in the UI for paint styles; effect styles through MCP and the editor only) |
+| Variables import and export as JSON (design tokens) | S | Done (W3C format, one file per collection, modes as top-level keys; colours are 8-bit hex) |
+| Auto layout: vertical wrap, auto gap (space between), text baseline alignment, on-canvas padding and gap handles, strokes included in layout | M | Done (baseline is approximate, 0.8 em; strokes in layout counts children's strokes only; grids get padding handles only) |
+| Grid auto layout (fixed / hug / `fr` tracks, spans) | M | Done (spanning children don't size hug tracks; `fr` tracks have no minimum) |
+| Layout grid styles; column and row layout grids | S | Done (up to 8 grids per frame; snapping to column and row edges) |
+| Sections | S | Done (top level only; select by outline or the layers list) |
+| Background blur drawn (stored today, not drawn) | M | Done in the window, PNG export, MCP render and presenter; SVG still leaves it out; drawn before the layer's own opacity |
+| Arcs, pies and donuts on ellipses (from wave 1) | S | Done |
+| PDF export: shadows and blur as images; dev links open in the browser on click (from wave 5) | S | Done (effects rendered at 216 dpi; a warning only when no graphics adapter is available); prototype open link opens the browser too |
+| Code export as React components with Tailwind classes (next to HTML + CSS) | M | Done (one component per exported frame; arbitrary values, no matching to Tailwind's scale) |
 
 ## Wave 9 — interchange
 
@@ -228,7 +230,7 @@ documentation, one case per documented rule; a generated menu-coverage checklist
 
 ## Known technical risks
 
-- Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
+- Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur draws the page behind the layer off-screen and blurs it; its cache key covers the whole page, so any edit on that page blurs it again.
 - Boolean operations use `linesweeper` directly on the Bezier outlines, so results keep the inputs' curves (cut where they cross) instead of refitted polylines.
 - The assistant panel is tested only against a stand-in for Anthropic's API; the first real run needs an API key on a user's machine.
 - `.fig` is an unstable internal format; the importer will need upkeep when Figma changes it.

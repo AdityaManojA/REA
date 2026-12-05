@@ -252,7 +252,7 @@ fn binding_a_fill_clears_the_fill_style_reference() {
     let style = StyleId(f.ed.doc.alloc_id());
     f.ed.doc.data_mut().styles.insert(
         style,
-        Style { id: style, name: "Red".into(), value: StyleValue::Paint(vec![Paint::Solid(rgb(1.0, 0.0, 0.0))]) },
+        Style { id: style, name: "Red".into(), value: StyleValue::Paint(vec![Paint::Solid(rgb(1.0, 0.0, 0.0))]), bindings: Default::default() },
     );
     f.ed.doc.get_mut(f.rect).unwrap().style_refs.fill = Some(style);
     let (rect, bg) = (f.rect, f.bg);
@@ -395,14 +395,14 @@ fn bound_gap_and_padding_write_into_the_layout_and_the_layout_follows() {
     let x_of = |f: &Fx, id: NodeId| node(f, id).transform.translation().x;
     assert_eq!(f.ed.bind(&[f.frame], BindField::Gap, gap), Ok(1));
     assert_eq!(f.ed.bind(&[f.frame], BindField::Padding(rf_model::PaddingSide::Left), pad), Ok(1));
-    let l = node(&f, f.frame).layout.unwrap();
+    let l = node(&f, f.frame).layout.clone().unwrap();
     assert_eq!((l.gap, l.padding[0], l.padding[1]), (8.0, 5.0, 0.0), "written into the layout fields");
     let first = x_of(&f, f.rect);
     assert_eq!(first, 5.0, "left padding");
     assert_eq!(x_of(&f, f.text) - first, 20.0 + 8.0, "the layout placed the next child by the bound gap");
     let (frame, col, dark) = (f.frame, f.col, f.dark);
     one_step(&mut f.ed, |ed| assert_eq!(ed.set_frame_mode(&[frame], col, Some(dark)), Ok(1)));
-    assert_eq!(node(&f, f.frame).layout.unwrap().gap, 30.0);
+    assert_eq!(node(&f, f.frame).layout.clone().unwrap().gap, 30.0);
     assert_eq!(x_of(&f, f.text) - x_of(&f, f.rect), 50.0);
     assert!(f.ed.undo());
     assert_eq!(x_of(&f, f.text) - x_of(&f, f.rect), 28.0);
@@ -416,5 +416,212 @@ fn a_gap_binding_on_a_frame_without_layout_waits_for_the_layout() {
     assert!(node(&f, f.frame).layout.is_none(), "nothing to write into yet");
     let layout = rf_model::AutoLayout { gap: 1.0, ..Default::default() };
     assert!(f.ed.set_layout(f.frame, Some(layout)));
-    assert_eq!(node(&f, f.frame).layout.unwrap().gap, 12.0, "the binding applies as soon as the frame has a layout");
+    assert_eq!(node(&f, f.frame).layout.clone().unwrap().gap, 12.0, "the binding applies as soon as the frame has a layout");
+}
+
+#[test]
+fn an_alias_follows_its_target_in_every_mode_and_refuses_cycles() {
+    let mut f = fx();
+    let (col, light, dark) = (f.col, f.light, f.dark);
+    let prim = f.ed.create_collection("Prim").unwrap().0;
+    let red = f.ed.create_variable(prim, "red", VarKind::Color, Some(VarValue::Color(rgb(1.0, 0.0, 0.0)))).unwrap();
+    let (rect, bg) = (f.rect, f.bg);
+    assert_eq!(f.ed.bind(&[rect], BindField::Fill(0), bg), Ok(1));
+    one_step(&mut f.ed, |ed| ed.set_variable_alias(bg, dark, Some(red)).unwrap());
+    assert_eq!(node(&f, f.rect).fills, [Paint::Solid(rgb(1.0, 1.0, 1.0))], "Light keeps its own value");
+    let frame = f.frame;
+    f.ed.set_frame_mode(&[frame], col, Some(dark)).unwrap();
+    assert_eq!(node(&f, f.rect).fills, [Paint::Solid(rgb(1.0, 0.0, 0.0))]);
+    // The target changing flows through the alias into the bound layer, in one step.
+    one_step(&mut f.ed, |ed| ed.set_variable_value(red, ed_first_mode(ed, prim), VarValue::Color(rgb(0.0, 1.0, 0.0))).unwrap());
+    assert_eq!(node(&f, f.rect).fills, [Paint::Solid(rgb(0.0, 1.0, 0.0))]);
+    let (_, v) = f.ed.doc().data().variable(bg).unwrap();
+    assert_eq!(v.values[&dark], VarValue::Color(rgb(0.0, 1.0, 0.0)), "stored value is the last resolved one");
+    // Chains, types and cycles.
+    let accent = f.ed.create_variable(prim, "accent", VarKind::Color, None).unwrap();
+    f.ed.set_variable_alias(red, ed_first_mode(&f.ed, prim), Some(accent)).unwrap();
+    let before = depth(&f.ed);
+    assert_eq!(f.ed.set_variable_alias(accent, ed_first_mode(&f.ed, prim), Some(bg)), Err(VariableError::AliasCycle));
+    assert_eq!(f.ed.set_variable_alias(accent, ed_first_mode(&f.ed, prim), Some(accent)), Err(VariableError::AliasCycle));
+    assert_eq!(
+        f.ed.set_variable_alias(f.size, light, Some(red)),
+        Err(VariableError::TypeMismatch { expected: VarKind::Number, got: VarKind::Color })
+    );
+    assert_eq!(depth(&f.ed), before, "refused commands leave no trace");
+    // Setting a value breaks the alias; deleting the target keeps the value and drops the link.
+    f.ed.set_variable_alias(bg, light, Some(red)).unwrap();
+    f.ed.delete_variable(red).unwrap();
+    let (_, v) = f.ed.doc().data().variable(bg).unwrap();
+    assert!(v.aliases.is_empty());
+    f.ed.set_variable_alias(bg, dark, Some(accent)).unwrap();
+    f.ed.set_variable_value(bg, dark, VarValue::Color(rgb(0.2, 0.2, 0.2))).unwrap();
+    assert!(f.ed.doc().data().variable(bg).unwrap().1.aliases.is_empty());
+    assert!(f.ed.doc().data().collection(col).unwrap().is_valid());
+}
+
+fn ed_first_mode(ed: &Editor, c: CollectionId) -> ModeId {
+    ed.doc().data().collection(c).unwrap().modes[0].id
+}
+
+#[test]
+fn scopes_limit_what_a_variable_binds_to() {
+    let mut f = fx();
+    let (rect, size) = (f.rect, f.size);
+    one_step(&mut f.ed, |ed| ed.set_variable_scopes(size, &[VarScope::Spacing, VarScope::Spacing]).unwrap());
+    assert_eq!(f.ed.doc().data().variable(size).unwrap().1.scopes, [VarScope::Spacing]);
+    let before = depth(&f.ed);
+    assert_eq!(f.ed.bind(&[rect], BindField::Width, size), Err(VariableError::OutOfScope(VarScope::Size)));
+    assert_eq!(depth(&f.ed), before);
+    f.ed.set_variable_scopes(size, &[VarScope::Size]).unwrap();
+    assert_eq!(f.ed.bind(&[rect], BindField::Width, size), Ok(1));
+    f.ed.set_variable_scopes(size, &[]).unwrap();
+    assert!(f.ed.doc().data().variable(size).unwrap().1.allows(BindField::Gap));
+}
+
+#[test]
+fn a_style_colour_bound_to_a_variable_follows_each_layers_mode() {
+    let mut f = fx();
+    let (rect, bg, frame, col, dark) = (f.rect, f.bg, f.frame, f.col, f.dark);
+    let style = f.ed.add_style("Surface", StyleValue::Paint(vec![Paint::Solid(rgb(0.5, 0.5, 0.5))])).unwrap();
+    f.ed.apply_style(&[rect], crate::StyleSlot::Fill, style).unwrap();
+    one_step(&mut f.ed, |ed| ed.bind_style_color(style, 0, Some(bg)).unwrap());
+    assert_eq!(f.ed.doc().data().style(style).unwrap().value, StyleValue::Paint(vec![Paint::Solid(rgb(1.0, 1.0, 1.0))]));
+    assert_eq!(node(&f, f.rect).fills, [Paint::Solid(rgb(1.0, 1.0, 1.0))]);
+    one_step(&mut f.ed, |ed| assert_eq!(ed.set_frame_mode(&[frame], col, Some(dark)), Ok(1)));
+    assert_eq!(node(&f, f.rect).fills, [Paint::Solid(rgb(0.0, 0.0, 0.0))]);
+    assert_eq!(node(&f, f.rect).style_refs.fill, Some(style), "the mode's colour is not a hand edit");
+    // An unrelated edit of the layer keeps the reference too.
+    f.ed.select_ids(&[rect], false);
+    f.ed.set_opacity(0.5);
+    assert_eq!(node(&f, f.rect).style_refs.fill, Some(style));
+    // Editing the variable updates the style and the layers using it.
+    one_step(&mut f.ed, |ed| ed.set_variable_value(bg, dark, VarValue::Color(rgb(0.0, 0.0, 1.0))).unwrap());
+    assert_eq!(node(&f, f.rect).fills, [Paint::Solid(rgb(0.0, 0.0, 1.0))]);
+    // Only colours and colour variables bind; unbinding keeps the colour.
+    let size = f.size;
+    assert!(matches!(f.ed.bind_style_color(style, 0, Some(size)), Err(VariableError::TypeMismatch { .. })));
+    assert_eq!(f.ed.bind_style_color(style, 3, Some(bg)), Err(VariableError::NotBindableColor));
+    f.ed.bind_style_color(style, 0, None).unwrap();
+    assert!(f.ed.doc().data().style(style).unwrap().bindings.is_empty());
+    // A style colour edited by hand loses its binding; deleting the variable drops it.
+    f.ed.bind_style_color(style, 0, Some(bg)).unwrap();
+    f.ed.update_style(style, StyleValue::Paint(vec![Paint::Solid(rgb(0.3, 0.3, 0.3))])).unwrap();
+    assert!(f.ed.doc().data().style(style).unwrap().bindings.is_empty());
+    f.ed.bind_style_color(style, 0, Some(bg)).unwrap();
+    f.ed.delete_variable(bg).unwrap();
+    assert!(f.ed.doc().data().style(style).unwrap().bindings.is_empty());
+}
+
+#[test]
+fn an_effect_style_shadow_colour_binds_too() {
+    let mut f = fx();
+    let (bg, rect) = (f.bg, f.rect);
+    let shadow = rf_model::Effect::new(rf_model::EffectKind::DropShadow);
+    let style = f.ed.add_style("Shadow", StyleValue::Effect(vec![shadow])).unwrap();
+    f.ed.apply_style(&[rect], crate::StyleSlot::Effect, style).unwrap();
+    f.ed.bind_style_color(style, 0, Some(bg)).unwrap();
+    assert!(matches!(node(&f, f.rect).effects[0], rf_model::Effect::DropShadow { color, .. } if color == rgb(1.0, 1.0, 1.0)));
+    f.ed.set_variable_scopes(bg, &[VarScope::Fill]).unwrap();
+    let blur = f.ed.add_style("Blur", StyleValue::Effect(vec![rf_model::Effect::new(rf_model::EffectKind::LayerBlur)])).unwrap();
+    assert_eq!(f.ed.bind_style_color(blur, 0, Some(bg)), Err(VariableError::OutOfScope(VarScope::Effect)));
+}
+
+fn iv(name: &str, kind: VarKind, values: Vec<ImportValue>) -> ImportVariable {
+    ImportVariable { name: name.into(), kind, values, scopes: Vec::new() }
+}
+
+#[test]
+fn import_creates_updates_and_aliases_in_one_step() {
+    let mut f = fx();
+    let c = |v| ImportValue::Value(VarValue::Color(rgb(v, 0.0, 0.0)));
+    let vars = [
+        iv("brand/base", VarKind::Color, vec![c(0.1), c(0.2)]),
+        iv("brand/alias", VarKind::Color, vec![ImportValue::Alias("brand/base".into()), c(0.9)]),
+        iv("size", VarKind::Number, vec![ImportValue::Value(VarValue::Number(1.0)), ImportValue::Value(VarValue::Number(2.0))]),
+    ];
+    let modes = ["Mode 1".to_string(), "Night".to_string()];
+    let col = one_step(&mut f.ed, |ed| ed.import_variables("Theme", &modes, &vars).unwrap());
+    assert_eq!(col, f.col, "matched by name");
+    let c = f.ed.doc().data().collection(col).unwrap();
+    assert_eq!(c.modes.len(), 3, "Night added");
+    assert!(c.is_valid());
+    let size = c.variables.iter().find(|v| v.name == "size").unwrap();
+    assert_eq!(size.id, f.size, "matched by name");
+    assert_eq!(size.values[&f.light], VarValue::Number(1.0));
+    let alias = c.variables.iter().find(|v| v.name == "brand/alias").unwrap();
+    assert_eq!(alias.aliases.len(), 1);
+    assert_eq!(alias.values[&f.light], VarValue::Color(rgb(0.1, 0.0, 0.0)));
+    // Refusals change nothing.
+    let before = depth(&f.ed);
+    let bad = [iv("size", VarKind::Color, vec![c_val(), c_val()])];
+    assert!(matches!(f.ed.import_variables("Theme", &modes, &bad), Err(VariableError::TypeMismatch { .. })));
+    let bad = [iv("x", VarKind::Color, vec![ImportValue::Alias("nope".into()), c_val()])];
+    assert_eq!(f.ed.import_variables("Theme", &modes, &bad), Err(VariableError::UnknownAlias("nope".into())));
+    let bad = [
+        iv("a", VarKind::Color, vec![ImportValue::Alias("b".into()), c_val()]),
+        iv("b", VarKind::Color, vec![ImportValue::Alias("a".into()), c_val()]),
+    ];
+    assert_eq!(f.ed.import_variables("New", &modes, &bad), Err(VariableError::AliasCycle));
+    assert_eq!(depth(&f.ed), before);
+    assert!(f.ed.doc().data().collection(f.col).is_some() && f.ed.doc().data().variables.len() == 1);
+}
+
+fn c_val() -> ImportValue {
+    ImportValue::Value(VarValue::Color(rgb(0.0, 0.0, 0.0)))
+}
+
+#[test]
+fn pasting_into_another_document_keeps_aliases_inside_the_collection() {
+    let mut f = fx();
+    let (rect, bg, size, dark) = (f.rect, f.bg, f.size, f.dark);
+    f.ed.bind(&[rect], BindField::Fill(0), bg).unwrap();
+    let base = f.ed.create_variable(f.col, "base", VarKind::Color, Some(VarValue::Color(rgb(0.0, 1.0, 0.0)))).unwrap();
+    f.ed.set_variable_alias(bg, dark, Some(base)).unwrap();
+    f.ed.set_variable_scopes(size, &[VarScope::Size]).unwrap();
+    f.ed.select_ids(&[rect], false);
+    let clip = f.ed.copy_selection().unwrap();
+    let mut e = Editor::new(Document::new(2));
+    let pasted = e.paste(&clip, kurbo::Vec2::ZERO);
+    let n = e.doc().get(pasted[0]).unwrap();
+    let (c, v) = e.doc().data().variable(n.bindings[&BindField::Fill(0)]).unwrap();
+    let target = v.aliases.values().next().copied().unwrap();
+    assert!(c.variable(target).is_some_and(|t| t.name == "base" && t.id != base), "alias points inside the new collection");
+    assert!(c.is_valid());
+}
+
+#[test]
+fn tokens_export_and_import_round_trip_a_collection() {
+    let mut f = fx();
+    let (col, dark) = (f.col, f.dark);
+    let prim = f.ed.create_collection("Prim").unwrap().0;
+    let red = f.ed.create_variable(prim, "brand/red", VarKind::Color, Some(VarValue::Color(rgb(1.0, 0.0, 0.0)))).unwrap();
+    f.ed.set_variable_alias(f.bg, dark, Some(red)).unwrap();
+    f.ed.set_variable_scopes(f.size, &[VarScope::Size, VarScope::Spacing]).unwrap();
+    f.ed.create_variable(col, "ui/on", VarKind::Boolean, Some(VarValue::Boolean(true))).unwrap();
+    let text = rf_io::export_tokens(f.ed.doc().data().collection(col).unwrap(), f.ed.doc().data()).unwrap();
+    assert!(text.contains("{Prim.brand.red}"), "{text}");
+    // Into a fresh document that has the target collection: names and modes match.
+    let mut e = Editor::new(Document::new(2));
+    let pc = e.create_collection("Prim").unwrap().0;
+    let pr = e.create_variable(pc, "brand/red", VarKind::Color, Some(VarValue::Color(rgb(0.0, 0.0, 1.0)))).unwrap();
+    let t = rf_io::parse_tokens(&text).unwrap();
+    let c = e.import_variables(t.collection.as_deref().unwrap(), &t.modes, &t.variables).unwrap();
+    let (src, got) = (f.ed.doc().data().collection(col).unwrap(), e.doc().data().collection(c).unwrap());
+    assert_eq!(got.modes.iter().map(|m| &m.name).collect::<Vec<_>>(), src.modes.iter().map(|m| &m.name).collect::<Vec<_>>());
+    assert!(got.is_valid());
+    for v in &src.variables {
+        let g = got.variables.iter().find(|g| g.name == v.name).unwrap_or_else(|| panic!("{}", v.name));
+        assert_eq!((g.kind, &g.scopes), (v.kind, &v.scopes));
+        assert_eq!(g.aliases.len(), v.aliases.len());
+        if v.aliases.is_empty() {
+            for (m, val) in &v.values {
+                let name = &src.modes.iter().find(|x| x.id == *m).unwrap().name;
+                let gm = got.modes.iter().find(|x| &x.name == name).unwrap().id;
+                assert_eq!(g.values[&gm], *val, "{} in {name}", v.name);
+            }
+        }
+    }
+    let bg = got.variables.iter().find(|v| v.name == "bg").unwrap();
+    assert_eq!(bg.aliases.values().copied().collect::<Vec<_>>(), [pr], "the alias lands on the other collection's variable");
+    assert_eq!(bg.values[&got.modes[1].id], VarValue::Color(rgb(0.0, 0.0, 1.0)), "resolved through the alias");
 }

@@ -118,6 +118,29 @@ fn point_count_and_star_ratio_clamp_apply_to_their_kinds_and_are_one_step() {
 }
 
 #[test]
+fn ellipse_arcs_are_set_per_value_and_clamped() {
+    let (mut e, _) = board();
+    let el = e.add_shape(ShapeKind::Ellipse, Rect::new(200.0, 10.0, 240.0, 50.0)).unwrap();
+    let r = e.add_shape(ShapeKind::Rectangle, Rect::new(10.0, 10.0, 110.0, 50.0)).unwrap();
+    e.select_ids(&[el, r], false);
+    let before = steps(&e);
+    e.set_ellipse_arc(None, Some(90.0), None);
+    assert_eq!(props(&e, el), NodeProps::EllipseArc { start: 0.0, sweep: 90.0, inner_ratio: 0.0 });
+    assert_eq!(props(&e, r), NodeProps::RoundedRect { radii: [0.0; 4] }, "other kinds untouched");
+    e.set_ellipse_arc(Some(-45.0), None, Some(0.5));
+    assert_eq!(props(&e, el), NodeProps::EllipseArc { start: 315.0, sweep: 90.0, inner_ratio: 0.5 });
+    e.set_ellipse_arc(None, Some(500.0), Some(2.0));
+    assert_eq!(props(&e, el), NodeProps::EllipseArc { start: 315.0, sweep: 360.0, inner_ratio: 1.0 });
+    e.set_ellipse_arc(Some(f64::NAN), None, None);
+    assert_eq!(steps(&e), before + 3, "non-finite ignored");
+    // Back to the whole ellipse: plain `Ellipse` again.
+    e.set_ellipse_arc(Some(0.0), Some(360.0), Some(0.0));
+    assert_eq!(props(&e, el), NodeProps::Ellipse);
+    assert!(e.undo());
+    assert_eq!(props(&e, el), NodeProps::EllipseArc { start: 315.0, sweep: 360.0, inner_ratio: 1.0 });
+}
+
+#[test]
 fn corner_radii_are_set_per_corner_and_clamped() {
     let (mut e, _) = board();
     let r = e.add_shape(ShapeKind::Rectangle, Rect::new(10.0, 10.0, 110.0, 50.0)).unwrap();

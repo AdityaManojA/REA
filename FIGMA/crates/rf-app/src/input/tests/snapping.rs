@@ -263,7 +263,7 @@ fn ruler_origin_follows_the_artboard_of_the_selection() {
 fn a_frames_layout_grid_is_drawn_and_snapped_to() {
     let mut doc = Document::new(1);
     let f = doc.insert(doc.first_page(), 0, NewNode::new(NodeKind::Frame, "A", Size::new(400.0, 300.0))).unwrap();
-    doc.get_mut(f).unwrap().layout_grid = Some(rf_model::LayoutGrid { cell: 10.0, ..Default::default() });
+    doc.get_mut(f).unwrap().layout_grids = vec![rf_model::LayoutGrid { cell: 10.0, ..Default::default() }];
     let mut i = Input::new(Editor::new(doc), Viewport { pan: Vec2::ZERO, zoom: 1.0 });
     assert_eq!(i.overlay().grids.len(), 1);
     assert_eq!(i.overlay().grids[0].frame, Rect::new(0.0, 0.0, 400.0, 300.0));
@@ -277,4 +277,27 @@ fn a_frames_layout_grid_is_drawn_and_snapped_to() {
     i.set_tool(Tool::Rectangle);
     drag(&mut i, (211.0, 211.0), (243.4, 256.5), NONE);
     assert_eq!(bounds(&i, i.editor.selection()[0]), Rect::new(211.0, 211.0, 243.0, 257.0));
+}
+
+#[test]
+fn column_and_row_grids_are_drawn_as_bands_and_snapped_to() {
+    use rf_model::{GridKind, LayoutGrid};
+    let mut doc = Document::new(1);
+    let f = doc.insert(doc.first_page(), 0, NewNode::new(NodeKind::Frame, "A", Size::new(400.0, 300.0))).unwrap();
+    // Four stretched columns with 20 gutters and 10 margins: 80 wide, at 10, 110, 210, 310.
+    let cols = LayoutGrid { count: Some(4), margin: 10.0, ..LayoutGrid::tracks_of(GridKind::Columns) };
+    let rows = LayoutGrid { count: Some(2), gutter: 0.0, ..LayoutGrid::tracks_of(GridKind::Rows) };
+    doc.get_mut(f).unwrap().layout_grids = vec![cols, rows];
+    let mut i = Input::new(Editor::new(doc), Viewport { pan: Vec2::ZERO, zoom: 1.0 });
+    let grids = i.overlay().grids;
+    assert_eq!(grids.len(), 2);
+    assert_eq!(grids[0].shape, rf_render::GridShape::Columns(vec![(10.0, 90.0), (110.0, 190.0), (210.0, 290.0), (310.0, 390.0)]));
+    assert_eq!(grids[1].shape, rf_render::GridShape::Rows(vec![(0.0, 150.0), (150.0, 300.0)]));
+    // A rectangle drawn near the edges of a column and a row snaps to them.
+    i.set_tool(Tool::Rectangle);
+    drag(&mut i, (112.0, 148.0), (187.5, 200.0), NONE);
+    assert_eq!(bounds(&i, i.editor.selection()[0]), Rect::new(110.0, 150.0, 190.0, 200.0));
+    // With grids hidden nothing snaps to them.
+    i.key(KeyIn::Char('\''), CTRL);
+    assert!(i.overlay().grids.is_empty());
 }

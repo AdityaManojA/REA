@@ -880,6 +880,9 @@ mod variables;
 /// Wave 4, part 2: style tools and the `style` field of update.
 mod styles;
 
+/// Wave 8: layout grids, layout grid styles and sections.
+mod grids;
+
 /// Wave 4, part 3: component tools and `component` / `overrides` in get_nodes.
 mod components;
 

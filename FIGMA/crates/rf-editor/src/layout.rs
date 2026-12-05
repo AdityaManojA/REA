@@ -4,7 +4,7 @@
 //! is the settle stage `settle::layout`.
 
 use kurbo::{Point, Rect, Size};
-use rf_model::{AutoLayout, Document, LayoutDirection, LayoutItem, NewNode, NodeId, NodeKind, NodeProps, SizeMode, TextAutoResize};
+use rf_model::{AutoLayout, Document, GridCell, LayoutDirection, LayoutItem, NewNode, NodeId, NodeKind, NodeProps, SizeMode, TextAutoResize};
 use rf_scene::{is_artboard, is_page_or_root, world_transform};
 
 use crate::settle::layout::{self as pass, child_box, in_flow, is_layout, Saved};
@@ -49,7 +49,7 @@ fn guess(boxes: &[Rect]) -> (LayoutDirection, f64) {
 /// Start of `b` along `dir` (to order children for a new layout).
 fn start(b: Rect, dir: LayoutDirection) -> f64 {
     match dir {
-        LayoutDirection::Horizontal => b.x0,
+        LayoutDirection::Horizontal | LayoutDirection::Grid => b.x0,
         LayoutDirection::Vertical => b.y0,
     }
 }
@@ -121,6 +121,18 @@ impl Editor {
         self.doc.get(id).map(|_| pass::modes(&self.doc, id))
     }
 
+    /// The cell a child of a grid sits in now: its own, or the free one it was given. None
+    /// outside a grid's flow.
+    pub fn grid_cell(&self, id: NodeId) -> Option<GridCell> {
+        let n = self.doc.get(self.doc.get(id)?.parent?)?;
+        let l = n.layout.as_ref().filter(|l| l.direction == LayoutDirection::Grid)?;
+        let kids: Vec<NodeId> = n.children.iter().copied().filter(|c| self.doc.get(*c).is_some_and(|k| k.visible && !k.item.absolute)).collect();
+        let i = kids.iter().position(|c| *c == id)?;
+        let items: Vec<Option<GridCell>> = kids.iter().map(|c| self.doc.get(*c).and_then(|k| k.item.cell)).collect();
+        let [c, r, cs, rs] = pass::grid_cells(&items, l.columns.len()).0[i].map(|v| u16::try_from(v).ok());
+        Some(GridCell { column: c?, row: r?, column_span: cs?, row_span: rs? })
+    }
+
     /// True when `id`'s parent is an auto-layout frame (it may fill, be absolute, ...).
     pub fn in_auto_layout(&self, id: NodeId) -> bool {
         self.doc.get(id).and_then(|n| n.parent).is_some_and(|p| is_layout(&self.doc, p))
@@ -140,13 +152,13 @@ impl Editor {
             return false;
         }
         let mut ops = Vec::new();
-        for &(id, layout) in changes {
-            let Some(n) = self.doc.get(id) else { return false };
-            if n.kind != NodeKind::Frame || is_page_or_root(&self.doc, id) || layout.is_some_and(|l| !l.is_valid()) {
+        for (id, layout) in changes {
+            let Some(n) = self.doc.get(*id) else { return false };
+            if n.kind != NodeKind::Frame || is_page_or_root(&self.doc, *id) || layout.as_ref().is_some_and(|l| !l.is_valid()) {
                 return false;
             }
-            if n.layout != layout {
-                ops.push(Op::SetLayout { node: id, old: (n.layout, n.item), new: (layout, n.item) });
+            if n.layout != *layout {
+                ops.push(Op::SetLayout { node: *id, old: (n.layout.clone(), n.item), new: (layout.clone(), n.item) });
             }
         }
         self.commit_layout_ops(ops)
@@ -191,7 +203,7 @@ impl Editor {
                 }
             }
             if item != n.item {
-                ops.push(Op::SetLayout { node: id, old: (n.layout, n.item), new: (n.layout, item) });
+                ops.push(Op::SetLayout { node: id, old: (n.layout.clone(), n.item), new: (n.layout.clone(), item) });
             }
         }
         self.commit_layout_ops(ops)
@@ -255,7 +267,7 @@ impl Editor {
                 ops.extend(self.reparent_ops(*id, frame, i).unwrap_or_default());
             }
         }
-        let old = self.doc.get(frame).map(|n| (n.layout, n.item))?;
+        let old = self.doc.get(frame).map(|n| (n.layout.clone(), n.item))?;
         let op = Op::SetLayout { node: frame, old, new: (Some(layout), item) };
         op.apply(&mut self.doc);
         ops.push(op);
@@ -338,35 +350,32 @@ impl Editor {
     fn drop_slot(&self, frame: NodeId, world: Point, moving: &[NodeId]) -> Option<(Option<NodeId>, Point, Point)> {
         let doc = &self.doc;
         let n = doc.get(frame)?;
-        let l = n.layout?;
-        let p = world_transform(doc, frame).filter(|w| invertible(*w))?.inverse() * world;
-        let sibs: Vec<(NodeId, Rect)> = n.children.iter().filter(|c| !moving.contains(c) && in_flow(doc, **c)).map(|c| (*c, child_box(doc, *c))).collect();
-        let horiz = l.direction == LayoutDirection::Horizontal;
-        let wrap = l.wrap && horiz;
-        let before = |b: &Rect| match (wrap, horiz) {
-            (true, _) => b.y1 <= p.y || (b.y0 <= p.y && b.center().x < p.x),
-            (false, true) => b.center().x < p.x,
-            (false, false) => b.center().y < p.y,
-        };
+        let l = n.layout.as_ref()?;
+        // Worked out for a row; a column's coordinates are swapped in and out. Grids fill
+        // row by row like a wrapping row.
+        let horiz = l.direction != LayoutDirection::Vertical;
+        let wrap = l.wraps() || l.direction == LayoutDirection::Grid;
+        let pt_ = |q: Point| if horiz { q } else { Point::new(q.y, q.x) };
+        let rect = |r: Rect| if horiz { r } else { Rect::new(r.y0, r.x0, r.y1, r.x1) };
+        let p = pt_(world_transform(doc, frame).filter(|w| invertible(*w))?.inverse() * world);
+        let sibs: Vec<(NodeId, Rect)> = n.children.iter().filter(|c| !moving.contains(c) && in_flow(doc, **c)).map(|c| (*c, rect(child_box(doc, *c)))).collect();
+        let before = |b: &Rect| if wrap { b.y1 <= p.y || (b.y0 <= p.y && b.center().x < p.x) } else { b.center().x < p.x };
         let k = sibs.iter().take_while(|(_, b)| before(b)).count();
-        let [pl, pt, pr, pb] = l.padding;
-        let (w, h, half) = (n.size.width, n.size.height, l.gap / 2.0);
+        let [pl, pt, pr, pb] = if horiz { l.padding } else { [l.padding[1], l.padding[0], l.padding[3], l.padding[2]] };
+        let s = if horiz { n.size } else { Size::new(n.size.height, n.size.width) };
+        let (w, h, half) = (s.width, s.height, l.gap / 2.0);
         let prev = k.checked_sub(1).and_then(|i| sibs.get(i)).map(|s| s.1);
         let next = sibs.get(k).map(|s| s.1);
         // Along the main axis: between the neighbours (or beside the one there is); across:
-        // the inner side, or the neighbour's row when wrapping.
+        // the inner side, or the neighbour's line when wrapping.
         let (at, row) = match (prev, next) {
-            (Some(a), Some(b)) if !wrap || a.y1 > b.y0 => (if horiz { (a.x1 + b.x0) / 2.0 } else { (a.y1 + b.y0) / 2.0 }, a.union(b)),
-            (_, Some(b)) => (if horiz { b.x0 - half } else { b.y0 - half }, b),
-            (Some(a), None) => (if horiz { a.x1 + half } else { a.y1 + half }, a),
-            (None, None) => (if horiz { pl } else { pt }, Rect::new(pl, pt, w - pr, h - pb)),
+            (Some(a), Some(b)) if !wrap || a.y1 > b.y0 => ((a.x1 + b.x0) / 2.0, a.union(b)),
+            (_, Some(b)) => (b.x0 - half, b),
+            (Some(a), None) => (a.x1 + half, a),
+            (None, None) => (pl, Rect::new(pl, pt, w - pr, h - pb)),
         };
-        let (a, b) = match (horiz, wrap) {
-            (true, true) => (Point::new(at, row.y0), Point::new(at, row.y1)),
-            (true, false) => (Point::new(at, pt), Point::new(at, (h - pb).max(pt))),
-            (false, _) => (Point::new(pl, at), Point::new((w - pr).max(pl), at)),
-        };
-        Some((sibs.get(k).map(|s| s.0), a, b))
+        let (a, b) = if wrap { (Point::new(at, row.y0), Point::new(at, row.y1)) } else { (Point::new(at, pt), Point::new(at, (h - pb).max(pt))) };
+        Some((sibs.get(k).map(|s| s.0), pt_(a), pt_(b)))
     }
 
     /// The ops of dropping moved layers `ids` at `world`: into an auto-layout frame at the
@@ -390,9 +399,9 @@ impl Editor {
         if free {
             for &id in ids {
                 let Some(n) = self.doc.get(id).filter(|_| in_flow(&self.doc, id)) else { continue };
-                let old = (n.layout, n.item);
-                let new = (n.layout, LayoutItem { absolute: true, ..n.item });
-                set_state(&mut self.doc, id, new);
+                let old = (n.layout.clone(), n.item);
+                let new = (n.layout.clone(), LayoutItem { absolute: true, ..n.item });
+                set_state(&mut self.doc, id, new.clone());
                 ops.push(Op::SetLayout { node: id, old, new });
             }
         }

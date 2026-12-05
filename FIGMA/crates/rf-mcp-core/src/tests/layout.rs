@@ -50,7 +50,7 @@ fn update_changes_layout_fields_and_sizing_in_one_undo_step_each() {
     let mut s = session();
     let (f, a, b) = row(&mut s);
     update(&mut s, json!({"id": f, "layout": {"direction": "vertical", "cross_align": "end"}})).unwrap();
-    let l = info(&mut s, &f).layout.unwrap();
+    let l = info(&mut s, &f).layout.clone().unwrap();
     assert_eq!((l.direction, l.gap, l.cross_align), (Some(DirectionIo::Vertical), Some(10.0), Some(CrossAlignIo::End)), "others kept");
     assert_eq!(x_of(&mut s, &f).2, 50.0 + 10.0);
     assert_eq!(x_of(&mut s, &b), (100.0 + 5.0 + 20.0, 135.0, 30.0, 40.0));
@@ -130,4 +130,55 @@ fn layout_works_inside_batch_and_undoes_with_it() {
     assert_eq!(x_of(&mut s, &a).0, 100.0 + 400.0 - 5.0 - 30.0 - 10.0 - 50.0);
     undo(&mut s, 1);
     assert_eq!(snapshot(&s), before);
+}
+
+// ---- wave 8 ----
+
+#[test]
+fn grids_tracks_and_cells_over_mcp() {
+    let mut s = session();
+    let (f, a, b) = row(&mut s);
+    update(&mut s, json!({"id": f, "layout": {"direction": "grid", "columns": [60, "hug"], "rows": ["1fr"], "cross_gap": 4}})).unwrap();
+    // Two columns: a (50 wide) in a 60 column, b next to it.
+    assert_eq!(x_of(&mut s, &a), (105.0, 105.0, 50.0, 20.0));
+    assert_eq!(x_of(&mut s, &b), (105.0 + 60.0 + 10.0, 105.0, 30.0, 40.0));
+    let l = info(&mut s, &f).layout.expect("layout");
+    assert_eq!(l.direction, Some(DirectionIo::Grid));
+    assert_eq!(l.columns, Some(vec![TrackIo::Fixed(60.0), TrackIo::Text("hug".into())]));
+    assert_eq!(l.rows, Some(vec![TrackIo::Text("1fr".into())]));
+    // b under a, spanning both columns.
+    update(&mut s, json!({"id": b, "item": {"cell": {"column": 0, "row": 1, "column_span": 2}}})).unwrap();
+    assert_eq!(x_of(&mut s, &b), (105.0, 105.0 + 20.0 + 4.0, 30.0, 40.0));
+    let it = info(&mut s, &b).item.expect("item");
+    assert_eq!(it.cell, Some(Some(CellIo { column: 0, row: 1, column_span: Some(2), row_span: None })));
+    update(&mut s, json!({"id": b, "item": {"cell": null}})).unwrap();
+    assert_eq!(info(&mut s, &b).item.unwrap().cell, None);
+    // Bad tracks and cells change nothing.
+    let before = snapshot(&s);
+    let r = update(&mut s, json!({"id": f, "layout": {"columns": ["wide"]}}));
+    rejected(&s, &before, r, "not a track");
+    let r = update(&mut s, json!({"id": f, "layout": {"columns": ["0fr"]}}));
+    rejected(&s, &before, r, "out of range");
+    let r = update(&mut s, json!({"id": b, "item": {"cell": {"column": 0, "row": 0, "row_span": 0}}}));
+    rejected(&s, &before, r, "item.cell");
+    update(&mut s, json!({"id": f, "layout": {"direction": "horizontal"}})).unwrap();
+    let r = update(&mut s, json!({"id": b, "item": {"cell": {"column": 0, "row": 0}}}));
+    assert!(r.is_err(), "cells only in a grid");
+}
+
+#[test]
+fn vertical_wrap_baseline_and_strokes_in_layout_over_mcp() {
+    let mut s = session();
+    let (f, a, b) = row(&mut s);
+    update(&mut s, json!({"id": f, "layout": {"cross_align": "baseline", "strokes_in_layout": true}})).unwrap();
+    let l = info(&mut s, &f).layout.unwrap();
+    assert_eq!((l.cross_align, l.strokes_in_layout), (Some(CrossAlignIo::Baseline), Some(true)));
+    // Rectangles sit on the baseline with their bottoms.
+    assert_eq!(x_of(&mut s, &a).1 + 20.0, x_of(&mut s, &b).1 + 40.0);
+    update(&mut s, json!({"id": f, "layout": {"direction": "vertical", "wrap": true, "cross_gap": 8, "cross_align": "start"}, "item": {"width": "hug", "height": "fixed"}})).unwrap();
+    update(&mut s, json!({"id": f, "h": 50})).unwrap();
+    // 40 inner height: a (20) then b (40) in a second column.
+    assert_eq!(x_of(&mut s, &a), (105.0, 105.0, 50.0, 20.0));
+    assert_eq!(x_of(&mut s, &b), (105.0 + 50.0 + 8.0, 105.0, 30.0, 40.0));
+    assert_eq!(info(&mut s, &f).layout.unwrap().wrap, Some(true));
 }

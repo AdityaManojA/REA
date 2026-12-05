@@ -1,6 +1,6 @@
 //! Editor overlay: selection outline and handles, marquee, in-progress shape, ruler guides,
-//! layout grids, snapping lines, Alt distance measurements and Inspect mode's hover outline
-//! and spacing bands. Never part of an export.
+//! layout grids, snapping lines, Alt distance measurements, Inspect mode's hover outline
+//! and spacing bands, and auto layout's padding and gap handles. Never part of an export.
 //!
 //! Inputs are in world space; everything is drawn in screen space so line widths and
 //! handle sizes stay constant at any zoom.
@@ -50,11 +50,21 @@ pub struct GuideMark {
     pub active: bool,
 }
 
-/// A uniform layout grid over a frame's world bounds.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What a layout grid draws over a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GridShape {
+    /// Lines every `cell` world units.
+    Cells(f64),
+    /// Filled bands: the (start, end) of each column, or of each row, in world units.
+    Columns(Vec<(f64, f64)>),
+    Rows(Vec<(f64, f64)>),
+}
+
+/// A layout grid over a frame's world bounds.
+#[derive(Debug, Clone, PartialEq)]
 pub struct GridMark {
     pub frame: Rect,
-    pub cell: f64,
+    pub shape: GridShape,
     pub color: Color,
 }
 
@@ -76,8 +86,11 @@ pub struct Overlay {
     pub vector: Option<crate::vector_overlay::VectorMarks>,
     /// Inspect mode: the hovered layer's outline.
     pub hover: Option<Rect>,
-    /// Inspect mode: an auto-layout frame's padding and gaps, as translucent bands.
+    /// Inspect mode, or a padding or gap handle hovered or dragged: an auto-layout frame's
+    /// padding and gaps, as translucent bands.
     pub spacing: Vec<Rect>,
+    /// The selected auto-layout frame's padding and gap handles: short bars.
+    pub spacing_handles: Vec<Line>,
     /// Prototype editing: connections, the connect handle, a connection being dragged.
     pub proto: Option<crate::proto_overlay::ProtoMarks>,
 }
@@ -113,18 +126,37 @@ fn ticked(out: &mut Scene, view: &Viewport, l: Line, color: Color) {
     }
 }
 
-/// Grid lines of one frame, in screen space; skipped when cells are under 4 px apart.
+/// A frame's layout grid, in screen space: bands for columns and rows, lines for square cells
+/// (skipped when they are under 4 px apart).
 /// Only lines within `0..GRID_SCREEN_PX` are drawn (a frame can be far larger on screen).
 fn grid(out: &mut Scene, view: &Viewport, g: &GridMark) {
-    let step = g.cell * view.zoom;
+    let r = view.to_affine().transform_rect_bbox(g.frame);
+    let clip = |a: f64, b: f64| (a.max(-1.0), b.min(GRID_SCREEN_PX));
+    let (bands, columns) = match &g.shape {
+        GridShape::Cells(_) => (&[][..], false),
+        GridShape::Columns(t) => (&t[..], true),
+        GridShape::Rows(t) => (&t[..], false),
+    };
+    let (y0, y1) = clip(r.y0, r.y1);
+    let (x0, x1) = clip(r.x0, r.x1);
+    for (a, b) in bands {
+        let band = if columns {
+            let (a, b) = clip(r.x0 + (a - g.frame.x0) * view.zoom, r.x0 + (b - g.frame.x0) * view.zoom);
+            Rect::new(a, y0, b, y1)
+        } else {
+            let (a, b) = clip(r.y0 + (a - g.frame.y0) * view.zoom, r.y0 + (b - g.frame.y0) * view.zoom);
+            Rect::new(x0, a, x1, b)
+        };
+        if band.width() > 0.0 && band.height() > 0.0 {
+            out.fill(Fill::NonZero, Affine::IDENTITY, g.color, None, &band);
+        }
+    }
+    let GridShape::Cells(cell) = g.shape else { return };
+    let step = cell * view.zoom;
     if !(step.is_finite() && step >= 4.0) {
         return;
     }
-    let r = view.to_affine().transform_rect_bbox(g.frame);
-    let clip = |a: f64, b: f64| (a.max(-1.0), b.min(GRID_SCREEN_PX));
     let line = Stroke::new(1.0);
-    let (y0, y1) = clip(r.y0, r.y1);
-    let (x0, x1) = clip(r.x0, r.x1);
     // Lines k = 1, 2, ... after the frame's low edge, from the first one on screen.
     let lines = |lo: f64, hi: f64, from: f64| {
         let first = ((from - lo) / step).ceil().max(1.0) as i64;
@@ -192,6 +224,11 @@ pub fn build_overlay(overlay: &Overlay, view: &Viewport, out: &mut Scene) {
     }
     for r in &overlay.spacing {
         out.fill(Fill::NonZero, id, SPACING_FILL, None, &view.to_affine().transform_rect_bbox(*r));
+    }
+    for l in &overlay.spacing_handles {
+        let s = screen_line(view, *l);
+        out.stroke(&Stroke::new(4.0), id, WHITE, None, &s);
+        out.stroke(&Stroke::new(2.0), id, MEASURE_COLOR, None, &s);
     }
     if let Some(h) = overlay.hover {
         out.stroke(&line, id, SELECTION_BLUE, None, &to_screen(view, h));

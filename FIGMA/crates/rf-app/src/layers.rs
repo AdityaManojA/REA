@@ -43,7 +43,7 @@ pub enum Zone {
 /// The zone at `frac` (0 = top, 1 = bottom) of a row of `kind`: frames and groups take the
 /// middle half as "into", other rows split in two.
 pub fn zone(kind: NodeKind, frac: f32) -> Zone {
-    let container = matches!(kind, NodeKind::Frame | NodeKind::Group);
+    let container = matches!(kind, NodeKind::Frame | NodeKind::Group | NodeKind::Section);
     match frac {
         f if container && f < 0.25 => Zone::Above,
         f if container && f <= 0.75 => Zone::Into,
@@ -97,6 +97,7 @@ pub fn kind_label(kind: NodeKind) -> &'static str {
         NodeKind::Ellipse => "Ellipse",
         NodeKind::RegularPolygon => "Polygon",
         NodeKind::Page => "Page",
+        NodeKind::Section => "Section",
     }
 }
 

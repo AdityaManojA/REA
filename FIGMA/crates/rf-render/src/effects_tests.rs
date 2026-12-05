@@ -163,7 +163,60 @@ fn hidden_effects_draw_nothing() {
         .collect();
     let hidden = doc_with(NodeKind::Star, solid(BLUE), all).0;
     let (Some(a), Some(b)) = (render(&plain), render(&hidden)) else { return };
-    assert!(a == b, "hidden effects (and the undrawn background blur) change nothing");
+    assert!(a == b, "hidden effects (and a background blur over nothing) change nothing");
+}
+
+/// A page with a red rectangle (left) and a blue one (right) meeting at x = `split`, a node of
+/// `kind` 32 × 32 at (32, 32) with no fill and `effects` over them, and a small green
+/// square over the node at (52, 52).
+fn backdrop_doc(kind: NodeKind, split: f64, effects: Vec<Effect>) -> Document {
+    let mut doc = Document::new(1);
+    let page = doc.first_page();
+    for (i, (x, w, c)) in [(0.0, split, RED), (split, N as f64 - split, BLUE)].into_iter().enumerate() {
+        let mut n = NewNode::new(NodeKind::RoundedRectangle, "back", Size::new(w, N as f64));
+        n.transform = Affine::translate((x, 0.0));
+        n.fills = vec![solid(c)];
+        doc.insert(page, i, n).unwrap();
+    }
+    let mut n = NewNode::new(kind, "glass", Size::new(32.0, 32.0));
+    n.transform = Affine::translate((32.0, 32.0));
+    let id = doc.insert(page, 2, n).unwrap();
+    doc.get_mut(id).unwrap().effects = effects;
+    let mut top = NewNode::new(NodeKind::RoundedRectangle, "top", Size::new(8.0, 8.0));
+    top.transform = Affine::translate((52.0, 52.0));
+    top.fills = vec![solid(RfColor { r: 0.0, g: 1.0, b: 0.0, a: 1.0 })];
+    doc.insert(page, 3, top).unwrap();
+    doc
+}
+
+#[test]
+fn background_blur_blurs_what_is_behind_inside_the_shape() {
+    let Some(p) = render(&backdrop_doc(NodeKind::RoundedRectangle, 48.0, vec![Effect::BackgroundBlur { radius: 8.0, visible: true }])) else { return };
+    let c = px(&p, 47, 40);
+    assert!(c[0] > 60 && c[2] > 60 && c[0] < 200 && c[2] < 200, "red and blue mixed at the edge between them: {c:?}");
+    assert_eq!(px(&p, 47, 20), [255, 0, 0, 255], "sharp above the node");
+    assert_eq!(px(&p, 48, 20), [0, 0, 255, 255]);
+    assert_eq!(px(&p, 34, 40), [255, 0, 0, 255], "far from the edge, the same colour");
+    assert_eq!(px(&p, 55, 55), [0, 255, 0, 255], "layers above the node stay sharp");
+    let row: Vec<u8> = (40..56).map(|x| px(&p, x, 40)[0]).collect();
+    assert!(row.windows(2).all(|w| w[0] >= w[1]), "red fades into blue: {row:?}");
+    // An ellipse blurs only inside its outline: its box corners stay sharp.
+    let Some(p) = render(&backdrop_doc(NodeKind::Ellipse, 36.0, vec![Effect::BackgroundBlur { radius: 8.0, visible: true }])) else { return };
+    assert_eq!(px(&p, 35, 34), [255, 0, 0, 255], "outside the ellipse, by its box corner");
+    let c = px(&p, 35, 48);
+    assert!(c[0] < 200 && c[2] > 60, "inside it, blurred: {c:?}");
+    // Hidden: nothing happens.
+    let hidden = backdrop_doc(NodeKind::Ellipse, 36.0, vec![Effect::BackgroundBlur { radius: 8.0, visible: false }]);
+    let Some(p) = render(&hidden) else { return };
+    assert_eq!(px(&p, 35, 48), [255, 0, 0, 255]);
+    // Over the edge of what is behind it, the canvas colour is not erased: the blurred
+    // drawing fades into it.
+    let mut doc = backdrop_doc(NodeKind::RoundedRectangle, 48.0, vec![Effect::BackgroundBlur { radius: 8.0, visible: true }]);
+    let back = doc.children(doc.first_page())[1];
+    doc.get_mut(back).unwrap().size.width = 8.0;
+    let Some(p) = render(&doc) else { return };
+    let c = px(&p, 62, 40);
+    assert!(c[3] == 255 && c[0] > 150 && c[1] > 150 && c[2] > 200, "light blue over the white canvas: {c:?}");
 }
 
 #[test]
@@ -254,6 +307,36 @@ fn results_are_reused_until_something_they_depend_on_changes() {
     doc.get_mut(id).unwrap().effects.clear();
     frame(&doc, &VIEW, &mut gpu);
     assert!(gpu.effects.cache.is_empty());
+}
+
+#[test]
+fn background_blur_follows_what_is_behind() {
+    let mut gpu = match Gpu::headless() {
+        Ok(g) => g,
+        Err(RenderError::NoAdapter(_)) => return println!("SKIPPED: no GPU adapter; background blur cache checks not run"),
+        Err(e) => panic!("{e}"),
+    };
+    let mut doc = backdrop_doc(NodeKind::Ellipse, 48.0, vec![Effect::BackgroundBlur { radius: 8.0, visible: true }]);
+    let target = gpu.target(N as u32, N as u32, wgpu::TextureUsages::COPY_SRC);
+    let view = target.create_view(&Default::default());
+    let frame = |doc: &Document, gpu: &mut Gpu| {
+        let mut scene = Scene::new();
+        build_scene(doc, &VIEW, &mut scene);
+        gpu.render(&scene, &view, N as u32, N as u32, peniko::Color::WHITE).unwrap();
+        (gpu.effects.rendered, read_back(&gpu.device, &gpu.queue, &target).unwrap())
+    };
+    assert_eq!(frame(&doc, &mut gpu).0, 1);
+    assert_eq!(frame(&doc, &mut gpu).0, 1, "same scene: reused");
+    let top = doc.children(doc.first_page())[3];
+    doc.get_mut(top).unwrap().transform = Affine::translate((40.0, 40.0));
+    let (n, p) = frame(&doc, &mut gpu);
+    assert_eq!(n, 2, "a layer above changes the key too (the page is hashed whole)");
+    assert_eq!(px(&p, 42, 42), [0, 255, 0, 255], "and stays sharp over the blur");
+    let back = doc.children(doc.first_page())[1];
+    doc.get_mut(back).unwrap().fills = vec![solid(RED)];
+    let (n, p) = frame(&doc, &mut gpu);
+    assert_eq!(n, 3, "a change behind re-blurs");
+    assert_eq!(px(&p, 48, 56), [255, 0, 0, 255], "all red behind now");
 }
 
 /// The off-screen path gives the same pixels when vello runs its stages on the CPU (as it

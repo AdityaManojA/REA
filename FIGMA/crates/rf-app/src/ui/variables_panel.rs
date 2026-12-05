@@ -12,7 +12,9 @@
 
 use egui::{Align, Id, Key, Layout, RichText, TextEdit};
 use rf_editor::{Editor, VariableError};
-use rf_model::{BindField, CollectionId, Color, ModeId, NodeId, NodeKind, PaddingSide, VarKind, VarValue, VariableCollection, VariableId};
+use rf_model::{
+    BindField, CollectionId, Color, DocData, ModeId, NodeId, NodeKind, PaddingSide, VarKind, VarScope, VarValue, VariableCollection, VariableId,
+};
 
 use super::{from_c32, test_rect, to_c32, Action, Model, Ui, TEXT_WEAK};
 
@@ -36,6 +38,10 @@ pub enum VariableEdit {
     Unbind { id: NodeId, field: BindField },
     /// `None`: inherit.
     SetMode { id: NodeId, collection: CollectionId, mode: Option<ModeId> },
+    /// The variable's value in `mode` follows `target` (`None`: its own value again).
+    SetAlias { variable: VariableId, mode: ModeId, target: Option<VariableId> },
+    /// Allows or forbids binding the variable to `scope`.
+    SetScope { variable: VariableId, scope: VarScope, on: bool },
 }
 
 /// "<base> N" with the smallest N >= 1 no name in `taken` has.
@@ -49,6 +55,16 @@ fn kind_word(kind: VarKind) -> &'static str {
         VarKind::Number => "Number",
         VarKind::String => "String",
         VarKind::Boolean => "Boolean",
+    }
+}
+
+/// The scopes that mean something for a variable of `kind`.
+fn scopes_for(kind: VarKind) -> &'static [VarScope] {
+    match kind {
+        VarKind::Color => &[VarScope::Fill, VarScope::Stroke, VarScope::Effect],
+        VarKind::Number => &[VarScope::Size, VarScope::Spacing, VarScope::CornerRadius, VarScope::Opacity, VarScope::StrokeWidth, VarScope::Text],
+        VarKind::String => &[VarScope::Text],
+        VarKind::Boolean => &[VarScope::Visible],
     }
 }
 
@@ -82,6 +98,20 @@ impl VariableEdit {
             VariableEdit::Bind { id, field, variable } => ed.bind(&[id], field, variable).map(drop),
             VariableEdit::Unbind { id, field } => ed.unbind(&[id], field).map(drop),
             VariableEdit::SetMode { id, collection, mode } => ed.set_frame_mode(&[id], collection, mode).map(drop),
+            VariableEdit::SetAlias { variable, mode, target } => ed.set_variable_alias(variable, mode, target),
+            VariableEdit::SetScope { variable, scope, on } => {
+                let Some((_, v)) = data.variable(variable) else { return Err(VariableError::NoVariable) };
+                // "All" (no scopes) turns into every scope of the type, minus the one turned off.
+                let mut scopes = if v.scopes.is_empty() { scopes_for(v.kind).to_vec() } else { v.scopes.clone() };
+                scopes.retain(|s| *s != scope);
+                if on {
+                    scopes.push(scope);
+                }
+                if scopes.len() == scopes_for(v.kind).len() {
+                    scopes.clear();
+                }
+                ed.set_variable_scopes(variable, &scopes)
+            }
         }
     }
 }
@@ -123,9 +153,9 @@ pub(super) fn window(ctx: &egui::Context, ed: &Editor, out: &mut Vec<Action>) {
     if std::mem::take(&mut st.select_last) {
         st.collection = cols.last().map(|c| c.id);
     }
-    egui::Window::new("Variables").open(&mut open).collapsible(false).resizable(true).default_size([560.0, 340.0]).show(ctx, |ui| {
+    egui::Window::new("Variables").open(&mut open).collapsible(false).resizable(true).default_size([640.0, 360.0]).show(ctx, |ui| {
         test_rect(ui, "variables window", ui.max_rect());
-        window_body(ui, cols, &mut st, out);
+        window_body(ui, ed.doc().data(), &mut st, out);
     });
     ctx.data_mut(|d| {
         if open {
@@ -136,7 +166,8 @@ pub(super) fn window(ctx: &egui::Context, ed: &Editor, out: &mut Vec<Action>) {
     });
 }
 
-fn window_body(ui: &mut Ui, cols: &[VariableCollection], st: &mut State, out: &mut Vec<Action>) {
+fn window_body(ui: &mut Ui, data: &DocData, st: &mut State, out: &mut Vec<Action>) {
+    let cols = &data.variables;
     let current = st.collection.and_then(|id| cols.iter().find(|c| c.id == id)).or(cols.first());
     ui.horizontal(|ui| {
         ui.label(RichText::new("Collection").color(TEXT_WEAK));
@@ -167,15 +198,25 @@ fn window_body(ui: &mut Ui, cols: &[VariableCollection], st: &mut State, out: &m
         if del.clicked() {
             out.push(Action::VariableEdit(VariableEdit::DeleteCollection(c.id)));
         }
+        let ex = ui.small_button("Export…").on_hover_text("Save this collection as JSON design tokens");
+        test_rect(ui, "var tokens export", ex.rect);
+        if ex.clicked() {
+            out.push(Action::Io(crate::files::IoCmd::ExportTokens(c.id)));
+        }
     });
     ui.separator();
     let Some(c) = current else {
         ui.label(RichText::new("No collections yet. Press + to make one (for example Theme with the modes Light and Dark).").color(TEXT_WEAK));
         return;
     };
-    egui::ScrollArea::both().auto_shrink([false, true]).max_height((ui.available_height() - 34.0).max(60.0)).show(ui, |ui| table(ui, c, out));
+    egui::ScrollArea::both().auto_shrink([false, true]).max_height((ui.available_height() - 34.0).max(60.0)).show(ui, |ui| table(ui, data, c, out));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
+        let im = ui.small_button("Import…").on_hover_text("Read JSON design tokens into a collection (made when missing)");
+        test_rect(ui, "var tokens import", im.rect);
+        if im.clicked() {
+            out.push(Action::Io(crate::files::IoCmd::ImportTokens));
+        }
         ui.label(RichText::new("Add variable").color(TEXT_WEAK));
         for kind in [VarKind::Color, VarKind::Number, VarKind::String, VarKind::Boolean] {
             let r = ui.small_button(kind_word(kind));
@@ -188,8 +229,8 @@ fn window_body(ui: &mut Ui, cols: &[VariableCollection], st: &mut State, out: &m
 }
 
 /// The table: one row per variable, one column per mode.
-fn table(ui: &mut Ui, c: &VariableCollection, out: &mut Vec<Action>) {
-    egui::Grid::new(("rf-var-table", c.id)).num_columns(c.modes.len() + 2).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+fn table(ui: &mut Ui, data: &DocData, c: &VariableCollection, out: &mut Vec<Action>) {
+    egui::Grid::new(("rf-var-table", c.id)).num_columns(c.modes.len() + 3).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label(RichText::new("Name").color(TEXT_WEAK));
         for (i, m) in c.modes.iter().enumerate() {
             ui.horizontal(|ui| {
@@ -211,7 +252,20 @@ fn table(ui: &mut Ui, c: &VariableCollection, out: &mut Vec<Action>) {
             out.push(Action::VariableEdit(VariableEdit::AddMode(c.id)));
         }
         ui.end_row();
-        for (vi, v) in c.variables.iter().enumerate() {
+        let mut group = None;
+        for (vi, v) in grouped(c) {
+            // Variables whose names share a "Group/" prefix sit under a header, like styles.
+            let g = rf_model::split_group(&v.name).0;
+            if group != Some(g) {
+                group = Some(g);
+                if !g.is_empty() {
+                    ui.label(RichText::new(g).color(TEXT_WEAK).small());
+                    for _ in 0..c.modes.len() + 2 {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            }
             ui.horizontal(|ui| {
                 kind_icon(ui, v.kind);
                 if let Some(name) = name_field(ui, Id::unique(("rf-var-vname", v.id)), &v.name, 120.0, &format!("var name {vi}")) {
@@ -223,11 +277,21 @@ fn table(ui: &mut Ui, c: &VariableCollection, out: &mut Vec<Action>) {
                     ui.label("");
                     continue;
                 };
-                let key = format!("var value {vi} {mi}");
-                if let Some(new) = value_editor(ui, Id::unique(("rf-var-value", v.id, m.id)), value, &key) {
-                    out.push(Action::VariableEdit(VariableEdit::SetValue { variable: v.id, mode: m.id, value: new }));
-                }
+                ui.horizontal(|ui| {
+                    let target = v.aliases.get(&m.id).and_then(|t| data.variable(*t));
+                    match target {
+                        Some((tc, tv)) => _ = ui.label(RichText::new(format!("→ {}", shorten(&tv.name, 14))).color(super::ACCENT)).on_hover_text(format!("Follows {}/{}", tc.name, tv.name)),
+                        None => {
+                            let key = format!("var value {vi} {mi}");
+                            if let Some(new) = value_editor(ui, Id::unique(("rf-var-value", v.id, m.id)), value, &key) {
+                                out.push(Action::VariableEdit(VariableEdit::SetValue { variable: v.id, mode: m.id, value: new }));
+                            }
+                        }
+                    }
+                    alias_menu(ui, data, c, v, m.id, (vi, mi), target.is_some(), out);
+                });
             }
+            scope_menu(ui, v, vi, out);
             let del = ui.small_button("×").on_hover_text("Delete the variable; bound properties keep their current values");
             test_rect(ui, &format!("var delete {vi}"), del.rect);
             if del.clicked() {
@@ -240,6 +304,65 @@ fn table(ui: &mut Ui, c: &VariableCollection, out: &mut Vec<Action>) {
         ui.add_space(4.0);
         ui.label(RichText::new("No variables in this collection yet.").color(TEXT_WEAK));
     }
+}
+
+/// Variables in table order: ungrouped first, then by group name; original order within a
+/// group. Pairs the position in the collection with the variable.
+fn grouped(c: &VariableCollection) -> Vec<(usize, &rf_model::Variable)> {
+    let mut v: Vec<_> = c.variables.iter().enumerate().collect();
+    v.sort_by_key(|(_, v)| rf_model::split_group(&v.name).0);
+    v
+}
+
+/// The "alias" button of one value: a menu of the variables of the same type this one may
+/// follow (any collection; not itself or one that follows it), and "Own value".
+#[allow(clippy::too_many_arguments)]
+fn alias_menu(ui: &mut Ui, data: &DocData, c: &VariableCollection, v: &rf_model::Variable, mode: ModeId, at: (usize, usize), aliased: bool, out: &mut Vec<Action>) {
+    let menu = ui.menu_button(RichText::new("⇄").small(), |ui| {
+        if aliased {
+            let r = ui.button("Own value");
+            test_rect(ui, &format!("var alias clear {} {}", at.0, at.1), r.rect);
+            if r.clicked() {
+                out.push(Action::VariableEdit(VariableEdit::SetAlias { variable: v.id, mode, target: None }));
+                ui.close();
+            }
+            ui.separator();
+        }
+        for tc in &data.variables {
+            let list: Vec<_> = tc.variables.iter().filter(|t| t.kind == v.kind && !data.alias_reaches(t.id, v.id)).collect();
+            if list.is_empty() {
+                continue;
+            }
+            ui.label(RichText::new(&tc.name).color(TEXT_WEAK).small());
+            for t in list {
+                let r = ui.selectable_label(v.aliases.get(&mode) == Some(&t.id), &t.name);
+                test_rect(ui, &format!("var alias item {} {} {}", at.0, at.1, t.name), r.rect);
+                if r.clicked() {
+                    out.push(Action::VariableEdit(VariableEdit::SetAlias { variable: v.id, mode, target: Some(t.id) }));
+                    ui.close();
+                }
+            }
+        }
+    });
+    test_rect(ui, &format!("var alias {} {}", at.0, at.1), menu.response.rect);
+    menu.response.on_hover_text(format!("Make this value follow another {} variable of {}", kind_word(v.kind).to_lowercase(), c.name));
+}
+
+/// The scope button of a variable: which properties it may be bound to.
+fn scope_menu(ui: &mut Ui, v: &rf_model::Variable, vi: usize, out: &mut Vec<Action>) {
+    let label = if v.scopes.is_empty() { "All".to_string() } else { format!("{} scope{}", v.scopes.len(), if v.scopes.len() == 1 { "" } else { "s" }) };
+    let menu = ui.menu_button(RichText::new(label).small(), |ui| {
+        for scope in scopes_for(v.kind) {
+            let mut on = v.allows_scope(*scope);
+            let r = ui.checkbox(&mut on, scope.name().replace('_', " "));
+            test_rect(ui, &format!("var scope {vi} {}", scope.name()), r.rect);
+            if r.changed() {
+                out.push(Action::VariableEdit(VariableEdit::SetScope { variable: v.id, scope: *scope, on }));
+            }
+        }
+    });
+    test_rect(ui, &format!("var scopes {vi}"), menu.response.rect);
+    menu.response.on_hover_text("What this variable may be bound to (the bind menus only list matching variables)");
 }
 
 /// A small icon for a variable type: a colour dot, "#", "Aa", or a toggle.
@@ -300,7 +423,7 @@ fn value_editor(ui: &mut Ui, key: Id, value: &VarValue, rect_key: &str) -> Optio
 }
 
 /// `name_field` for a string value: not trimmed, may be empty.
-fn name_field_raw(ui: &mut Ui, key: Id, current: &str, rect_key: &str) -> Option<String> {
+pub(super) fn name_field_raw(ui: &mut Ui, key: Id, current: &str, rect_key: &str) -> Option<String> {
     let kept = ui.data(|d| d.get_temp::<String>(key));
     let mut text = kept.clone().unwrap_or_else(|| current.to_string());
     let r = ui.add(TextEdit::singleline(&mut text).desired_width(110.0));
@@ -472,7 +595,7 @@ pub(super) fn bind_row(ui: &mut Ui, m: &Model, group: Group, out: &mut Vec<Actio
     let Some(node) = m.editor.doc().get(id) else { return };
     let fields: Vec<BindField> = group_fields(m.editor, id, group)
         .into_iter()
-        .filter(|f| node.bindings.contains_key(f) || data.variables.iter().any(|c| c.variables.iter().any(|v| v.kind == f.kind())))
+        .filter(|f| node.bindings.contains_key(f) || data.variables.iter().any(|c| c.variables.iter().any(|v| v.kind == f.kind() && v.allows(*f))))
         .collect();
     if fields.is_empty() {
         return;
@@ -503,7 +626,7 @@ fn bind_button(ui: &mut Ui, ed: &Editor, id: NodeId, field: BindField, out: &mut
     let text = if bound.is_some() { text.color(super::ACCENT) } else { text };
     let menu = ui.menu_button(text, |ui| {
         for c in &data.variables {
-            let list: Vec<_> = c.variables.iter().filter(|v| v.kind == field.kind()).collect();
+            let list: Vec<_> = c.variables.iter().filter(|v| v.kind == field.kind() && v.allows(field)).collect();
             if list.is_empty() {
                 continue;
             }

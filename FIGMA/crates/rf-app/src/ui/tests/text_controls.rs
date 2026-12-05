@@ -140,6 +140,25 @@ fn independent_corners_toggle_reveals_four_fields_and_mixed_shows() {
 }
 
 #[test]
+fn arc_fields_edit_the_ellipse() {
+    let (mut ed, r, _) = with_shapes();
+    let el = ed.add_shape(rf_editor::ShapeKind::Ellipse, kurbo::Rect::new(300.0, 300.0, 340.0, 340.0)).unwrap();
+    let ctx = ctx();
+    ed.select_ids(&[r], false);
+    frame(&ctx, &model(&ed), egui::vec2(W, H), vec![]);
+    assert!(rect_of(&ctx, "arc sweep").is_none(), "rectangles have no arc");
+    ed.select_ids(&[el], false);
+    let base = undo_depth(&mut ed);
+    for (field, dx) in [("arc start", 30.0), ("arc sweep", -40.0), ("arc ratio", 40.0)] {
+        let acts = drag_widget(&ctx, &model(&ed), field, dx);
+        apply_paints(&mut ed, &acts);
+    }
+    let NodeProps::EllipseArc { start, sweep, inner_ratio } = ed.doc().get(el).unwrap().props else { panic!("{:?}", ed.doc().get(el).unwrap().props) };
+    assert!(start > 0.0 && sweep < 360.0 && inner_ratio > 0.0, "{start} {sweep} {inner_ratio}");
+    assert_eq!(undo_depth(&mut ed), base + 3, "one step per drag");
+}
+
+#[test]
 fn star_count_and_ratio_fields_edit_the_star() {
     let (mut ed, r, star) = with_shapes();
     let ctx = ctx();

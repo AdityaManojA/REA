@@ -1,6 +1,6 @@
 //! Shared styles (wave 4, part 2): the "Local styles" list (grouped by `/` in the names, with
-//! create, rename, edit and delete) and the compact style picker beside the Fill, Stroke, Text
-//! and Effects sections. (Not `rf_model::StyleEdit`, which is a text-run edit.)
+//! create, rename, edit and delete) and the compact style picker beside the Fill, Stroke, Text,
+//! Effects and Layout grid sections. (Not `rf_model::StyleEdit`, which is a text-run edit.)
 //!
 //! Every control reports a [`StyleEdit`] (`Action::StyleEdit`); `main.rs` applies it with
 //! [`StyleEdit::apply`], one undo step each.
@@ -35,6 +35,8 @@ pub enum StyleEdit {
     SetValue { style: StyleId, value: StyleValue },
     /// Redefine the style from the first selected layer's current values.
     UpdateFromSelection(StyleId),
+    /// Bind the solid colour `index` to a colour variable (`None`: unbind).
+    BindColor { style: StyleId, index: usize, variable: Option<rf_model::VariableId> },
 }
 
 /// The selected layers that count (no page, no root).
@@ -50,6 +52,7 @@ fn default_name(doc: &Document, slot: StyleSlot) -> String {
         StyleSlot::Stroke => "Stroke style",
         StyleSlot::Text => "Text style",
         StyleSlot::Effect => "Effect style",
+        StyleSlot::Grid => "Layout grid style",
     };
     let highest = doc
         .data()
@@ -84,6 +87,7 @@ impl StyleEdit {
             StyleEdit::Rename { style, name } => ed.rename_style(style, &name).is_ok(),
             StyleEdit::Delete(style) => ed.delete_style(style).is_ok(),
             StyleEdit::SetValue { style, value } => ed.update_style(style, value).is_ok(),
+            StyleEdit::BindColor { style, index, variable } => ed.bind_style_color(style, index, variable).is_ok(),
             StyleEdit::UpdateFromSelection(style) => {
                 let Some(kind) = ed.doc().data().style(style).map(|s| s.value.kind()) else { return false };
                 let nodes = selected(ed);
@@ -92,6 +96,7 @@ impl StyleEdit {
                     StyleKind::Paint => StyleSlot::Fill,
                     StyleKind::Text => StyleSlot::Text,
                     StyleKind::Effect => StyleSlot::Effect,
+                    StyleKind::Grid => StyleSlot::Grid,
                 };
                 let value = nodes.iter().find_map(|n| value_of(n, slot));
                 value.is_some_and(|v| ed.update_style(style, v).is_ok())
@@ -115,7 +120,7 @@ enum SlotState {
 /// What the pickers need, published once a frame.
 #[derive(Debug, Clone, PartialEq)]
 struct Picker {
-    slots: [SlotState; 4],
+    slots: [SlotState; StyleSlot::ALL.len()],
     /// (id, name, kind) of every style, by name.
     styles: Vec<(StyleId, String, StyleKind)>,
 }
@@ -131,7 +136,14 @@ fn slot_index(slot: StyleSlot) -> usize {
 fn picker_of(ed: &Editor) -> Picker {
     let nodes = selected(ed);
     let slots = StyleSlot::ALL.map(|slot| {
-        let mut refs = nodes.iter().filter(|n| slot != StyleSlot::Text || matches!(n.props, NodeProps::Text(_))).map(|n| slot.get(&n.style_refs));
+        let mut refs = nodes
+            .iter()
+            .filter(|n| match slot {
+                StyleSlot::Text => matches!(n.props, NodeProps::Text(_)),
+                StyleSlot::Grid => n.kind == rf_model::NodeKind::Frame,
+                _ => true,
+            })
+            .map(|n| slot.get(&n.style_refs));
         match refs.next() {
             None => SlotState::Hidden,
             Some(first) if refs.all(|r| r == first) => SlotState::Same(first),
@@ -239,6 +251,7 @@ fn badge(ui: &mut Ui, s: &Style) {
         }
         StyleValue::Text(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Aa", egui::FontId::proportional(11.0), TEXT_WEAK),
         StyleValue::Effect(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "fx", egui::FontId::proportional(11.0), TEXT_WEAK),
+        StyleValue::Grid(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "gr", egui::FontId::proportional(11.0), TEXT_WEAK),
     }
 }
 
@@ -265,6 +278,7 @@ pub(super) fn styles_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
                     (StyleSlot::Stroke, "Stroke style from selection"),
                     (StyleSlot::Text, "Text style from selection"),
                     (StyleSlot::Effect, "Effect style from selection"),
+                    (StyleSlot::Grid, "Layout grid style from selection"),
                 ];
                 for (slot, label) in items {
                     let usable = nodes.iter().any(|n| value_of(n, slot).is_some());
@@ -316,6 +330,7 @@ fn style_row(ui: &mut Ui, m: &Model, s: &Style, can_apply: bool, out: &mut Vec<A
                 StyleKind::Paint => &[(StyleSlot::Stroke, "Stroke"), (StyleSlot::Fill, "Fill")],
                 StyleKind::Text => &[(StyleSlot::Text, "Apply")],
                 StyleKind::Effect => &[(StyleSlot::Effect, "Apply")],
+                StyleKind::Grid => &[(StyleSlot::Grid, "Apply")],
             };
             for (slot, label) in slots {
                 let b = ui.add_enabled(can_apply, egui::Button::new(RichText::new(*label).small()));
@@ -347,9 +362,13 @@ fn style_editor(ui: &mut Ui, m: &Model, s: &Style, key: &str, out: &mut Vec<Acti
             ui.data_mut(|d| d.remove_temp::<String>(name_key));
         }
         match &s.value {
-            StyleValue::Paint(paints) => paint_colours(ui, s, paints, key, out),
+            StyleValue::Paint(paints) => paint_colours(ui, m.editor.doc().data(), s, paints, key, out),
             StyleValue::Text(t) => text_size(ui, s, t, key, out),
             StyleValue::Effect(_) => {}
+            StyleValue::Grid(grids) => {
+                let id = s.id;
+                super::grid_panel::grid_rows(ui, Id::unique(("rf-style-grid", id)), grids, &|g| Action::StyleEdit(StyleEdit::SetValue { style: id, value: StyleValue::Grid(g) }), out);
+            }
         }
         ui.horizontal(|ui| {
             let has = selected(m.editor).iter().any(|n| StyleSlot::ALL.iter().any(|slot| slot.kind() == s.value.kind() && value_of(n, *slot).is_some()));
@@ -368,7 +387,7 @@ fn style_editor(ui: &mut Ui, m: &Model, s: &Style, key: &str, out: &mut Vec<Acti
 }
 
 /// One colour button per solid paint; a change is committed when the pointer is released.
-fn paint_colours(ui: &mut Ui, s: &Style, paints: &[Paint], key: &str, out: &mut Vec<Action>) {
+fn paint_colours(ui: &mut Ui, data: &rf_model::DocData, s: &Style, paints: &[Paint], key: &str, out: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         for (i, p) in paints.iter().enumerate() {
             let Paint::Solid(c) = p.base() else { continue };
@@ -389,8 +408,55 @@ fn paint_colours(ui: &mut Ui, s: &Style, paints: &[Paint], key: &str, out: &mut 
                     out.push(Action::StyleEdit(StyleEdit::SetValue { style: s.id, value: StyleValue::Paint(new) }));
                 }
             }
+            bind_colour(ui, data, s, i, key, out);
         }
     });
+}
+
+/// A small menu beside a style colour: the colour variables to bind it to (those whose scopes
+/// allow fills), and Unbind. Shows the bound variable's name.
+fn bind_colour(ui: &mut Ui, data: &rf_model::DocData, s: &Style, i: usize, key: &str, out: &mut Vec<Action>) {
+    if s.value.color_at(i).is_none() {
+        return;
+    }
+    let bound = s.bindings.get(&i).copied();
+    let name = bound.and_then(|v| data.variable(v)).map(|(_, v)| v.name.as_str());
+    let colours = |c: &rf_model::VariableCollection| -> Vec<(rf_model::VariableId, String)> {
+        c.variables.iter().filter(|v| v.kind == rf_model::VarKind::Color && v.allows_scope(rf_model::VarScope::Fill)).map(|v| (v.id, v.name.clone())).collect()
+    };
+    if bound.is_none() && data.variables.iter().all(|c| colours(c).is_empty()) {
+        return;
+    }
+    let text = RichText::new(name.unwrap_or("Var")).small();
+    let text = if bound.is_some() { text.color(super::ACCENT) } else { text };
+    let menu = ui.menu_button(text, |ui| {
+        for c in &data.variables {
+            let list = colours(c);
+            if list.is_empty() {
+                continue;
+            }
+            ui.label(RichText::new(&c.name).color(TEXT_WEAK).small());
+            for (id, vname) in list {
+                let r = ui.selectable_label(bound == Some(id), &vname);
+                test_rect(ui, &format!("{key} bind item {i} {vname}"), r.rect);
+                if r.clicked() {
+                    out.push(Action::StyleEdit(StyleEdit::BindColor { style: s.id, index: i, variable: Some(id) }));
+                    ui.close();
+                }
+            }
+        }
+        if bound.is_some() {
+            ui.separator();
+            let r = ui.button("Unbind");
+            test_rect(ui, &format!("{key} unbind {i}"), r.rect);
+            if r.clicked() {
+                out.push(Action::StyleEdit(StyleEdit::BindColor { style: s.id, index: i, variable: None }));
+                ui.close();
+            }
+        }
+    });
+    test_rect(ui, &format!("{key} bind {i}"), menu.response.rect);
+    menu.response.on_hover_text("Bind this colour to a colour variable; layers show it in their own mode");
 }
 
 /// The font size of a text style, committed when the pointer is released (a drag) or the typed

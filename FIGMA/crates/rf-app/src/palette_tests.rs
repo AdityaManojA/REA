@@ -62,7 +62,7 @@ fn shortcuts() {
 fn table_covers_every_command() {
     let cmds = commands();
     let has = |a: &Action| cmds.iter().any(|c| c.action == *a);
-    let tools = [Tool::Select, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text, Tool::Pen];
+    let tools = [Tool::Select, Tool::Frame, Tool::Section, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text, Tool::Pen];
     let files = [FileAction::New, FileAction::Open, FileAction::Save, FileAction::SaveAs, FileAction::ExportPng];
     let aligns = [AlignMode::Left, AlignMode::HCenter, AlignMode::Right, AlignMode::Top, AlignMode::VMiddle, AlignMode::Bottom];
     let orders = [ZOrder::Forward, ZOrder::Backward, ZOrder::Front, ZOrder::Back];
@@ -79,7 +79,7 @@ fn table_covers_every_command() {
     // Exhaustive: a new variant of any of these enums must be listed above.
     for t in tools {
         match t {
-            Tool::Select | Tool::Frame | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text | Tool::Pen => {}
+            Tool::Select | Tool::Frame | Tool::Section | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text | Tool::Pen => {}
         }
     }
     for f in files {
@@ -119,7 +119,7 @@ fn table_covers_every_command() {
     // Per-node export commands take a node and settings: they are panel controls.
     for io in [IoCmd::PlaceImage, IoCmd::Import, IoCmd::CopyAsPng, IoCmd::CopyAsSvg] {
         match io {
-            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) => {}
+            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) | IoCmd::ExportTokens(_) | IoCmd::ImportTokens => {}
         }
         wanted.push(Action::Io(io));
     }
@@ -139,7 +139,7 @@ fn table_covers_every_command() {
     wanted.push(Action::Present);
     // Inspect: the mode and the selection's code; per-node handoff edits and assets are panel controls.
     use crate::inspect::InspectCmd;
-    for i in [InspectCmd::Toggle, InspectCmd::CopyCss(rf_io::CssUnit::Px), InspectCmd::ExportCode(rf_io::CssUnit::Px)] {
+    for i in [InspectCmd::Toggle, InspectCmd::CopyCss(rf_io::CssUnit::Px), InspectCmd::ExportCode(rf_io::CssUnit::Px), InspectCmd::ExportReact(rf_io::CssUnit::Px)] {
         wanted.push(Action::Inspect(i));
     }
     for a in &wanted {
@@ -147,11 +147,11 @@ fn table_covers_every_command() {
         let command = match a {
             Action::File(_) | Action::Undo | Action::Redo | Action::Tool(_) | Action::ZoomOut | Action::ZoomIn | Action::Zoom100 | Action::Fit => true,
             Action::Edit(_) | Action::Command(_) | Action::View(_) | Action::Panel(_) | Action::AssistantAccess | Action::Present => true,
-            Action::Inspect(i) => matches!(i, InspectCmd::Toggle | InspectCmd::CopyCss(_) | InspectCmd::ExportCode(_)),
+            Action::Inspect(i) => matches!(i, InspectCmd::Toggle | InspectCmd::CopyCss(_) | InspectCmd::ExportCode(_) | InspectCmd::ExportReact(_)),
             Action::Page(p) => !matches!(p, PageCmd::Go(_) | PageCmd::Duplicate(Some(_)) | PageCmd::Delete(Some(_)) | PageCmd::Move(Some(_), _)),
-            Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
+            Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) | IoCmd::ExportTokens(_) | IoCmd::ImportTokens),
             Action::Select { .. } | Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Rename { .. } => false,
-            Action::SetGrid { .. } | Action::Structure(_) => false,
+            Action::SetGrids { .. } | Action::Structure(_) => false,
             Action::LayoutEdit(_) | Action::StyleEdit(_) | Action::ComponentEdit(_) | Action::VariableEdit(_) => false,
             Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } => false,
             Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture => false,

@@ -170,7 +170,7 @@ fn map_style(dst: &mut Document, clip: &Document, data: &mut DocData, remap: &mu
         remap.styles.insert(s, s);
     } else if data.styles.len() < MAX_STYLES {
         let id = StyleId(dst.alloc_id());
-        data.styles.insert(id, rf_model::Style { id, ..theirs.clone() });
+        data.styles.insert(id, rf_model::Style { id, bindings: Default::default(), ..theirs.clone() });
         remap.styles.insert(s, id);
     }
 }
@@ -209,6 +209,11 @@ fn map_collection(dst: &mut Document, clip: &Document, data: &mut DocData, remap
         remap.variables.insert(v.id, new);
         v.id = new;
         v.values = std::mem::take(&mut v.values).into_iter().filter_map(|(m, val)| Some((*remap.modes.get(&m)?, val))).collect();
+    }
+    // Aliases inside the collection follow; those into other collections are dropped (the
+    // stored values stay).
+    for v in &mut col.variables {
+        v.aliases = std::mem::take(&mut v.aliases).into_iter().filter_map(|(m, t)| Some((*remap.modes.get(&m)?, *remap.variables.get(&t)?))).collect();
     }
     data.variables.push(col);
 }

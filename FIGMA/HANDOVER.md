@@ -1,8 +1,8 @@
 # Handover for the next working session
 
-State on 2026-12-05: waves 1–7 of [ROADMAP.md](ROADMAP.md) are done and pushed (936 tests, clippy
-clean). The full history and every decision so far are in
-[`docs/rf-history.md`](../docs/rf-history.md). Next is **wave 8 — depth on waves 3 and 4** (see the roadmap table), then waves 9 onward.
+State on 2026-12-05: waves 1–8 of [ROADMAP.md](ROADMAP.md) are done (1,006 tests, clippy
+clean); wave 8 is on branch `claude/project-thread-ydvbdi` awaiting merge. The full history and every decision so far are in
+[`docs/rf-history.md`](../docs/rf-history.md). Next is **wave 9 — interchange** (see the roadmap table), then waves 10 onward.
 
 ## How the work is run
 - The owner's rules: no Claude/AI attribution anywhere in commits, PRs, code or docs; simple beats
@@ -43,11 +43,13 @@ build test documents and to play prototypes (`prototype_play`, `prototype_input`
 
 ## Known gaps carried forward
 - The UI font lacks some symbols (→ ▶ ⌖ ⚙ ✓ ✗ draw as boxes): use plain words in UI text.
-- Prototypes: open link shows the URL instead of opening a browser; change to skips nested instance
-  copies; no momentum scrolling; the presenter replaces the editor in the same window.
-- PDF export leaves out shadows and blur (reported as warnings).
+- Prototypes: change to skips nested instance copies; no momentum scrolling; the presenter replaces the editor in the same window.
+- Wave 8 parts were checked by headless UI and render tests (software Vulkan), not yet by hand on a
+  virtual display or the owner's PC. Limits per feature are in the wave 8 rows of ROADMAP.md.
+- New MCP tools from wave 8 are not yet on the assistant's tool allow-list (`rf-assist/src/context.rs`).
+- SVG export leaves out background blur.
 - Assistant panel: only tested against a stand-in for Anthropic's API; on Linux the key lasts until
   logout. A subscription-based option (driving the Claude Code CLI instead of an API key) was
   discussed but not decided.
 - The owner's PC still runs a build from partway through wave 3; it needs a rebuild
-  (`build-and-run.cmd`) to try waves 3–7.
+  (`build-and-run.cmd`) to try waves 3–8.

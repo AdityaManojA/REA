@@ -343,7 +343,7 @@ impl App {
             Action::Paint { edit, dragging } => self.props.set_paint(ed, edit, dragging),
             Action::View(t) => self.input.toggle(t),
             Action::Panel(a) => return self.panel(a),
-            Action::SetGrid { id, grid } => _ = ed.set_layout_grid(id, grid),
+            Action::SetGrids { id, grids } => _ = ed.set_layout_grids(id, grids),
             Action::Structure(e) => _ = e.apply(ed),
             Action::LayoutEdit(e) => {
                 let dragging = e.dragging();

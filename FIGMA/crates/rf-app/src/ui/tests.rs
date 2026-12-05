@@ -63,7 +63,7 @@ fn toolbar_buttons_select_their_tools_in_order() {
     let m = model(&ed);
     let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
     let mut found = Vec::new();
-    for dy in (0..300).step_by(4) {
+    for dy in (0..360).step_by(4) {
         let at = Pos2::new(TOOLBAR_W / 2.0, canvas.y0 as f32 + dy as f32);
         for a in click(&ctx, &m, at) {
             match a {

@@ -37,12 +37,11 @@ fn effects_section_adds_edits_and_removes() {
     let acts = tall_click(&ed, &ctx, "effect 0 eye");
     apply_paint(&mut ed, &acts);
     assert!(matches!(effects(&ed, id)[0], Effect::DropShadow { show_behind: true, visible: false, .. }));
-    // A background blur says it is not drawn yet; blurs have no shadow fields.
+    // Blurs have no shadow fields.
     tall_click(&ed, &ctx, "effect add");
     let acts = tall_click(&ed, &ctx, "effect add Background blur");
     apply_paint(&mut ed, &acts);
     tall_frame(&ctx, &model(&ed), vec![]);
-    assert!(rect_of(&ctx, "effect 1 not drawn").is_some());
     assert!(rect_of(&ctx, "effect 1 x").is_none() && rect_of(&ctx, "effect 1 blur").is_some());
     // Remove.
     let acts = tall_click(&ed, &ctx, "effect 0 remove");
