@@ -8,16 +8,16 @@ in its first release, running fully offline.
 ## Features
 
 - **Canvas**: pan, zoom, rulers, guides, snapping and smart guides, pages
-- **Shapes and vectors**: rectangle, ellipse, polygon, star, line, pen tool with point editing
-- **Frames**: nested frames with clip content and constraints; groups; masks
+- **Shapes and vectors**: rectangle, ellipse (arcs, pies and donuts), polygon, star, line, pen tool with point editing
+- **Frames**: nested frames with clip content and constraints; sections; groups; masks; square, column and row layout grids
 - **Text**: on-canvas editing with mixed styles, nine bundled open-licensed font families plus system fonts
 - **Appearance**: multiple fills and strokes, gradients, image fills, blend modes, stroke options and arrowheads
-- **Effects**: drop shadow, inner shadow, layer blur (background blur stored, not drawn yet)
+- **Effects**: drop shadow, inner shadow, layer blur, background blur
 - **Booleans**: union, subtract, intersect, exclude on the exact curves; flatten and outline stroke
-- **Auto layout**: direction, wrap, gap, padding, alignment, hug / fill / fixed, min / max
-- **Reuse**: components and instances with overrides, paint / text / effect styles, variables with modes
-- **Files**: native `.rf`, PNG / JPG / SVG / PDF export (PDF with selectable text), SVG and image import
-- **Inspect mode** (Shift+D): read-only canvas with distances on hover, sizes, colours, typography and CSS for each layer; HTML and CSS export for a frame; assets list; annotations, dev links and a ready-for-handoff mark
+- **Auto layout**: row, column or grid (fixed / hug / fr tracks, spans), wrap both ways, gap and space between, padding and gap handles on the canvas, baseline alignment, strokes in layout, hug / fill / fixed, min / max
+- **Reuse**: components and instances with overrides, component properties (boolean, text, instance swap, variant), exposed nested instances, push to main and restore main; paint / text / effect / layout grid styles; variables with modes, aliases, scopes and groups, bindable inside styles, with JSON design tokens import and export
+- **Files**: native `.rf`, PNG / JPG / SVG / PDF export (PDF with selectable text, shadows and blur), SVG and image import
+- **Inspect mode** (Shift+D): read-only canvas with distances on hover, sizes, colours, typography and CSS for each layer; HTML and CSS or React + Tailwind export for a frame; assets list; annotations, dev links that open in the browser and a ready-for-handoff mark
 - **Prototyping**: interactions (click, hover, press, drag, keys, delays) with navigate, overlays, scroll to, change to, set variable and conditionals; transitions including smart animate, push and slide with easing and springs; scrolling frames with fixed and sticky layers; flows; a full-window presenter (Ctrl+Alt+Enter)
 - **Assistant panel**: chat with Claude (your own Anthropic API key) inside rf; it edits the open document through rf's tools, one undo step per request, and asks before big deletions
 - **MCP server**: create and edit designs from Claude or any MCP client, headless or live in the app
@@ -39,8 +39,8 @@ in its first release, running fully offline.
 
 ## Status
 
-936 tests passing, CI green on Ubuntu and Windows. Waves 1 to 7 of [the roadmap](ROADMAP.md)
-are done; wave 8 (depth on components, variables and auto layout) is next.
+1,006 tests passing. Waves 1 to 8 of [the roadmap](ROADMAP.md) are done; wave 9
+(interchange: Figma REST JSON, `.fig`, Sketch, Penpot and more) is next.
 
 ## Interface in detail
 
@@ -51,7 +51,7 @@ opacity and blend mode; **Fill** and **Stroke** lists (up to 16 each, drawn bott
 remove, move up/down, eye, paint opacity, type Solid / Linear / Radial / Angular gradient,
 colour or gradient stops with offsets and angle; stroke width, inside / centre / outside, caps, joins,
 dashes, arrowheads on lines and open paths, per-side widths on square-cornered rectangles), a row of fill swatches and **Effects** (up to 8: drop shadow,
-inner shadow, layer blur, background blur — the last stored but not drawn yet; + menu, eye, remove, colour, X, Y, blur, spread, "show behind transparent areas") —
+inner shadow, layer blur, background blur; + menu, eye, remove, colour, X, Y, blur, spread, "show behind transparent areas") —
 each one undo step per drag or typed value, "Mixed" across a multi-selection, where an edit to
 one item or property keeps the others per node; for one text node: a text field, font size, letter spacing, alignment incl. justify, line
 height (Auto / % / px), paragraph spacing, case, underline, strikethrough, vertical alignment and
