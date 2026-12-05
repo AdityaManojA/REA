@@ -196,6 +196,21 @@ fn validate_variables(doc: &Document, nodes: &[&Node]) -> Result<(), IoError> {
         }
     }
     let var = |v: VariableId| doc.data().variable(v).map(|(_, v)| v.kind);
+    for v in cols.iter().flat_map(|c| &c.variables) {
+        for t in v.aliases.values() {
+            if var(*t) != Some(v.kind) {
+                return Err(bad(format!("variable {:?}: alias to {t:?}, which is missing or of another type", v.id)));
+            }
+            if doc.data().alias_reaches(*t, v.id) {
+                return Err(bad(format!("variable {:?}: aliases lead back to it", v.id)));
+            }
+        }
+    }
+    for s in doc.data().styles.values() {
+        if s.bindings.values().any(|v| var(*v) != Some(rf_model::VarKind::Color)) {
+            return Err(bad(format!("style {:?}: a colour is bound to a missing or non-colour variable", s.id)));
+        }
+    }
     for n in nodes {
         for (field, v) in &n.bindings {
             match var(*v) {

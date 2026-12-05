@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use kurbo::{Point, Rect};
 
+use rf_io::Tokens;
+
 use crate::files::{self, IoCmd};
 use crate::{clip, export, import, App};
 
@@ -55,6 +57,55 @@ impl App {
             }
             IoCmd::ExportNode(id) => {
                 self.export_to_folder(&[id]);
+                false
+            }
+            IoCmd::ExportTokens(c) => {
+                self.export_tokens(c);
+                false
+            }
+            IoCmd::ImportTokens => self.import_tokens(),
+        }
+    }
+
+    /// Writes a variable collection as JSON design tokens to a file the user picks.
+    fn export_tokens(&mut self, c: rf_model::CollectionId) {
+        let data = self.input.editor.doc().data();
+        let Some(col) = data.collection(c) else { return };
+        let (cname, name) = (col.name.clone(), format!("{}.tokens.json", col.name.replace(['/', '\\'], "-")));
+        let text = match rf_io::export_tokens(col, data) {
+            Ok(t) => t,
+            Err(e) => return self.error_dialog(format!("Could not export the variables:\n\n{e}")),
+        };
+        let w = self.dialog_parent();
+        let Some(path) = files::pick_json(w.as_deref(), true, &name) else { return };
+        match std::fs::write(&path, text) {
+            Ok(()) => self.input.notice = Some(format!("Exported {cname} to {}", path.display())),
+            Err(e) => self.error_dialog(format!("Could not write {}:\n\n{e}", path.display())),
+        }
+    }
+
+    /// Reads a JSON design token file into the collection it names (or one named after the
+    /// file); one undo step. True when the document changed.
+    fn import_tokens(&mut self) -> bool {
+        let w = self.dialog_parent();
+        let Some(path) = files::pick_json(w.as_deref(), false, "") else { return false };
+        let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| rf_io::parse_tokens(&t).map_err(|e| e.to_string()));
+        let Tokens { collection: name, modes, variables: vars } = match parsed {
+            Ok(p) => p,
+            Err(e) => {
+                self.error_dialog(format!("Could not read {}:\n\n{e}", path.display()));
+                return false;
+            }
+        };
+        let stem = path.file_name().and_then(|n| n.to_str()).map(|n| n.split('.').next().unwrap_or(n)).unwrap_or("Tokens");
+        let name = name.unwrap_or_else(|| stem.to_string());
+        match self.input.editor.import_variables(&name, &modes, &vars) {
+            Ok(_) => {
+                self.input.notice = Some(format!("Imported {} variables into {name}", vars.len()));
+                true
+            }
+            Err(e) => {
+                self.error_dialog(format!("Could not import the variables:\n\n{e}"));
                 false
             }
         }

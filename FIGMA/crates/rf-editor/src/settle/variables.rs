@@ -14,8 +14,9 @@ use rf_model::{
     MAX_STROKE_LENGTH, MAX_TEXT_CHARS, MIN_FONT_SIZE,
 };
 
-use crate::variables::{mode_of, node_ids};
-use crate::{structure, Op, TextMeasure};
+use crate::styles::{matches, write as write_style};
+use crate::variables::{node_ids, resolve_for, style_value_for};
+use crate::{structure, Op, StyleSlot, TextMeasure};
 
 /// Sizes written from a variable are limited to this many units.
 const MAX_SIZE: f64 = 1_000_000.0;
@@ -55,24 +56,30 @@ fn touched(doc: &Document, ops: &[Op]) -> BTreeSet<NodeId> {
                 }
             }
             Op::Insert { nodes, .. } => todo.extend(nodes.iter().map(|n| n.id)),
-            Op::SetDocData { old, new } => all |= old.variables != new.variables,
+            Op::SetDocData { old, new } => all |= old.variables != new.variables || old.styles != new.styles,
             _ => {}
         }
     }
     if all {
-        todo.extend(node_ids(doc).into_iter().filter(|id| doc.get(*id).is_some_and(|n| !n.bindings.is_empty())));
+        todo.extend(node_ids(doc).into_iter().filter(|id| doc.get(*id).is_some_and(|n| !n.bindings.is_empty() || !n.style_refs.is_empty())));
     }
     todo
 }
 
-/// The node with its bound values written in, `None` when it has no bindings or already
-/// holds them.
+/// The node with its bound values written in (those of its styles' bound colours first), `None`
+/// when it has nothing bound or already holds the values.
 fn resolved(doc: &Document, id: NodeId, measure: Option<&TextMeasure>) -> Option<Node> {
-    let node = doc.get(id).filter(|n| !n.bindings.is_empty())?;
+    let node = doc.get(id).filter(|n| !n.bindings.is_empty() || !n.style_refs.is_empty())?;
     let mut new = node.clone();
+    for slot in [StyleSlot::Fill, StyleSlot::Stroke, StyleSlot::Effect] {
+        let Some(style) = slot.get(&node.style_refs).and_then(|s| doc.data().style(s)).filter(|s| !s.bindings.is_empty()) else { continue };
+        let value = style_value_for(doc, id, style);
+        if !matches(&new, slot, &value) {
+            write_style(&mut new, slot, &value, None);
+        }
+    }
     for (field, var) in &node.bindings {
-        let Some((collection, v)) = doc.data().variable(*var) else { continue };
-        let Some(value) = mode_of(doc, id, collection).and_then(|m| v.values.get(&m)) else { continue };
+        let Some(value) = resolve_for(doc, id, *var) else { continue };
         write(&mut new, *field, value);
     }
     if new == *node {

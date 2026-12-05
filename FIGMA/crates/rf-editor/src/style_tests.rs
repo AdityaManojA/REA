@@ -301,7 +301,7 @@ fn the_limit_on_styles_is_enforced() {
     let Fx { mut ed, a, .. } = fixture();
     for i in 0..rf_model::MAX_STYLES {
         let id = StyleId(ed.doc.alloc_id());
-        ed.doc.data_mut().styles.insert(id, rf_model::Style { id, name: format!("s{i}"), value: StyleValue::Paint(vec![red()]) });
+        ed.doc.data_mut().styles.insert(id, rf_model::Style { id, name: format!("s{i}"), value: StyleValue::Paint(vec![red()]), bindings: Default::default() });
     }
     assert_eq!(ed.create_style(a, StyleSlot::Fill, "one too many"), Err(StyleError::TooMany));
 }

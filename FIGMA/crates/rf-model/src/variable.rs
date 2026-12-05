@@ -6,14 +6,20 @@
 //! replaced by a bound variable's (binding a fill clears the node's fill style). The mode
 //! used for a node is its own `var_modes` entry for the collection, else the nearest
 //! ancestor's, else the collection's first mode. Deleting a variable keeps the last resolved
-//! values and drops the bindings. Aliases (a variable whose value is another variable) are
-//! deferred.
+//! values and drops the bindings.
+//!
+//! Aliases: a variable's value in a mode can point at another variable of the same type
+//! (`Variable::aliases`); `values` then holds the last resolved value, for readers that do not
+//! follow aliases. Chains resolve per layer (each variable in the layer's mode of its own
+//! collection); cycles are refused. Scopes (`Variable::scopes`) limit the properties a
+//! variable can be bound to; none = all. A `/` in a variable name groups it in the UI.
+//! A paint or effect style's solid colours can be bound too (`Style::bindings`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::paint::valid_color;
-use crate::{Color, NodeId, MAX_TEXT_CHARS};
+use crate::{Color, DocData, NodeId, MAX_TEXT_CHARS};
 
 /// A document holds at most this many collections.
 pub const MAX_COLLECTIONS: usize = 100;
@@ -94,6 +100,174 @@ pub struct Variable {
     pub kind: VarKind,
     #[serde(with = "crate::pairs")]
     pub values: BTreeMap<ModeId, VarValue>,
+    /// Modes whose value is another variable's (of the same kind); written as pairs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "crate::pairs")]
+    pub aliases: BTreeMap<ModeId, VariableId>,
+    /// What the variable may be bound to; empty = anything of its kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<VarScope>,
+}
+
+impl Variable {
+    /// True when the variable may be bound to `field`.
+    pub fn allows(&self, field: BindField) -> bool {
+        self.scopes.is_empty() || self.scopes.contains(&field.scope())
+    }
+
+    /// True when the variable may be used for the colours of paint (`Fill`) or effect
+    /// (`Effect`) styles.
+    pub fn allows_scope(&self, scope: VarScope) -> bool {
+        self.scopes.is_empty() || self.scopes.contains(&scope)
+    }
+}
+
+/// A group of properties a variable may be bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum VarScope {
+    /// Fill colours (also the colours of paint styles).
+    Fill,
+    Stroke,
+    /// Width and height.
+    Size,
+    /// Auto layout gap and padding.
+    Spacing,
+    CornerRadius,
+    Opacity,
+    StrokeWidth,
+    /// Font size and text content.
+    Text,
+    Visible,
+    /// Colours of effect styles.
+    Effect,
+}
+
+impl VarScope {
+    pub const ALL: [VarScope; 10] = [
+        VarScope::Fill,
+        VarScope::Stroke,
+        VarScope::Size,
+        VarScope::Spacing,
+        VarScope::CornerRadius,
+        VarScope::Opacity,
+        VarScope::StrokeWidth,
+        VarScope::Text,
+        VarScope::Visible,
+        VarScope::Effect,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            VarScope::Fill => "fill",
+            VarScope::Stroke => "stroke",
+            VarScope::Size => "size",
+            VarScope::Spacing => "spacing",
+            VarScope::CornerRadius => "corner_radius",
+            VarScope::Opacity => "opacity",
+            VarScope::StrokeWidth => "stroke_width",
+            VarScope::Text => "text",
+            VarScope::Visible => "visible",
+            VarScope::Effect => "effect",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<VarScope> {
+        VarScope::ALL.into_iter().find(|v| v.name() == s)
+    }
+}
+
+/// The group part of a variable's name ("Brand/Primary/500" is "Brand/Primary"), `""` when
+/// ungrouped, and the leaf.
+pub fn split_group(name: &str) -> (&str, &str) {
+    name.rsplit_once('/').unwrap_or(("", name))
+}
+
+/// A value of an imported variable (see `Editor::import_variables`): a value, or the name of
+/// another variable (`"group/name"`, or `"Collection/group/name"` for another collection).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportValue {
+    Value(VarValue),
+    Alias(String),
+}
+
+/// A variable to import: one value per mode of the import, in the modes' order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportVariable {
+    pub name: String,
+    pub kind: VarKind,
+    pub values: Vec<ImportValue>,
+    pub scopes: Vec<VarScope>,
+}
+
+impl DocData {
+    /// The value of `var` seen through aliases; `mode` picks the mode used in each
+    /// collection the chain passes through. `None` for a missing variable or mode, or a
+    /// chain that does not end (a cycle: files and commands never make one).
+    pub fn resolve_var(&self, var: VariableId, mode: &dyn Fn(&VariableCollection) -> Option<ModeId>) -> Option<&VarValue> {
+        let mut cur = var;
+        for _ in 0..=crate::MAX_VARIABLES {
+            let (c, v) = self.variable(cur)?;
+            let m = mode(c)?;
+            match v.aliases.get(&m) {
+                Some(next) => cur = *next,
+                None => return v.values.get(&m),
+            }
+        }
+        None
+    }
+
+    /// True when `from` is `target` or an alias chain from `from` (in any mode) reaches it.
+    pub fn alias_reaches(&self, from: VariableId, target: VariableId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![from];
+        while let Some(id) = stack.pop() {
+            if id == target {
+                return true;
+            }
+            if seen.insert(id) {
+                stack.extend(self.variable(id).into_iter().flat_map(|(_, v)| v.aliases.values().copied()));
+            }
+        }
+        false
+    }
+
+    /// Rewrites what is derived from variables: the stored value of every aliased mode (what
+    /// the chain gives, in the same mode where the target's collection has it, else its first)
+    /// and the colours of bound style values (in the variable's first mode).
+    pub fn refresh_derived(&mut self) {
+        let mut set = Vec::new();
+        for c in &self.variables {
+            for v in &c.variables {
+                for m in v.aliases.keys() {
+                    let pick = |t: &VariableCollection| Some(if t.has_mode(*m) { *m } else { t.modes.first()?.id });
+                    if let Some(val) = self.resolve_var(v.id, &pick).filter(|val| val.kind() == v.kind) {
+                        set.push((v.id, *m, val.clone()));
+                    }
+                }
+            }
+        }
+        for (id, m, val) in set {
+            if let Some(v) = self.variables.iter_mut().flat_map(|c| c.variables.iter_mut()).find(|v| v.id == id) {
+                v.values.insert(m, val);
+            }
+        }
+        let colors: Vec<(crate::StyleId, Vec<Color>)> = self
+            .styles
+            .values()
+            .map(|s| {
+                let first = |c: &VariableCollection| c.modes.first().map(|m| m.id);
+                let cols = s.bindings.values().map(|v| self.resolve_var(*v, &first).and_then(|x| if let VarValue::Color(c) = x { Some(*c) } else { None }));
+                (s.id, cols.map(|c| c.unwrap_or(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })).collect())
+            })
+            .collect();
+        for (id, cols) in colors {
+            if let Some(s) = self.styles.get_mut(&id) {
+                let keys: Vec<usize> = s.bindings.keys().copied().collect();
+                for (k, c) in keys.into_iter().zip(cols) {
+                    s.value.set_bound_color(k, c);
+                }
+            }
+        }
+    }
 }
 
 /// A collection of variables sharing a set of modes.
@@ -134,6 +308,7 @@ impl VariableCollection {
             && self.variables.iter().all(|v| {
                 name_ok(&v.name)
                     && v.values.len() == modes.len()
+                    && v.aliases.keys().all(|m| modes.contains(m))
                     && v.values.iter().all(|(m, val)| modes.contains(m) && val.kind() == v.kind && val.is_valid())
             })
     }
@@ -171,6 +346,21 @@ pub enum BindField {
 }
 
 impl BindField {
+    /// The scope a variable needs to be bound to the field.
+    pub fn scope(self) -> VarScope {
+        match self {
+            BindField::Fill(_) => VarScope::Fill,
+            BindField::Stroke(_) => VarScope::Stroke,
+            BindField::Width | BindField::Height => VarScope::Size,
+            BindField::Gap | BindField::Padding(_) => VarScope::Spacing,
+            BindField::CornerRadius => VarScope::CornerRadius,
+            BindField::Opacity => VarScope::Opacity,
+            BindField::StrokeWidth => VarScope::StrokeWidth,
+            BindField::FontSize | BindField::TextContent => VarScope::Text,
+            BindField::Visible => VarScope::Visible,
+        }
+    }
+
     /// The kind of variable the field takes.
     pub fn kind(self) -> VarKind {
         match self {
@@ -210,6 +400,8 @@ mod tests {
                 name: "bg".into(),
                 kind: VarKind::Color,
                 values: [(light, VarValue::Color(white)), (dark, VarValue::Color(black))].into(),
+                aliases: Default::default(),
+                scopes: Vec::new(),
             }],
         }
     }

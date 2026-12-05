@@ -91,7 +91,8 @@ pub use layout::{AutoLayout, CrossAlign, GridCell, LayoutDirection, LayoutItem, 
 pub use grid::{GridAlign, valid_grids, GridKind, LayoutGrid, MAX_GRID_CELL, MAX_LAYOUT_GRIDS, MIN_GRID_CELL};
 pub use style::{Style, StyleId, StyleKind, StyleRefs, StyleValue, TextStyleValue, MAX_STYLES, MAX_STYLE_NAME_CHARS};
 pub use variable::{
-    BindField, CollectionId, Mode, ModeId, PaddingSide, VarKind, VarValue, Variable, VariableCollection, VariableId, MAX_COLLECTIONS,
+    split_group, BindField, CollectionId, ImportValue, ImportVariable, Mode, ModeId, PaddingSide, VarKind, VarScope, VarValue, Variable,
+    VariableCollection, VariableId, MAX_COLLECTIONS,
     MAX_MODES, MAX_VARIABLES, MAX_VARIABLE_NAME_CHARS,
 };
 
@@ -1473,12 +1474,12 @@ mod tests {
         assert_eq!(fresh.seq, after.seq + 1, "nodes and other ids share one counter");
         let (sid, cid, mid, vid) = (StyleId(d.alloc_id()), CollectionId(d.alloc_id()), ModeId(d.alloc_id()), VariableId(d.alloc_id()));
         let red = Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
-        d.data_mut().styles.insert(sid, Style { id: sid, name: "Red".into(), value: StyleValue::Paint(vec![red]) });
+        d.data_mut().styles.insert(sid, Style { id: sid, name: "Red".into(), value: StyleValue::Paint(vec![red]), bindings: Default::default() });
         d.data_mut().variables.push(VariableCollection {
             id: cid,
             name: "Sizes".into(),
             modes: vec![Mode { id: mid, name: "Default".into() }],
-            variables: vec![Variable { id: vid, name: "gap".into(), kind: VarKind::Number, values: [(mid, VarValue::Number(8.0))].into() }],
+            variables: vec![Variable { id: vid, name: "gap".into(), kind: VarKind::Number, values: [(mid, VarValue::Number(8.0))].into(), aliases: Default::default(), scopes: Vec::new() }],
         });
         let n = d.get_mut(a).unwrap();
         n.layout = Some(AutoLayout { gap: 8.0, ..Default::default() });

@@ -10,7 +10,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{valid_effects, valid_grids, Effect, LayoutGrid, LineHeight, NodeId, Paint, RunStyle, TextCase, TextProps, MAX_PAINTS, MAX_SPACING};
+use std::collections::BTreeMap;
+
+use crate::{valid_effects, valid_grids, Color, Effect, LayoutGrid, LineHeight, NodeId, Paint, VariableId, RunStyle, TextCase, TextProps, MAX_PAINTS, MAX_SPACING};
 
 /// A document holds at most this many styles.
 pub const MAX_STYLES: usize = 1000;
@@ -109,6 +111,42 @@ impl StyleValue {
             StyleValue::Grid(g) => valid_grids(g),
         }
     }
+
+    /// The colour of solid paint (paint style) or shadow (effect style) `i`, when it has one.
+    pub fn color_at(&self, i: usize) -> Option<Color> {
+        match self {
+            StyleValue::Paint(p) => match p.get(i) {
+                Some(Paint::Solid(c)) => Some(*c),
+                _ => None,
+            },
+            StyleValue::Effect(e) => match e.get(i) {
+                Some(Effect::DropShadow { color, .. } | Effect::InnerShadow { color, .. }) => Some(*color),
+                _ => None,
+            },
+            StyleValue::Text(_) | StyleValue::Grid(_) => None,
+        }
+    }
+
+    /// Sets the colour `color_at(i)` reads; false when there is none.
+    pub fn set_bound_color(&mut self, i: usize, c: Color) -> bool {
+        match self {
+            StyleValue::Paint(p) => match p.get_mut(i) {
+                Some(Paint::Solid(x)) => {
+                    *x = c;
+                    true
+                }
+                _ => false,
+            },
+            StyleValue::Effect(e) => match e.get_mut(i) {
+                Some(Effect::DropShadow { color, .. } | Effect::InnerShadow { color, .. }) => {
+                    *color = c;
+                    true
+                }
+                _ => false,
+            },
+            StyleValue::Text(_) | StyleValue::Grid(_) => false,
+        }
+    }
 }
 
 /// A named style on the document.
@@ -117,13 +155,18 @@ pub struct Style {
     pub id: StyleId,
     pub name: String,
     pub value: StyleValue,
+    /// Colours bound to colour variables: paint or effect index to variable. The value holds
+    /// the colours in the variables' first modes; layers using the style get them in their
+    /// own mode. Written as pairs, only when used.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "crate::pairs")]
+    pub bindings: BTreeMap<usize, VariableId>,
 }
 
 impl Style {
     /// A name of 1..=`MAX_STYLE_NAME_CHARS` chars and a valid value.
     pub fn is_valid(&self) -> bool {
         let n = self.name.chars().count();
-        (1..=MAX_STYLE_NAME_CHARS).contains(&n) && self.value.is_valid()
+        (1..=MAX_STYLE_NAME_CHARS).contains(&n) && self.value.is_valid() && self.bindings.keys().all(|i| self.value.color_at(*i).is_some())
     }
 }
 
@@ -180,10 +223,10 @@ mod tests {
     fn values_validity_kinds_and_round_trip() {
         let red = Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
         let styles = [
-            Style { id: sid(5), name: "Brand/Red".into(), value: StyleValue::Paint(vec![red.clone()]) },
-            Style { id: sid(6), name: "Body".into(), value: StyleValue::Text(TextStyleValue::from_text(&TextProps::new("x", 14.0))) },
-            Style { id: sid(7), name: "Shadow".into(), value: StyleValue::Effect(vec![Effect::new(EffectKind::DropShadow)]) },
-            Style { id: sid(8), name: "Layout/Cols".into(), value: StyleValue::Grid(vec![LayoutGrid::tracks_of(crate::GridKind::Columns)]) },
+            Style { id: sid(5), name: "Brand/Red".into(), value: StyleValue::Paint(vec![red.clone()]), bindings: Default::default() },
+            Style { id: sid(6), name: "Body".into(), value: StyleValue::Text(TextStyleValue::from_text(&TextProps::new("x", 14.0))), bindings: Default::default() },
+            Style { id: sid(7), name: "Shadow".into(), value: StyleValue::Effect(vec![Effect::new(EffectKind::DropShadow)]), bindings: Default::default() },
+            Style { id: sid(8), name: "Layout/Cols".into(), value: StyleValue::Grid(vec![LayoutGrid::tracks_of(crate::GridKind::Columns)]), bindings: Default::default() },
         ];
         for s in &styles {
             assert!(s.is_valid(), "{s:?}");

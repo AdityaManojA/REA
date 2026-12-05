@@ -35,6 +35,8 @@ pub enum StyleEdit {
     SetValue { style: StyleId, value: StyleValue },
     /// Redefine the style from the first selected layer's current values.
     UpdateFromSelection(StyleId),
+    /// Bind the solid colour `index` to a colour variable (`None`: unbind).
+    BindColor { style: StyleId, index: usize, variable: Option<rf_model::VariableId> },
 }
 
 /// The selected layers that count (no page, no root).
@@ -85,6 +87,7 @@ impl StyleEdit {
             StyleEdit::Rename { style, name } => ed.rename_style(style, &name).is_ok(),
             StyleEdit::Delete(style) => ed.delete_style(style).is_ok(),
             StyleEdit::SetValue { style, value } => ed.update_style(style, value).is_ok(),
+            StyleEdit::BindColor { style, index, variable } => ed.bind_style_color(style, index, variable).is_ok(),
             StyleEdit::UpdateFromSelection(style) => {
                 let Some(kind) = ed.doc().data().style(style).map(|s| s.value.kind()) else { return false };
                 let nodes = selected(ed);
@@ -359,7 +362,7 @@ fn style_editor(ui: &mut Ui, m: &Model, s: &Style, key: &str, out: &mut Vec<Acti
             ui.data_mut(|d| d.remove_temp::<String>(name_key));
         }
         match &s.value {
-            StyleValue::Paint(paints) => paint_colours(ui, s, paints, key, out),
+            StyleValue::Paint(paints) => paint_colours(ui, m.editor.doc().data(), s, paints, key, out),
             StyleValue::Text(t) => text_size(ui, s, t, key, out),
             StyleValue::Effect(_) => {}
             StyleValue::Grid(grids) => {
@@ -384,7 +387,7 @@ fn style_editor(ui: &mut Ui, m: &Model, s: &Style, key: &str, out: &mut Vec<Acti
 }
 
 /// One colour button per solid paint; a change is committed when the pointer is released.
-fn paint_colours(ui: &mut Ui, s: &Style, paints: &[Paint], key: &str, out: &mut Vec<Action>) {
+fn paint_colours(ui: &mut Ui, data: &rf_model::DocData, s: &Style, paints: &[Paint], key: &str, out: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         for (i, p) in paints.iter().enumerate() {
             let Paint::Solid(c) = p.base() else { continue };
@@ -405,8 +408,55 @@ fn paint_colours(ui: &mut Ui, s: &Style, paints: &[Paint], key: &str, out: &mut 
                     out.push(Action::StyleEdit(StyleEdit::SetValue { style: s.id, value: StyleValue::Paint(new) }));
                 }
             }
+            bind_colour(ui, data, s, i, key, out);
         }
     });
+}
+
+/// A small menu beside a style colour: the colour variables to bind it to (those whose scopes
+/// allow fills), and Unbind. Shows the bound variable's name.
+fn bind_colour(ui: &mut Ui, data: &rf_model::DocData, s: &Style, i: usize, key: &str, out: &mut Vec<Action>) {
+    if s.value.color_at(i).is_none() {
+        return;
+    }
+    let bound = s.bindings.get(&i).copied();
+    let name = bound.and_then(|v| data.variable(v)).map(|(_, v)| v.name.as_str());
+    let colours = |c: &rf_model::VariableCollection| -> Vec<(rf_model::VariableId, String)> {
+        c.variables.iter().filter(|v| v.kind == rf_model::VarKind::Color && v.allows_scope(rf_model::VarScope::Fill)).map(|v| (v.id, v.name.clone())).collect()
+    };
+    if bound.is_none() && data.variables.iter().all(|c| colours(c).is_empty()) {
+        return;
+    }
+    let text = RichText::new(name.unwrap_or("Var")).small();
+    let text = if bound.is_some() { text.color(super::ACCENT) } else { text };
+    let menu = ui.menu_button(text, |ui| {
+        for c in &data.variables {
+            let list = colours(c);
+            if list.is_empty() {
+                continue;
+            }
+            ui.label(RichText::new(&c.name).color(TEXT_WEAK).small());
+            for (id, vname) in list {
+                let r = ui.selectable_label(bound == Some(id), &vname);
+                test_rect(ui, &format!("{key} bind item {i} {vname}"), r.rect);
+                if r.clicked() {
+                    out.push(Action::StyleEdit(StyleEdit::BindColor { style: s.id, index: i, variable: Some(id) }));
+                    ui.close();
+                }
+            }
+        }
+        if bound.is_some() {
+            ui.separator();
+            let r = ui.button("Unbind");
+            test_rect(ui, &format!("{key} unbind {i}"), r.rect);
+            if r.clicked() {
+                out.push(Action::StyleEdit(StyleEdit::BindColor { style: s.id, index: i, variable: None }));
+                ui.close();
+            }
+        }
+    });
+    test_rect(ui, &format!("{key} bind {i}"), menu.response.rect);
+    menu.response.on_hover_text("Bind this colour to a colour variable; layers show it in their own mode");
 }
 
 /// The font size of a text style, committed when the pointer is released (a drag) or the typed

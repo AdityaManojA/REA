@@ -327,7 +327,7 @@ impl Editor {
         let id = StyleId(self.doc.alloc_id());
         slot.set(&mut linked.style_refs, Some(id));
         let mut data = self.doc.data().clone();
-        data.styles.insert(id, Style { id, name, value });
+        data.styles.insert(id, Style { id, name, value, bindings: Default::default() });
         let mut ops = vec![self.replace_styles(data)];
         ops.extend(self.set_nodes(vec![linked]));
         self.commit_styles(ops);
@@ -346,7 +346,7 @@ impl Editor {
         check_value(&value)?;
         let id = StyleId(self.doc.alloc_id());
         let mut data = self.doc.data().clone();
-        data.styles.insert(id, Style { id, name, value });
+        data.styles.insert(id, Style { id, name, value, bindings: Default::default() });
         let op = self.replace_styles(data);
         self.commit_styles(vec![op]);
         Ok(id)
@@ -422,7 +422,10 @@ impl Editor {
         }
         let mut data = self.doc.data().clone();
         if let Some(s) = data.styles.get_mut(&id) {
-            s.value = value;
+            // A colour edited by hand is no longer the variable's.
+            let old = std::mem::replace(&mut s.value, value);
+            let new = &s.value;
+            s.bindings.retain(|i, _| old.color_at(*i) == new.color_at(*i));
         }
         let op = self.replace_styles(data);
         self.commit_styles(vec![op]);

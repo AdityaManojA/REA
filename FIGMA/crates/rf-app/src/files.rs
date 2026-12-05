@@ -99,6 +99,19 @@ pub fn pick_import(parent: Option<&Window>) -> Vec<PathBuf> {
     d.pick_files().unwrap_or_default()
 }
 
+/// A JSON file to read (`save: false`) or write.
+pub fn pick_json(parent: Option<&Window>, save: bool, file_name: &str) -> Option<PathBuf> {
+    let mut d = FileDialog::new().set_title(if save { "Export tokens" } else { "Import tokens" }).set_file_name(file_name).add_filter("JSON", &["json"]);
+    if let Some(w) = parent {
+        d = d.set_parent(w);
+    }
+    if save {
+        d.save_file().map(|p| with_default_extension(p, "json"))
+    } else {
+        d.pick_file()
+    }
+}
+
 /// A folder to export into.
 pub fn pick_folder(parent: Option<&Window>, title: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title(title);
@@ -122,6 +135,10 @@ pub enum IoCmd {
     ExportNode(rf_model::NodeId),
     /// Set how the selected layer's image fill `fill` (index) fits its box.
     ImageMode(usize, rf_model::ImageScaleMode),
+    /// Save a variable collection as JSON design tokens.
+    ExportTokens(rf_model::CollectionId),
+    /// Read JSON design tokens into a collection.
+    ImportTokens,
 }
 
 /// The keyboard shortcut for an `IoCmd`, if any.

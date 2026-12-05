@@ -9,8 +9,8 @@
 use std::fmt;
 
 use rf_model::{
-    BindField, CollectionId, Color, DocData, Document, Mode, ModeId, Node, NodeId, NodeKind, NodeProps, Paint, VarKind, VarValue, Variable,
-    VariableCollection, VariableId, MAX_COLLECTIONS, MAX_MODES, MAX_VARIABLES, MAX_VARIABLE_NAME_CHARS,
+    BindField, CollectionId, Color, DocData, Document, ImportValue, ImportVariable, Mode, ModeId, Node, NodeId, NodeKind, NodeProps,
+    Paint, StyleId, StyleValue, VarKind, VarScope, VarValue, Variable, VariableCollection, VariableId, MAX_COLLECTIONS, MAX_MODES, MAX_VARIABLES, MAX_VARIABLE_NAME_CHARS,
 };
 use rf_scene::is_page_or_root;
 
@@ -39,6 +39,14 @@ pub enum VariableError {
     InvalidValue,
     /// The node cannot have this property bound (why).
     NotBindable(&'static str),
+    /// The variable's scopes leave out this property.
+    OutOfScope(VarScope),
+    /// The alias would lead back to the variable itself.
+    AliasCycle,
+    /// An imported alias names no variable.
+    UnknownAlias(String),
+    /// The style has no solid colour at that index.
+    NotBindableColor,
 }
 
 impl fmt::Display for VariableError {
@@ -56,6 +64,10 @@ impl fmt::Display for VariableError {
             VariableError::TypeMismatch { expected, got } => write!(f, "expected a {expected:?} value, got {got:?}"),
             VariableError::InvalidValue => write!(f, "that value is not valid for a variable"),
             VariableError::NotBindable(why) => write!(f, "{why}"),
+            VariableError::OutOfScope(s) => write!(f, "the variable's scopes do not include {}", s.name()),
+            VariableError::AliasCycle => write!(f, "that alias would lead back to the variable itself"),
+            VariableError::UnknownAlias(n) => write!(f, "no variable named {n:?} to alias"),
+            VariableError::NotBindableColor => write!(f, "the style has no solid colour there"),
         }
     }
 }
@@ -85,6 +97,33 @@ pub fn mode_of(doc: &Document, node: NodeId, collection: &VariableCollection) ->
         cur = n.parent;
     }
     collection.modes.first().map(|m| m.id)
+}
+
+/// The value of `var` for layer `node`: its chain of aliases followed, each variable in the
+/// layer's mode of its own collection.
+pub(crate) fn resolve_for(doc: &Document, node: NodeId, var: VariableId) -> Option<&VarValue> {
+    doc.data().resolve_var(var, &|c| mode_of(doc, node, c))
+}
+
+/// The value of `style` as layer `node` shows it: bound colours taken in the layer's mode.
+pub(crate) fn style_value_for(doc: &Document, node: NodeId, style: &rf_model::Style) -> StyleValue {
+    let mut v = style.value.clone();
+    for (i, var) in &style.bindings {
+        if let Some(VarValue::Color(c)) = resolve_for(doc, node, *var) {
+            v.set_bound_color(*i, *c);
+        }
+    }
+    v
+}
+
+/// Drops aliases and style colour bindings that point at `vars` (their values stay).
+fn drop_links(data: &mut DocData, vars: &[VariableId]) {
+    for v in data.variables.iter_mut().flat_map(|c| c.variables.iter_mut()) {
+        v.aliases.retain(|_, t| !vars.contains(t));
+    }
+    for s in data.styles.values_mut() {
+        s.bindings.retain(|_, v| !vars.contains(v));
+    }
 }
 
 fn checked_name(name: &str) -> Result<String> {
@@ -153,6 +192,7 @@ impl Editor {
         let old = self.doc.data().clone();
         let mut new = old.clone();
         let out = f(&mut new, &self.doc)?;
+        new.refresh_derived();
         let mut ops = Vec::new();
         if new != old {
             let op = Op::SetDocData { old: Box::new(old), new: Box::new(new) };
@@ -216,6 +256,7 @@ impl Editor {
         self.commit_variables(
             |data, _| {
                 data.variables.retain(|c| c.id != id);
+                drop_links(data, &vars);
                 Ok(())
             },
             |n| {
@@ -242,6 +283,9 @@ impl Editor {
                 for v in &mut c.variables {
                     let value = v.values.get(&first).cloned().unwrap_or_else(|| default_value(v.kind));
                     v.values.insert(mode, value);
+                    if let Some(t) = v.aliases.get(&first).copied() {
+                        v.aliases.insert(mode, t);
+                    }
                 }
                 c.modes.push(Mode { id: mode, name });
                 Ok(())
@@ -281,6 +325,7 @@ impl Editor {
                 c.modes.retain(|m| m.id != mode);
                 for v in &mut c.variables {
                     v.values.remove(&mode);
+                    v.aliases.remove(&mode);
                 }
                 Ok(())
             },
@@ -312,7 +357,7 @@ impl Editor {
                     return Err(VariableError::DuplicateName);
                 }
                 let values = c.modes.iter().map(|m| (m.id, value.clone())).collect();
-                c.variables.push(Variable { id, name, kind, values });
+                c.variables.push(Variable { id, name, kind, values, aliases: Default::default(), scopes: Vec::new() });
                 Ok(())
             },
             |_| {},
@@ -352,6 +397,7 @@ impl Editor {
                     return Err(VariableError::TypeMismatch { expected: v.kind, got: value.kind() });
                 }
                 v.values.insert(mode, value);
+                v.aliases.remove(&mode);
                 Ok(())
             },
             |_| {},
@@ -365,10 +411,207 @@ impl Editor {
             |data, _| {
                 let c = data.variables.iter_mut().find(|c| c.variable(variable).is_some()).ok_or(VariableError::NoVariable)?;
                 c.variables.retain(|v| v.id != variable);
+                drop_links(data, &[variable]);
                 Ok(())
             },
             |n| n.bindings.retain(|_, v| *v != variable),
         )
+    }
+
+    /// Makes the variable's value in `mode` follow `target` (a variable of the same type, in
+    /// any collection; `None` gives it back its own value, the one last resolved). Refused
+    /// when the chain would come back to the variable. Bound properties follow in the step.
+    pub fn set_variable_alias(&mut self, variable: VariableId, mode: ModeId, target: Option<VariableId>) -> Result<()> {
+        self.commit_variables(
+            |data, _| {
+                if let Some(t) = target {
+                    let (_, tv) = data.variable(t).ok_or(VariableError::NoVariable)?;
+                    let (_, v) = data.variable(variable).ok_or(VariableError::NoVariable)?;
+                    if tv.kind != v.kind {
+                        return Err(VariableError::TypeMismatch { expected: v.kind, got: tv.kind });
+                    }
+                    if data.alias_reaches(t, variable) {
+                        return Err(VariableError::AliasCycle);
+                    }
+                }
+                let c = data.variables.iter_mut().find(|c| c.variable(variable).is_some()).ok_or(VariableError::NoVariable)?;
+                if !c.has_mode(mode) {
+                    return Err(VariableError::NoMode);
+                }
+                let v = c.variables.iter_mut().find(|v| v.id == variable).ok_or(VariableError::NoVariable)?;
+                match target {
+                    Some(t) => _ = v.aliases.insert(mode, t),
+                    None => _ = v.aliases.remove(&mode),
+                }
+                Ok(())
+            },
+            |_| {},
+        )
+    }
+
+    /// Limits what the variable can be bound to (empty: anything of its type). Existing
+    /// bindings stay.
+    pub fn set_variable_scopes(&mut self, variable: VariableId, scopes: &[VarScope]) -> Result<()> {
+        let mut scopes = scopes.to_vec();
+        scopes.sort();
+        scopes.dedup();
+        self.commit_variables(
+            |data, _| {
+                let c = data.variables.iter_mut().find(|c| c.variable(variable).is_some()).ok_or(VariableError::NoVariable)?;
+                c.variables.iter_mut().find(|v| v.id == variable).ok_or(VariableError::NoVariable)?.scopes = scopes;
+                Ok(())
+            },
+            |_| {},
+        )
+    }
+
+    /// Binds the solid colour at `index` of a paint style, or of a shadow of an effect style,
+    /// to a colour variable (`None` unbinds; the colour stays). Layers using the style show
+    /// the colour for their own mode.
+    pub fn bind_style_color(&mut self, style: StyleId, index: usize, variable: Option<VariableId>) -> Result<()> {
+        self.commit_variables(
+            |data, _| {
+                if let Some(var) = variable {
+                    let (_, v) = data.variable(var).ok_or(VariableError::NoVariable)?;
+                    if v.kind != VarKind::Color {
+                        return Err(VariableError::TypeMismatch { expected: VarKind::Color, got: v.kind });
+                    }
+                    let scope = match data.styles.get(&style).map(|s| &s.value) {
+                        Some(StyleValue::Effect(_)) => VarScope::Effect,
+                        _ => VarScope::Fill,
+                    };
+                    if !v.allows_scope(scope) {
+                        return Err(VariableError::OutOfScope(scope));
+                    }
+                }
+                let s = data.styles.get_mut(&style).ok_or(VariableError::NoVariable)?;
+                match variable {
+                    Some(var) if s.value.color_at(index).is_some() => _ = s.bindings.insert(index, var),
+                    Some(_) => return Err(VariableError::NotBindableColor),
+                    None => _ = s.bindings.remove(&index),
+                }
+                Ok(())
+            },
+            |_| {},
+        )
+    }
+
+    /// Imports `variables` (one value per entry of `modes`) into the collection named
+    /// `collection`, making it when missing. Modes are matched by name and added when new;
+    /// variables are matched by name (a value replaces the old one in every mode, the type
+    /// must agree) and created when new. Aliases name a variable by its name, or
+    /// `Collection/name`. One undo step; nothing changes when anything is refused. Returns
+    /// the collection.
+    pub fn import_variables(&mut self, collection: &str, modes: &[String], variables: &[ImportVariable]) -> Result<CollectionId> {
+        let name = checked_name(collection)?;
+        let mode_names: Vec<String> = modes.iter().map(|m| checked_name(m)).collect::<Result<_>>()?;
+        if mode_names.is_empty() || variables.iter().any(|v| v.values.len() != mode_names.len()) {
+            return Err(VariableError::InvalidValue);
+        }
+        let ids: Vec<NodeId> = (0..1 + mode_names.len() + variables.len()).map(|_| self.doc.alloc_id()).collect();
+        let out = self.commit_variables(
+            |data, _| {
+                let ci = match data.variables.iter().position(|c| c.name == name) {
+                    Some(i) => i,
+                    None => {
+                        if data.variables.len() >= MAX_COLLECTIONS {
+                            return Err(VariableError::Limit("the document has the most variable collections allowed"));
+                        }
+                        data.variables.push(VariableCollection { id: CollectionId(ids[0]), name: name.clone(), modes: Vec::new(), variables: Vec::new() });
+                        data.variables.len() - 1
+                    }
+                };
+                let mut next = ids[1..].iter();
+                let c = &mut data.variables[ci];
+                // The mode of each import column, adding the new ones.
+                let mut cols = Vec::new();
+                for n in &mode_names {
+                    let id = match c.modes.iter().find(|m| &m.name == n) {
+                        Some(m) => m.id,
+                        None if c.modes.len() >= MAX_MODES => return Err(VariableError::Limit("the collection has the most modes allowed")),
+                        None => {
+                            let id = ModeId(*next.next().expect("an id per mode"));
+                            let first = c.modes.first().map(|m| m.id);
+                            for v in &mut c.variables {
+                                let value = first.and_then(|f| v.values.get(&f).cloned()).unwrap_or_else(|| default_value(v.kind));
+                                v.values.insert(id, value);
+                            }
+                            c.modes.push(Mode { id, name: n.clone() });
+                            id
+                        }
+                    };
+                    cols.push(id);
+                }
+                let total: usize = data.variables.iter().map(|c| c.variables.len()).sum();
+                let c = &mut data.variables[ci];
+                let new_vars = variables.iter().filter(|iv| !c.variables.iter().any(|v| v.name == iv.name)).count();
+                if total + new_vars > MAX_VARIABLES {
+                    return Err(VariableError::Limit("the document has the most variables allowed"));
+                }
+                // Variables first (aliases need every target), then their values.
+                let mut ids_of = Vec::new();
+                for iv in variables {
+                    let name = checked_name(&iv.name)?;
+                    let id = match c.variables.iter().find(|v| v.name == name) {
+                        Some(v) if v.kind != iv.kind => return Err(VariableError::TypeMismatch { expected: v.kind, got: iv.kind }),
+                        Some(v) => v.id,
+                        None => {
+                            let id = VariableId(*next.next().expect("an id per variable"));
+                            let values = c.modes.iter().map(|m| (m.id, default_value(iv.kind))).collect();
+                            c.variables.push(Variable { id, name, kind: iv.kind, values, aliases: Default::default(), scopes: Vec::new() });
+                            id
+                        }
+                    };
+                    ids_of.push(id);
+                }
+                let find = |data: &DocData, n: &str| -> Option<VariableId> {
+                    let own = data.variables[ci].variables.iter().find(|v| v.name == n);
+                    let other = || {
+                        let (cn, vn) = n.split_once('/')?;
+                        data.variables.iter().find(|c| c.name == cn)?.variables.iter().find(|v| v.name == vn)
+                    };
+                    own.or_else(other).map(|v| v.id)
+                };
+                for (iv, id) in variables.iter().zip(&ids_of) {
+                    for (val, mode) in iv.values.iter().zip(&cols) {
+                        let upd = match val {
+                            ImportValue::Value(v) if v.kind() == iv.kind && v.is_valid() => (Some(v.clone()), None),
+                            ImportValue::Value(v) if v.kind() == iv.kind => return Err(VariableError::InvalidValue),
+                            ImportValue::Value(v) => return Err(VariableError::TypeMismatch { expected: iv.kind, got: v.kind() }),
+                            ImportValue::Alias(n) => {
+                                let t = find(data, n).ok_or_else(|| VariableError::UnknownAlias(n.clone()))?;
+                                let tk = data.variable(t).map(|(_, v)| v.kind);
+                                if tk != Some(iv.kind) {
+                                    return Err(VariableError::TypeMismatch { expected: iv.kind, got: tk.unwrap_or(iv.kind) });
+                                }
+                                if data.alias_reaches(t, *id) {
+                                    return Err(VariableError::AliasCycle);
+                                }
+                                (None, Some(t))
+                            }
+                        };
+                        let v = data.variables[ci].variables.iter_mut().find(|v| v.id == *id).expect("just made");
+                        match upd {
+                            (Some(val), _) => {
+                                v.values.insert(*mode, val);
+                                v.aliases.remove(mode);
+                            }
+                            (_, Some(t)) => _ = v.aliases.insert(*mode, t),
+                            _ => {}
+                        }
+                    }
+                    if !iv.scopes.is_empty() {
+                        let mut sc = iv.scopes.clone();
+                        sc.sort();
+                        sc.dedup();
+                        data.variables[ci].variables.iter_mut().find(|v| v.id == *id).expect("just made").scopes = sc;
+                    }
+                }
+                Ok(data.variables[ci].id)
+            },
+            |_| {},
+        )?;
+        Ok(out)
     }
 
     // ---- bindings and modes of layers ----
@@ -384,6 +627,9 @@ impl Editor {
         let (_, v) = self.doc.data().variable(variable).ok_or(VariableError::NoVariable)?;
         if v.kind != field.kind() {
             return Err(VariableError::TypeMismatch { expected: field.kind(), got: v.kind });
+        }
+        if !v.allows(field) {
+            return Err(VariableError::OutOfScope(field.scope()));
         }
         let mut ops = Vec::new();
         for id in ids {
