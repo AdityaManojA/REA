@@ -12,7 +12,8 @@ use rf_model::{
 /// wave-3 feature: effects, masks, constraints, style runs, guides, grids, export settings).
 const WAVE3_FILE: &str = include_str!("fixtures/wave3.rf");
 
-const NEW_KEYS: [&str; 10] = ["layout", "item", "style_refs", "link", "origin", "overrides", "bindings", "var_modes", "styles", "variables"];
+const NEW_KEYS: [&str; 12] =
+    ["layout", "item", "style_refs", "link", "origin", "overrides", "bindings", "var_modes", "styles", "variables", "aliases", "scopes"];
 
 #[test]
 fn files_written_before_wave_4_load_and_save_byte_identically() {
@@ -67,13 +68,13 @@ fn fx() -> Fx {
     let modes = [ModeId(doc.alloc_id()), ModeId(doc.alloc_id())];
     let var = VariableId(doc.alloc_id());
     let red = Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
-    doc.data_mut().styles.insert(style, Style { id: style, name: "Red".into(), value: StyleValue::Paint(vec![red]) });
+    doc.data_mut().styles.insert(style, Style { id: style, name: "Red".into(), value: StyleValue::Paint(vec![red]), bindings: Default::default() });
     let c = |v: f32| VarValue::Color(Color { r: v, g: v, b: v, a: 1.0 });
     doc.data_mut().variables.push(VariableCollection {
         id: col,
         name: "Theme".into(),
         modes: vec![Mode { id: modes[0], name: "Light".into() }, Mode { id: modes[1], name: "Dark".into() }],
-        variables: vec![Variable { id: var, name: "fg".into(), kind: VarKind::Color, values: [(modes[0], c(0.0)), (modes[1], c(1.0))].into() }],
+        variables: vec![Variable { id: var, name: "fg".into(), kind: VarKind::Color, values: [(modes[0], c(0.0)), (modes[1], c(1.0))].into(), aliases: Default::default(), scopes: Vec::new() }],
     });
     Fx { doc, f, r, style, col, modes, var }
 }
@@ -387,4 +388,79 @@ fn wave8_layout_data_round_trips_and_is_checked() {
     let mut bad = x.doc.clone();
     bad.get_mut(x.r).unwrap().item.cell = Some(GridCell { column: 0, row: 0, column_span: 0, row_span: 1 });
     invalid(&bad, "zero span");
+}
+
+#[test]
+fn aliases_scopes_and_style_bindings_round_trip_and_are_checked() {
+    let mut x = fx();
+    let other = VariableId(x.doc.alloc_id());
+    let c = |v: f32| VarValue::Color(Color { r: v, g: v, b: v, a: 1.0 });
+    let col = &mut x.doc.data_mut().variables[0];
+    col.variables.push(Variable {
+        id: other,
+        name: "brand/alias".into(),
+        kind: VarKind::Color,
+        values: [(x.modes[0], c(0.0)), (x.modes[1], c(1.0))].into(),
+        aliases: [(x.modes[1], x.var)].into(),
+        scopes: vec![rf_model::VarScope::Fill],
+    });
+    x.doc.data_mut().styles.get_mut(&x.style).unwrap().bindings.insert(0, x.var);
+    let text = document_to_string(&x.doc).unwrap();
+    assert!(text.contains("\"aliases\"") && text.contains("\"scopes\""));
+    let back = document_from_str(&text).unwrap();
+    assert_eq!(back, x.doc);
+    assert_eq!(document_to_string(&back).unwrap(), text);
+
+    let mut y = fx();
+    y.doc.data_mut().styles.get_mut(&y.style).unwrap().bindings.insert(2, y.var);
+    invalid(&y.doc, "a style colour that is not there");
+    let mut y = fx();
+    y.doc.data_mut().styles.get_mut(&y.style).unwrap().bindings.insert(0, VariableId(NodeId { session: 1, seq: 999 }));
+    invalid(&y.doc, "a style colour bound to a missing variable");
+    let mut y = fx();
+    let fg = y.var;
+    let col = &mut y.doc.data_mut().variables[0];
+    col.variables[0].aliases.insert(y.modes[0], fg);
+    invalid(&y.doc, "a variable that aliases itself");
+    let mut y = fx();
+    let (a, b) = (y.var, VariableId(y.doc.alloc_id()));
+    let col = &mut y.doc.data_mut().variables[0];
+    let mut twin = col.variables[0].clone();
+    (twin.id, twin.name) = (b, "b".into());
+    col.variables[0].aliases.insert(y.modes[0], b);
+    twin.aliases.insert(y.modes[1], a);
+    col.variables.push(twin);
+    invalid(&y.doc, "an alias cycle");
+    let mut y = fx();
+    let col = &mut y.doc.data_mut().variables[0];
+    let mut twin = col.variables[0].clone();
+    (twin.id, twin.name, twin.kind) = (VariableId(NodeId { session: 1, seq: 998 }), "n".into(), VarKind::Number);
+    twin.values = [(y.modes[0], VarValue::Number(1.0)), (y.modes[1], VarValue::Number(1.0))].into();
+    twin.aliases.insert(y.modes[0], y.var);
+    col.variables.push(twin);
+    invalid(&y.doc, "an alias to another type");
+}
+
+#[test]
+fn token_files_parse_with_types_groups_aliases_and_scopes() {
+    use rf_model::{ImportValue, VarScope};
+    let text = r##"{
+      "$extensions": {"rf": {"collection": "Theme", "modes": ["Light", "Dark"]}},
+      "Dark": {"$type": "color", "brand": {"base": {"$value": "#000"}, "alias": {"$value": "{brand.base}",
+         "$extensions": {"rf": {"scopes": ["fill", "stroke"]}}}}, "gap": {"$type": "dimension", "$value": "8px"}},
+      "Light": {"$type": "color", "brand": {"base": {"$value": "#FFFFFF80"}, "alias": {"$value": {"colorSpace": "srgb", "components": [1, 0, 0]}}},
+         "gap": {"$type": "number", "$value": 4}, "only-light": {"$type": "boolean", "$value": true}}
+    }"##;
+    let Tokens { collection: col, modes, variables: vars } = parse_tokens(text).unwrap();
+    assert_eq!((col.as_deref(), modes.as_slice()), (Some("Theme"), ["Light".to_string(), "Dark".to_string()].as_slice()));
+    let by = |n: &str| vars.iter().find(|v| v.name == n).unwrap();
+    let c = |r, g, b, a| ImportValue::Value(VarValue::Color(Color { r, g, b, a }));
+    assert_eq!(by("brand/base").values, [c(1.0, 1.0, 1.0, 128.0 / 255.0), c(0.0, 0.0, 0.0, 1.0)]);
+    assert_eq!(by("brand/alias").values, [c(1.0, 0.0, 0.0, 1.0), ImportValue::Alias("brand/base".into())]);
+    assert_eq!(by("brand/alias").scopes, [VarScope::Fill, VarScope::Stroke]);
+    assert_eq!(by("gap").values, [ImportValue::Value(VarValue::Number(4.0)), ImportValue::Value(VarValue::Number(8.0))]);
+    assert_eq!(by("only-light").values[1], ImportValue::Value(VarValue::Boolean(true)), "a mode without the token copies the first value");
+    for bad in ["[]", "{}", r#"{"A": {"x": {"$type": "shadow", "$value": 1}}}"#, r#"{"A": {"x": {"$type": "color", "$value": "red"}}}"#, "nope"] {
+        assert!(parse_tokens(bad).is_err(), "{bad}");
+    }
 }

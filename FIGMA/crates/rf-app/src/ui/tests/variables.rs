@@ -2,7 +2,7 @@
 //! input; every edit is applied the way the app does (`VariableEdit::apply`).
 
 use super::*;
-use rf_model::{BindField, Document, NewNode, NodeProps, Paint, VarKind, VarValue};
+use rf_model::{BindField, Document, NewNode, NodeProps, Paint, VarKind, VarScope, VarValue};
 
 use super::super::variables_panel::{self, VariableEdit};
 
@@ -303,4 +303,72 @@ fn a_frame_with_auto_layout_gets_gap_and_padding_bind_buttons() {
     for key in ["bind gap", "bind pad_l", "bind pad_t", "bind pad_r", "bind pad_b"] {
         assert!(rect_of(&ctx, key).is_some(), "{key}");
     }
+}
+
+#[test]
+fn the_alias_and_scope_menus_edit_one_variable_and_the_pickers_follow_the_scopes() {
+    let (mut ed, _, rect, _, col, [_, dark]) = themed();
+    let bg = data(&ed).variables[0].variables[0].id;
+    let w = data(&ed).variables[0].variables[1].id;
+    let accent = ed.create_variable(col, "brand/accent", VarKind::Color, Some(VarValue::Color(rgb(0.3)))).unwrap();
+    let ctx = ctx();
+    variables_panel::toggle(&ctx);
+    warm(&ed, &ctx);
+    // Alias: the second mode's menu lists the other colour variables, not the variable itself.
+    tall_click(&ed, &ctx, "var alias 0 1");
+    assert!(rect_of(&ctx, "var alias item 0 1 brand/accent").is_some() && rect_of(&ctx, "var alias item 0 1 w").is_none());
+    assert!(rect_of(&ctx, "var alias clear 0 1").is_none(), "nothing to clear yet");
+    let acts = tall_click(&ed, &ctx, "var alias item 0 1 brand/accent");
+    assert_eq!(acts, [Action::VariableEdit(VariableEdit::SetAlias { variable: bg, mode: dark, target: Some(accent) })]);
+    assert_eq!(apply(&mut ed, &acts), 1);
+    assert_eq!(data(&ed).variable(bg).unwrap().1.values[&dark], VarValue::Color(rgb(0.3)));
+    warm(&ed, &ctx);
+    // The accent may not follow bg any more (a cycle): its own menu leaves bg out.
+    tall_click(&ed, &ctx, "var alias 4 0");
+    assert!(rect_of(&ctx, "var alias item 4 0 bg").is_none());
+    let acts = tall_click(&ed, &ctx, "var alias 0 1");
+    assert!(acts.is_empty());
+    let acts = tall_click(&ed, &ctx, "var alias clear 0 1");
+    assert_eq!(acts, [Action::VariableEdit(VariableEdit::SetAlias { variable: bg, mode: dark, target: None })]);
+    assert_eq!(apply(&mut ed, &acts), 1);
+    // Scopes: turning one off from "All" leaves the others of the type on.
+    warm(&ed, &ctx);
+    tall_click(&ed, &ctx, "var scopes 1");
+    let acts = tall_click(&ed, &ctx, "var scope 1 opacity");
+    assert_eq!(apply(&mut ed, &acts), 1);
+    let scopes = &data(&ed).variable(w).unwrap().1.scopes;
+    assert_eq!(scopes.len(), 5);
+    assert!(!scopes.contains(&VarScope::Opacity));
+    // The bind menus list only variables whose scopes allow the property.
+    let gap = ed.create_variable(col, "gap", VarKind::Number, None).unwrap();
+    ed.set_variable_scopes(gap, &[VarScope::Spacing]).unwrap();
+    ed.select_ids(&[rect], false);
+    warm(&ed, &ctx);
+    tall_click(&ed, &ctx, "bind w");
+    assert!(rect_of(&ctx, "bind item w w").is_some(), "w is not limited");
+    assert!(rect_of(&ctx, "bind item w gap").is_none(), "gap is limited to spacing");
+}
+
+#[test]
+fn variables_with_a_group_prefix_sit_under_a_header_and_a_style_colour_binds() {
+    let (mut ed, _, rect, _, col, _) = themed();
+    ed.create_variable(col, "brand/accent", VarKind::Color, Some(VarValue::Color(rgb(0.3)))).unwrap();
+    let ctx = ctx();
+    variables_panel::toggle(&ctx);
+    warm(&ed, &ctx);
+    let y = |k: &str| rect_of(&ctx, k).unwrap_or_else(|| panic!("{k}")).center().y;
+    assert!(y("var name 0") < y("var name 4"), "ungrouped variables come first, the group after");
+    // A paint style's colour has a bind menu in the style editor.
+    ed.select_ids(&[rect], false);
+    let style = ed.create_style(rect, rf_editor::StyleSlot::Fill, "Surface").unwrap();
+    warm(&ed, &ctx);
+    tall_click(&ed, &ctx, "style Surface edit");
+    warm(&ed, &ctx);
+    tall_click(&ed, &ctx, "style Surface bind 0");
+    let bg = data(&ed).variables[0].variables[0].id;
+    assert!(rect_of(&ctx, "style Surface bind item 0 w").is_none(), "colour variables only");
+    let acts = tall_click(&ed, &ctx, "style Surface bind item 0 bg");
+    assert_eq!(acts, [Action::StyleEdit(crate::ui::styles_panel::StyleEdit::BindColor { style, index: 0, variable: Some(bg) })]);
+    assert!(matches!(&acts[0], Action::StyleEdit(e) if e.clone().apply(&mut ed)));
+    assert_eq!(data(&ed).style(style).unwrap().bindings.get(&0), Some(&bg));
 }

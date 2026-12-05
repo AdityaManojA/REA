@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use rf_model::{Document, NodeId, StyleId};
 
 use crate::styles::{all_ids, matches, write};
+use crate::variables::style_value_for;
 use crate::{set_node, Op, StyleSlot, TextMeasure};
 
 pub(super) fn apply(doc: &mut Document, measure: Option<&TextMeasure>, ops: &[Op]) -> Vec<Op> {
@@ -43,7 +44,7 @@ fn detach_edited(doc: &mut Document, ops: &[Op]) -> Vec<Op> {
         let old = n.style_refs;
         let mut new = old;
         for slot in StyleSlot::ALL {
-            let edited = slot.get(&old).and_then(|s| doc.data().style(s)).is_some_and(|s| !matches(n, slot, &s.value));
+            let edited = slot.get(&old).and_then(|s| doc.data().style(s)).is_some_and(|s| !matches(n, slot, &style_value_for(doc, id, s)));
             if edited {
                 slot.set(&mut new, None);
             }

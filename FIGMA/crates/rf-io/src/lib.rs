@@ -615,6 +615,8 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
 
 mod images;
 mod wave4;
+mod tokens;
+pub use tokens::{export_tokens, parse_tokens, Tokens};
 pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg, IMAGE_EXTENSIONS};
 mod svg_in;
 mod svg_effects;

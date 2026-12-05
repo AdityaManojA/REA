@@ -33,14 +33,14 @@ fn with_data(doc: &mut Document) -> (StyleId, CollectionId, [ModeId; 2], Variabl
     let modes = [ModeId(doc.alloc_id()), ModeId(doc.alloc_id())];
     let (fg, gap) = (VariableId(doc.alloc_id()), VariableId(doc.alloc_id()));
     let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-    doc.data_mut().styles.insert(s, Style { id: s, name: "Red".into(), value: StyleValue::Paint(vec![red()]) });
+    doc.data_mut().styles.insert(s, Style { id: s, name: "Red".into(), value: StyleValue::Paint(vec![red()]), bindings: Default::default() });
     doc.data_mut().variables.push(VariableCollection {
         id: c,
         name: "Theme".into(),
         modes: vec![Mode { id: modes[0], name: "Light".into() }, Mode { id: modes[1], name: "Dark".into() }],
         variables: vec![
-            Variable { id: fg, name: "fg".into(), kind: VarKind::Color, values: modes.iter().map(|m| (*m, VarValue::Color(black))).collect() },
-            Variable { id: gap, name: "gap".into(), kind: VarKind::Number, values: modes.iter().map(|m| (*m, VarValue::Number(8.0))).collect() },
+            Variable { id: fg, name: "fg".into(), kind: VarKind::Color, values: modes.iter().map(|m| (*m, VarValue::Color(black))).collect(), aliases: Default::default(), scopes: Vec::new() },
+            Variable { id: gap, name: "gap".into(), kind: VarKind::Number, values: modes.iter().map(|m| (*m, VarValue::Number(8.0))).collect(), aliases: Default::default(), scopes: Vec::new() },
         ],
     });
     (s, c, modes, fg, gap)
@@ -312,7 +312,7 @@ fn paste_into_another_document_imports_styles_and_variables_and_detaches_instanc
     let page = d.first_page();
     let _ = (frame(&mut d, page, 0.0), rect(&mut d, page, 0.0), rect(&mut d, page, 0.0));
     let taken = StyleId(fx.style.0);
-    d.data_mut().styles.insert(taken, Style { id: taken, name: "Other".into(), value: StyleValue::Effect(Vec::new()) });
+    d.data_mut().styles.insert(taken, Style { id: taken, name: "Other".into(), value: StyleValue::Effect(Vec::new()), bindings: Default::default() });
     let mut e = Editor::new(d);
     let before = e.doc().clone();
     let pasted = e.paste(&clip, Vec2::ZERO);

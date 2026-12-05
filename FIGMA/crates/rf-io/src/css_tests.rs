@@ -192,6 +192,8 @@ fn bound_fill_and_paint_style_become_custom_properties() {
             name: "Brand / Primary".into(),
             kind: VarKind::Color,
             values: [(mode, VarValue::Color(brand))].into(),
+            aliases: Default::default(),
+            scopes: Vec::new(),
         }],
     });
     let n = doc.get_mut(r).unwrap();
@@ -217,6 +219,7 @@ fn bound_fill_and_paint_style_become_custom_properties() {
             id: sid,
             name: "Surface".into(),
             value: StyleValue::Paint(vec![Paint::Solid(rgb(1.0, 1.0, 1.0))]),
+            bindings: Default::default(),
         },
     );
     let n = doc.get_mut(r).unwrap();
