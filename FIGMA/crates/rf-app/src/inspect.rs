@@ -24,6 +24,8 @@ pub enum InspectCmd {
     /// Write the single selected layer as HTML + CSS (index.html, styles.css, assets/) into
     /// a folder the user picks.
     ExportCode(CssUnit),
+    /// The same as a React function component with Tailwind classes (`<Name>.jsx`).
+    ExportReact(CssUnit),
     /// Save one asset of a layer into a folder the user picks.
     ExportAsset(NodeId, AssetKind),
     /// Replace a layer's annotations and dev links (one undo step).
@@ -162,7 +164,8 @@ impl App {
                 self.clipboard.set(text);
                 self.input.notice = Some("CSS copied".into());
             }
-            InspectCmd::ExportCode(unit) => self.export_code(unit),
+            InspectCmd::ExportCode(unit) => self.export_code(unit, false),
+            InspectCmd::ExportReact(unit) => self.export_code(unit, true),
             InspectCmd::ExportAsset(id, AssetKind::Settings) => {
                 return self.run_io(IoCmd::ExportNode(id))
             }
@@ -183,13 +186,14 @@ impl App {
     }
 
     /// Export code for the single selected layer into a folder the user picks.
-    fn export_code(&mut self, unit: CssUnit) {
+    fn export_code(&mut self, unit: CssUnit, react: bool) {
         let ed = &self.input.editor;
         let &[id] = ed.selection() else {
             self.input.notice = Some("Export code: select one frame or layer".into());
             return;
         };
-        let e = match rf_io::export_code(ed.doc(), id, unit) {
+        let export = if react { rf_io::export_react } else { rf_io::export_code };
+        let e = match export(ed.doc(), id, unit) {
             Ok(e) => e,
             Err(e) => return self.error_dialog(format!("Could not export code:\n\n{e}")),
         };
@@ -200,8 +204,8 @@ impl App {
         match rf_io::write_code_export(&e, &folder) {
             Ok(written) => {
                 let mut text = format!(
-                    "Exported index.html, styles.css and {} assets to {}",
-                    written.len() - 2,
+                    "Exported {} files to {}",
+                    written.len(),
                     folder.display()
                 );
                 if !e.notes.is_empty() {

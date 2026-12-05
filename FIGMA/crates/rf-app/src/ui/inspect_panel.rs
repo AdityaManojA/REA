@@ -520,6 +520,13 @@ fn css_section(ui: &mut Ui, doc: &Document, n: &Node, st: &mut State, out: &mut 
     if r.clicked() {
         out.push(Action::Inspect(InspectCmd::ExportCode(unit)));
     }
+    let r = ui.button("Export React + Tailwind…").on_hover_text(
+        "This layer as a React component with Tailwind classes: <Name>.jsx and its assets, into a folder",
+    );
+    test_rect(ui, "inspect export react", r.rect);
+    if r.clicked() {
+        out.push(Action::Inspect(InspectCmd::ExportReact(unit)));
+    }
 }
 
 /// Annotations: listed, edited in place, removed, added with optional property callouts.
@@ -641,12 +648,18 @@ fn annotations_section(ui: &mut Ui, n: &Node, st: &mut State, out: &mut Vec<Acti
     }
 }
 
-/// Dev links: listed (selectable URL, never opened or fetched by rf), removed, added.
+/// Dev links: listed (click the title to open it in the browser), removed, added.
 fn links_section(ui: &mut Ui, n: &Node, st: &mut State, out: &mut Vec<Action>) {
     heading(ui, "Dev links");
     for (i, l) in n.handoff.links.iter().enumerate() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(l.label()).strong());
+            let r = ui
+                .link(RichText::new(l.label()).strong())
+                .on_hover_text(format!("Open {}", l.url));
+            test_rect(ui, &format!("inspect link open {i}"), r.rect);
+            if r.clicked() {
+                crate::files::open_url(&l.url);
+            }
             if !l.title.is_empty() {
                 ui.add(egui::Label::new(weak(&l.url)).selectable(true));
             }
@@ -919,6 +932,10 @@ mod tests {
         assert_eq!(
             click(&ctx, &m, "inspect export code"),
             vec![Action::Inspect(InspectCmd::ExportCode(CssUnit::Px))]
+        );
+        assert_eq!(
+            click(&ctx, &m, "inspect export react"),
+            vec![Action::Inspect(InspectCmd::ExportReact(CssUnit::Px))]
         );
     }
 }

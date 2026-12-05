@@ -225,3 +225,42 @@ fn handoff_data_is_saved_and_old_files_are_unchanged() {
         "invalid dev links are refused on load"
     );
 }
+
+#[test]
+fn a_frame_exports_as_a_react_component_with_tailwind_classes() {
+    let (doc, f) = screen();
+    let e = export_react(&doc, f, CssUnit::Px).unwrap();
+    let jsx = &e.html;
+    assert_eq!(e.main_file, "HomeScreen.jsx");
+    assert!(jsx.contains("export default function HomeScreen() {\n  return (\n    <div className=\""), "{jsx}");
+    assert!(jsx.contains("w-[320px]") && jsx.contains("h-[200px]"), "{jsx}");
+    // The auto-layout row is flex with an exact gap and padding.
+    let row = jsx.lines().find(|l| l.contains("flex-row")).expect("row");
+    assert!(row.contains(" flex ") && row.contains("gap-[8px]") && row.contains("p-[12px]"), "{row}");
+    // Text is escaped for JSX; images are self-closing; no stylesheet or class attribute.
+    assert!(jsx.contains(">Fish &amp; &lt;chips&gt;</p>"), "{jsx}");
+    assert!(jsx.contains("<img className=\"") && jsx.contains(" />"), "{jsx}");
+    assert!(!jsx.contains("class=\"") && !jsx.contains("<link"), "{jsx}");
+    assert!(jsx.contains("[background:"), "fills fall back to arbitrary properties: {jsx}");
+    assert!(e.css.is_empty() && e.assets.iter().any(|a| a.0 == "assets/icon.svg"));
+    let dir = std::env::temp_dir().join(format!("rf-react-{}", std::process::id()));
+    let files = write_code_export(&e, &dir).unwrap();
+    assert!(files.iter().any(|p| p.ends_with("HomeScreen.jsx")));
+    assert!(!dir.join("styles.css").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tailwind_maps_grid_tracks_and_escapes_values() {
+    use crate::react_out::{component_name, tailwind};
+    let d = |p: &str, v: &str| Decl { prop: p.into(), value: v.into() };
+    let t = tailwind(&[
+        d("display", "grid"),
+        d("grid-template-columns", "1fr 120px"),
+        d("font-family", "\"Open_Sans\", sans-serif"),
+        d("", "a comment"),
+    ]);
+    assert_eq!(t, "grid grid-cols-[1fr_120px] [font-family:'Open\\_Sans',_sans-serif]");
+    assert_eq!(component_name("3d card!"), "N3dCard");
+    assert_eq!(component_name("!!"), "Component");
+}

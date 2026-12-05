@@ -154,6 +154,39 @@ fn message(parent: Option<&Window>, level: MessageLevel, text: &str, buttons: Me
     d.show()
 }
 
+/// True for an address safe to hand to the system: an http(s) link (as `rf_model::valid_url`)
+/// or a `mailto:` address, without spaces or control characters.
+pub fn openable_url(url: &str) -> bool {
+    if let Some(rest) = url.strip_prefix("mailto:") {
+        return !rest.is_empty()
+            && url.chars().count() <= rf_model::MAX_URL_CHARS
+            && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    }
+    rf_model::valid_url(url)
+}
+
+/// Opens `url` in the default browser or mail app (http, https or mailto only; false when
+/// refused). The URL is passed as one argument to the system opener, never through a shell.
+pub fn open_url(url: &str) -> bool {
+    if !openable_url(url) {
+        return false;
+    }
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        let mut cmd = if cfg!(target_os = "windows") {
+            let mut c = std::process::Command::new("rundll32");
+            c.arg("url.dll,FileProtocolHandler");
+            c
+        } else if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else {
+            std::process::Command::new("xdg-open")
+        };
+        let _ = cmd.arg(url).status();
+    });
+    true
+}
+
 pub fn show_error(parent: Option<&Window>, text: &str) {
     message(parent, MessageLevel::Error, text, MessageButtons::Ok);
 }
@@ -178,6 +211,17 @@ pub fn confirm_unsaved(parent: Option<&Window>, name: &str) -> Unsaved {
 mod tests {
     use super::*;
     use rf_scene::{is_artboard, world_bounds};
+
+    #[test]
+    fn only_http_https_and_mailto_addresses_are_opened() {
+        for ok in ["https://example.com/a?b=1", "http://localhost:3000", "mailto:dev@example.com"] {
+            assert!(openable_url(ok), "{ok}");
+        }
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "ftp://x.org", "https://", "mailto:", "https://a b.com", "-oProxy", ""] {
+            assert!(!openable_url(bad), "{bad}");
+            assert!(!open_url(bad));
+        }
+    }
 
     #[test]
     fn new_document_is_one_white_800_by_600_artboard_and_saves() {
