@@ -154,6 +154,18 @@ pub fn hit_all_in(doc: &Document, page: NodeId, world_point: Point, tolerance: f
     draw_order_in(doc, page).into_iter().rev().filter(|id| hits(doc, *id, world_point, tolerance)).collect()
 }
 
+/// True when `world_point` is inside the outline of `id` where its fills are drawn (strokes
+/// and lines not counted; clipping and masks applied).
+pub fn fill_covers(doc: &Document, id: NodeId, world_point: Point) -> bool {
+    let (Some(node), Some(world)) = (doc.get(id), world_transform(doc, id)) else { return false };
+    let det = world.determinant();
+    !matches!(node.props, NodeProps::Line)
+        && det.is_finite()
+        && det.abs() >= 1e-12
+        && !clipped_out(doc, id, world_point)
+        && local_path(node).contains(world.inverse() * world_point)
+}
+
 /// True when a click at `world_point` lands on layer `id` itself.
 fn hits(doc: &Document, id: NodeId, world_point: Point, tolerance: f64) -> bool {
     let Some(node) = doc.get(id) else { return false };

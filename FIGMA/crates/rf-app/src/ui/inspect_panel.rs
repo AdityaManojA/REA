@@ -128,6 +128,22 @@ fn ready_list(ui: &mut Ui, doc: &Document, page: NodeId, out: &mut Vec<Action>) 
     }
 }
 
+/// WCAG contrast of a text layer against what is behind it.
+fn contrast_section(ui: &mut Ui, doc: &Document, id: NodeId) {
+    heading(ui, "Contrast");
+    let Some(c) = crate::contrast::of_text(doc, id) else {
+        ui.label(weak("Cannot be judged: an image behind, or no single text colour."));
+        return;
+    };
+    let verdict = |ok| if ok { "pass" } else { "fail" };
+    // Cut, not rounded: 4.497 must not read as 4.50 and fail.
+    let shown = (c.ratio * 100.0).floor() / 100.0;
+    let r = ui.label(format!("{shown:.2} : 1   AA {}   AAA {}", verdict(c.aa()), verdict(c.aaa())));
+    test_rect(ui, "inspect contrast", r.rect);
+    let size = if c.large { "Large text: AA needs 3, AAA 4.5" } else { "Normal text: AA needs 4.5, AAA 7" };
+    ui.label(weak(size).small());
+}
+
 fn node_sections(ui: &mut Ui, doc: &Document, n: &Node, st: &mut State, out: &mut Vec<Action>) {
     let names = CssNames::new(doc);
     ui.add_space(4.0);
@@ -137,6 +153,7 @@ fn node_sections(ui: &mut Ui, doc: &Document, n: &Node, st: &mut State, out: &mu
     layout_section(ui, doc, n);
     colours_section(ui, doc, n, &names, st);
     if let NodeProps::Text(t) = &n.props {
+        contrast_section(ui, doc, n.id);
         heading(ui, "Typography");
         egui::Grid::new("rf-inspect-type")
             .num_columns(2)
