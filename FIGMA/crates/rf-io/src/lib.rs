@@ -175,10 +175,15 @@ fn load_with_limit(path: &Path, limit: u64) -> Result<Document, IoError> {
     document_from_str(&text)
 }
 
-/// Writes `bytes` to a temp file beside `path`, flushes to disk, then renames over `path`.
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
+/// Crash-safe write: `bytes` go to a temp file beside `path`, are flushed to disk, then the
+/// temp file is renamed over `path`, so `path` holds the old content or the new, never part of
+/// either. A symlink stays a link (its target is replaced) and the file keeps its permissions.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+    // Fails for a file that does not exist yet: the path is then used as given.
+    let resolved = if path.is_symlink() { std::fs::canonicalize(path).ok() } else { None };
+    let path = resolved.as_deref().unwrap_or(path);
     let name = path
         .file_name()
         .ok_or_else(|| IoError::Invalid("path has no file name".into()))?;
@@ -192,16 +197,42 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
     let result = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.flush()?;
+        if let Ok(old) = std::fs::metadata(path) {
+            // A read-only target keeps the temp file writable so the rename below reports it.
+            if !old.permissions().readonly() {
+                f.set_permissions(old.permissions())?;
+            }
+        }
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        rename_over(&tmp, path)?;
+        // Make the rename itself durable. Windows cannot open a folder like this.
+        #[cfg(unix)]
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+        }
+        Ok(())
     })();
     if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
         return Err(IoError::Io(e));
     }
     Ok(())
+}
+
+/// `rename`, which replaces an existing file on every platform. On Windows a virus scanner or
+/// indexer can hold the target open for a moment, so a refusal is retried briefly.
+fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            r => return r,
+        }
+    }
 }
 
 fn bad(msg: impl Into<String>) -> IoError {

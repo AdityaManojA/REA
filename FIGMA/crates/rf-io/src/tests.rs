@@ -78,6 +78,23 @@ fn round_trip_file_and_atomic_cleanup() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn saving_keeps_links_and_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp_path("links");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (real, link) = (dir.join("real.rf"), dir.join("link.rf"));
+    save_document(&sample(), &real).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    atomic_write(&link, b"new").unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&real).unwrap(), b"new");
+    assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn bad_json_and_header() {
     assert!(matches!(document_from_str("{not json"), Err(IoError::Parse(_))));
