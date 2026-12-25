@@ -38,7 +38,7 @@ const CURATED: [&str; 23] = [
 
 /// Never offered: file writes and reads (the assistant never touches files), and undo/redo
 /// (it would undo the user's own steps; the user undoes the assistant with Ctrl+Z).
-const NEVER: [&str; 7] = [
+const NEVER: [&str; 8] = [
     "save",
     "export",
     "export_png",
@@ -46,6 +46,7 @@ const NEVER: [&str; 7] = [
     "import_svg",
     "undo_redo",
     "prototype_record",
+    "library_link",
 ];
 
 /// The tools offered to the model: the curated set, or (`all`) every live tool but `NEVER`.
