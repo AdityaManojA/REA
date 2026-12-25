@@ -145,50 +145,59 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
 /// [`hit_test`] among the layers of `page` only. The page and the root are never returned.
 pub fn hit_test_in(doc: &Document, page: NodeId, world_point: Point, tolerance: f64) -> Option<NodeId> {
     let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
-    for id in draw_order_in(doc, page).into_iter().rev() {
-        let Some(node) = doc.get(id) else { continue };
-        if node.locked || node.kind == NodeKind::Group && node.fills.is_empty() && node.strokes.is_empty() {
-            continue;
-        }
-        if clipped_out(doc, id, world_point) {
-            continue;
-        }
-        let Some(world) = world_transform(doc, id) else { continue };
-        let det = world.determinant();
-        if !det.is_finite() || det.abs() < 1e-12 {
-            continue;
-        }
-        let p = world.inverse() * world_point;
-        let path = local_path(node);
-        let is_line = matches!(node.props, NodeProps::Line);
-        let artboard = is_artboard(doc, id);
-        // Hidden fills do not count; layer opacity does not matter.
-        let filled = node.fills.iter().any(|f| f.visible()) || matches!(node.props, NodeProps::Text(_));
+    draw_order_in(doc, page).into_iter().rev().find(|id| hits(doc, *id, world_point, tolerance))
+}
 
-        if !is_line && !artboard && filled && path.contains(p) {
-            return Some(id);
-        }
-        // Distance is measured in local space; convert the world tolerance to it.
-        let slack = tolerance / det.abs().sqrt();
-        // Cheap reject before stroking: no stroke reaches further than this from the box.
-        // (Arrowheads reach 3 widths + 6, miter spikes `miter_limit` widths.)
-        let far = node.strokes.iter().map(|s| s.width.max(s.sides.map_or(0.0, |d| d.max())) * s.miter_limit.max(4.0) + 6.0).fold(0.0_f64, f64::max);
-        let near_box = path.bounding_box().inflate(far + slack, far + slack).contains(p);
-        if near_box && node.strokes.iter().any(|s| stroke_contains(node, s, p, slack)) {
-            return Some(id);
-        }
-        if is_line || artboard || !node.strokes.is_empty() {
-            let reach = slack;
-            let dist_sq = path
-                .segments()
-                .map(|s| s.nearest(p, NEAREST_ACCURACY).distance_sq)
-                .fold(f64::INFINITY, f64::min);
-            if dist_sq <= reach * reach {
-                return Some(id);
-            }
+/// Every layer of `page` that [`hit_test_in`] could return at `world_point`, front-most first.
+pub fn hit_all_in(doc: &Document, page: NodeId, world_point: Point, tolerance: f64) -> Vec<NodeId> {
+    let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
+    draw_order_in(doc, page).into_iter().rev().filter(|id| hits(doc, *id, world_point, tolerance)).collect()
+}
+
+/// True when a click at `world_point` lands on layer `id` itself.
+fn hits(doc: &Document, id: NodeId, world_point: Point, tolerance: f64) -> bool {
+    let Some(node) = doc.get(id) else { return false };
+    if node.locked || node.kind == NodeKind::Group && node.fills.is_empty() && node.strokes.is_empty() {
+        return false;
+    }
+    if clipped_out(doc, id, world_point) {
+        return false;
+    }
+    let Some(world) = world_transform(doc, id) else { return false };
+    let det = world.determinant();
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return false;
+    }
+    let p = world.inverse() * world_point;
+    let path = local_path(node);
+    let is_line = matches!(node.props, NodeProps::Line);
+    let artboard = is_artboard(doc, id);
+    // Hidden fills do not count; layer opacity does not matter.
+    let filled = node.fills.iter().any(|f| f.visible()) || matches!(node.props, NodeProps::Text(_));
+
+    if !is_line && !artboard && filled && path.contains(p) {
+        return true;
+    }
+    // Distance is measured in local space; convert the world tolerance to it.
+    let slack = tolerance / det.abs().sqrt();
+    // Cheap reject before stroking: no stroke reaches further than this from the box.
+    // (Arrowheads reach 3 widths + 6, miter spikes `miter_limit` widths.)
+    let far = node.strokes.iter().map(|s| s.width.max(s.sides.map_or(0.0, |d| d.max())) * s.miter_limit.max(4.0) + 6.0).fold(0.0_f64, f64::max);
+    let near_box = path.bounding_box().inflate(far + slack, far + slack).contains(p);
+    if near_box && node.strokes.iter().any(|s| stroke_contains(node, s, p, slack)) {
+        return true;
+    }
+    if is_line || artboard || !node.strokes.is_empty() {
+        let reach = slack;
+        let dist_sq = path
+            .segments()
+            .map(|s| s.nearest(p, NEAREST_ACCURACY).distance_sq)
+            .fold(f64::INFINITY, f64::min);
+        if dist_sq <= reach * reach {
+            return true;
         }
     }
-    None
+    false
 }
 
 /// True when `node` clips its children to its outline: a frame with `clips_content`.

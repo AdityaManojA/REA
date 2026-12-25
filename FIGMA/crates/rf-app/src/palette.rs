@@ -122,6 +122,7 @@ pub fn commands() -> Vec<Command> {
         c("arrange.backward", "Send backward", "Ctrl+[", Selection, edit(EditCmd::Order(ZOrder::Backward))),
         c("arrange.back", "Send to back", "[", Selection, edit(EditCmd::Order(ZOrder::Back))),
         c("arrange.flip_h", "Flip horizontal", "Shift+H", Selection, edit(EditCmd::Flip(Axis::Horizontal))),
+        c("arrange.origin", "Rotation origin (show or hide)", "", Selection, edit(EditCmd::RotationOrigin)),
         c("arrange.flip_v", "Flip vertical", "Shift+V", Selection, edit(EditCmd::Flip(Axis::Vertical))),
         c("shape.union", "Union selection", "Ctrl+Alt+U", Two, edit(EditCmd::Boolean(BoolOp::Union))),
         c("shape.subtract", "Subtract selection", "", Two, edit(EditCmd::Boolean(BoolOp::Subtract))),

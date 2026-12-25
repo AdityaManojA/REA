@@ -8,7 +8,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use crate::palette::PanelAction;
 use crate::ui::{colour_picker, PageCmd};
-use crate::{files, find, palette, recovery, shortcuts, snapshots, App};
+use crate::{files, find, palette, recovery, select_menu, shortcuts, snapshots, App};
 
 /// Where auto-save copies go: `recovery` in rf's per-user folder.
 pub(crate) fn recovery_dir() -> Option<PathBuf> {
@@ -18,6 +18,15 @@ pub(crate) fn recovery_dir() -> Option<PathBuf> {
 }
 
 impl App {
+    /// Right click on the canvas: the menu of every layer under the pointer.
+    pub(crate) fn open_select_menu(&mut self) -> bool {
+        let Some(ctx) = self.gui.as_ref().map(|g| g.ctx().clone()) else { return false };
+        let at = self.input.cursor();
+        let ids = self.input.layers_at(at);
+        select_menu::open(&ctx, egui::pos2(at.x as f32, at.y as f32), ids);
+        true
+    }
+
     /// While the eyedropper waits: a left click on the canvas reads the colour there, Esc or
     /// a click elsewhere gives up. `Some(redraw)` when the event was the eyedropper's.
     pub(crate) fn eyedropper_event(&mut self, event: &WindowEvent) -> Option<bool> {

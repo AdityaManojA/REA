@@ -33,6 +33,7 @@ mod props;
 mod recovery;
 mod snapshots;
 mod rulers;
+mod select_menu;
 mod shortcuts;
 mod text;
 mod ui;
@@ -635,6 +636,9 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             return;
         }
         let changed = match event {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                self.route(Routed::PointerDown) && self.open_select_menu()
+            }
             WindowEvent::CloseRequested => {
                 if self.confirm_discard() {
                     event_loop.exit();

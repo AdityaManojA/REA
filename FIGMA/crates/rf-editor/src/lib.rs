@@ -418,6 +418,8 @@ struct Step {
 enum DragKind {
     Move,
     Resize(Handle),
+    /// Turning about this world point (`rotate_drag`).
+    Rotate(Point),
 }
 
 struct DragTarget {
@@ -747,6 +749,29 @@ impl Editor {
         self.begin(DragKind::Resize(handle));
     }
 
+    /// Starts turning the selection about the world point `centre`.
+    pub fn begin_rotate(&mut self, centre: Point) {
+        if centre.x.is_finite() && centre.y.is_finite() {
+            self.begin(DragKind::Rotate(centre));
+        }
+    }
+
+    /// Turns a rotate drag to `degrees` clockwise from where it started. Sizes are kept.
+    pub fn rotate_drag(&mut self, degrees: f64) {
+        let Some(drag) = self.drag.as_ref() else { return };
+        let DragKind::Rotate(centre) = drag.kind else { return };
+        if !degrees.is_finite() {
+            return;
+        }
+        let c = centre.to_vec2();
+        let turn = Affine::translate(c) * Affine::rotate(degrees.to_radians()) * Affine::translate(-c);
+        for t in &drag.targets {
+            let (transform, size) = t.orig;
+            let new = t.parent_world.inverse() * turn * t.parent_world * transform;
+            set_geometry(&mut self.doc, t.id, (new, size));
+        }
+    }
+
     fn begin(&mut self, kind: DragKind) {
         if self.busy() {
             return;
@@ -795,6 +820,8 @@ impl Editor {
         }
         let (resize, vertical) = match drag.kind {
             DragKind::Move => (None, false),
+            // Turned by `rotate_drag`, not by a distance.
+            DragKind::Rotate(_) => return,
             DragKind::Resize(h) => (Some(resize_affine(h, drag.bounds, delta, opts)), !matches!(h, Handle::Left | Handle::Right)),
         };
         let mut modes = Vec::new();

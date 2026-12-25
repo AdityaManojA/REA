@@ -268,6 +268,7 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
             .show(ui, |ui| crate::assistant_panel::show(ui, chat, m.editor, &mut out));
     }
     crate::palette::show(ui.ctx(), m.editor, &mut out);
+    crate::select_menu::show(ui.ctx(), m.editor, &mut out);
     crate::find::show(ui.ctx(), m.editor, &mut out);
     crate::snapshots::show(ui.ctx(), &mut out);
     crate::shortcuts::show(ui.ctx(), &mut out);

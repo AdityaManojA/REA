@@ -17,6 +17,7 @@ mod inspect;
 pub use inspect::READ_ONLY;
 mod prototype;
 pub use prototype::Pick;
+mod rotate;
 mod spacing;
 pub use text_input::{ImeIn, TextKey};
 
@@ -165,6 +166,8 @@ pub enum EditCmd {
     Mask,
     Flatten,
     OutlineStroke,
+    /// Show or hide the rotation origin handle.
+    RotationOrigin,
     /// The selection becomes a main component (`components_panel`).
     CreateComponent,
     /// The selected instances become plain frames.
@@ -206,6 +209,7 @@ pub fn edit_command(key: KeyIn, mods: Mods) -> Option<EditCmd> {
         ('m', true, false, true) => EditCmd::Mask,
         ('e', true, false, false) => EditCmd::Flatten,
         ('o', true, true, false) => EditCmd::OutlineStroke,
+        ('o', false, true, false) => EditCmd::RotationOrigin,
         ('k', true, false, true) => EditCmd::CreateComponent,
         ('b', true, false, true) => EditCmd::Detach,
         _ => return None,
@@ -329,6 +333,10 @@ enum Press {
     Guide { axis: GuideAxis, index: Option<usize> },
     /// An auto-layout frame's padding or gap handle (`input/spacing.rs`), from `value`.
     Spacing { frame: NodeId, which: spacing::Spacing, value: f64 },
+    /// Turning the selection about `centre`; `initial` is its rotation at the press, degrees.
+    Rotate { centre: Point, initial: f64 },
+    /// Moving the rotation origin handle.
+    Origin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -376,6 +384,8 @@ pub struct Input {
     pub inspect: bool,
     /// Inspect mode: the layer under the pointer.
     hover: Option<NodeId>,
+    /// The rotation origin handle, while it is shown (`input/rotate.rs`).
+    origin: Option<rotate::Origin>,
     /// The Prototype tab is shown: connections on the canvas (`input/prototype.rs`).
     pub prototype: bool,
     proto: prototype::ProtoState,
@@ -406,6 +416,7 @@ impl Input {
             text: text_input::CanvasText::default(),
             inspect: false,
             hover: None,
+            origin: None,
             prototype: false,
             proto: prototype::ProtoState::default(),
         }
@@ -460,6 +471,7 @@ impl Input {
         let size = match press {
             Press::Guide { axis, .. } => return Some(format!("Guide {}", length_text(self.guide_pos(axis)))),
             Press::Move { .. } | Press::Resize(_) => self.editor.selection_bounds()?.size(),
+            Press::Rotate { .. } | Press::Origin => return self.notice.clone(),
             _ => Rect::from_points(self.world(start), at).size(),
         };
         Some(format!("X {:.0}  Y {:.0}   {:.0} × {:.0}", at.x, at.y, size.width, size.height))
@@ -497,6 +509,10 @@ impl Input {
                 o.guides.push(GuideMark { axis: g.axis, position: g.position, active: sel == Some(i) });
             }
         }
+        o.origin = match self.gesture {
+            Gesture::Left { press: Press::Rotate { centre, .. }, dragging: true, .. } => Some(centre),
+            _ => self.origin_handle(),
+        };
         if self.opts.grids {
             o.grids = self.layout_grids();
         }
@@ -525,6 +541,7 @@ impl Input {
                 }
                 // Drawn by `spacing_marks`.
                 Press::Spacing { .. } => {}
+                Press::Rotate { .. } | Press::Origin => {}
                 Press::Guide { axis, .. } => {
                     let position = self.guide_pos(axis);
                     o.guides.push(GuideMark { axis, position, active: true });
@@ -955,6 +972,12 @@ impl Input {
         }
     }
 
+    /// Every layer under `screen`, front-most first (hidden and locked ones left out).
+    pub fn layers_at(&mut self, screen: Point) -> Vec<NodeId> {
+        self.end_text_edit();
+        rf_scene::hit_all_in(self.editor.doc(), self.editor.current_page(), self.world(screen), self.px_to_world(HIT_PX))
+    }
+
     /// Last cursor position, logical pixels.
     pub fn cursor(&self) -> Point {
         self.cursor
@@ -1022,6 +1045,9 @@ impl Input {
     }
 
     fn select_press(&mut self, world: Point, mods: Mods) -> Press {
+        if self.over_origin(world) {
+            return Press::Origin;
+        }
         let handle = self
             .editor
             .selection_bounds()
@@ -1034,6 +1060,9 @@ impl Input {
         }
         if let Some(i) = self.guide_at(world) {
             return Press::Guide { axis: self.editor.guides()[i].axis, index: Some(i) };
+        }
+        if let Some(b) = self.rotate_zone(world) {
+            return Press::Rotate { centre: self.rotation_centre(b), initial: self.selection_angle() };
         }
         match self.target(world, mods.ctrl) {
             Some(id) if self.editor.selection().contains(&id) => Press::Move { reclick: true },
@@ -1093,6 +1122,7 @@ impl Input {
                         Press::Move { .. } => self.editor.begin_move(),
                         Press::Resize(h) => self.editor.begin_resize(h),
                         Press::Spacing { .. } => self.editor.begin_paint_edit(),
+                        Press::Rotate { centre, .. } => self.editor.begin_rotate(centre),
                         _ => {}
                     }
                     if matches!(press, Press::Move { .. } | Press::Resize(_)) && self.editor.is_dragging() {
@@ -1108,6 +1138,12 @@ impl Input {
                 }
                 if let Press::Spacing { frame, which, value } = press {
                     self.spacing_drag(frame, which, value, start, screen);
+                }
+                if let Press::Rotate { centre, initial } = press {
+                    self.rotate_drag(centre, initial, self.world(start), self.world(screen));
+                }
+                if press == Press::Origin {
+                    self.set_origin(self.world(screen));
                 }
                 true
             }
@@ -1141,6 +1177,7 @@ impl Input {
                     (Press::Move { .. }, true) if self.mods.ctrl => self.editor.end_drag_free_at(b),
                     (Press::Move { .. }, true) => self.editor.end_drag_at(b),
                     (Press::Resize(_), true) => self.editor.end_drag(),
+                    (Press::Rotate { centre, .. }, true) => self.end_rotate(centre),
                     (Press::Spacing { .. }, true) => self.editor.end_paint_edit(),
                     (Press::Move { reclick: true }, false) => self.select_at(a, mods),
                     // Ctrl: any depth; otherwise the children of the entered container.
@@ -1303,6 +1340,7 @@ impl Input {
             EditCmd::Mask => self.notice = ed.toggle_mask_selection().err().map(|e| e.to_string()),
             EditCmd::Flatten => self.notice = ed.flatten_selection().err().map(|e| e.to_string()),
             EditCmd::OutlineStroke => self.notice = ed.outline_stroke_selection().err().map(|e| e.to_string()),
+            EditCmd::RotationOrigin => self.toggle_origin(),
             EditCmd::CreateComponent | EditCmd::Detach | EditCmd::GoToMain | EditCmd::ResetOverrides => self.component_command(cmd),
         }
     }
