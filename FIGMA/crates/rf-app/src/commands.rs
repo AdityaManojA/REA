@@ -155,6 +155,7 @@ pub fn commands() -> Vec<Command> {
         c("style.detach", "Detach styles from selection", "", Selection, A::StyleEdit(StyleEdit::DetachAll)),
         c("help.shortcuts", "Keyboard shortcuts", "F1", Always, A::Panel(PanelAction::Shortcuts)),
         c("view.variables", "Variables…", "", Always, A::Panel(PanelAction::Variables)),
+        c("view.icons", "Icons…", "", Always, A::Panel(PanelAction::Icons)),
         c("view.assistant_panel", "Assistant panel (chat)", "", Always, A::Chat(crate::assistant_panel::ChatCmd::Toggle)),
         c("view.assistant", "Assistant access on or off", "", Always, A::AssistantAccess),
         c("view.inspect", "Inspect mode on or off", "Shift+D", Always, A::Inspect(InspectCmd::Toggle)),

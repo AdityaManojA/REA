@@ -15,6 +15,11 @@ impl App {
             PanelAction::Find => ctx.iter().for_each(find::open),
             PanelAction::Shortcuts => ctx.iter().for_each(shortcuts::toggle),
             PanelAction::Variables => ctx.iter().for_each(crate::ui::toggle_variables_window),
+            PanelAction::Icons => ctx.iter().for_each(crate::icons::toggle),
+            PanelAction::PlaceIcon(name) => {
+                let centre = self.input.view.screen_to_world(self.canvas.center());
+                self.input.notice = crate::icons::place(&mut self.input, &name, centre);
+            }
             PanelAction::SelectAll => self.input.editor.select_all(),
             PanelAction::FindGo(id) => {
                 // A match on another page: show that page first.

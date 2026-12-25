@@ -271,6 +271,7 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
     crate::find::show(ui.ctx(), m.editor, &mut out);
     crate::snapshots::show(ui.ctx(), &mut out);
     crate::shortcuts::show(ui.ctx(), &mut out);
+    crate::icons::show(ui.ctx(), &mut out);
     variables_panel::window(ui.ctx(), m.editor, &mut out);
     if !ui.input(|i| i.pointer.any_down()) {
         out.push(Action::EndGesture);
@@ -417,6 +418,7 @@ fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         }
         ui.separator();
         crate::commands::menu_entry(ui, m.editor, "view.assistant", Some("Assistant access"), Some(m.assistant.is_some()), "view", out);
+        crate::commands::menu_entry(ui, m.editor, "view.icons", None, None, "view", out);
         ui.separator();
         for id in ["view.zoom_in", "view.zoom_out", "view.zoom_100", "view.fit"] {
             crate::commands::menu_entry(ui, m.editor, id, None, None, "view", out);

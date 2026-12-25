@@ -20,6 +20,7 @@ mod clip;
 mod commands;
 mod export;
 mod files;
+mod icons;
 mod import;
 mod inspect;
 mod io_app;

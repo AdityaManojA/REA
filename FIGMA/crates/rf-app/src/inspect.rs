@@ -64,7 +64,7 @@ pub fn edits_design(action: &Action) -> bool {
             p,
             PageCmd::Add | PageCmd::Duplicate(_) | PageCmd::Delete(_) | PageCmd::Move(..)
         ),
-        Action::Panel(p) => matches!(p, PanelAction::Replace(_) | PanelAction::VersionRestore(_)),
+        Action::Panel(p) => matches!(p, PanelAction::Replace(_) | PanelAction::VersionRestore(_) | PanelAction::PlaceIcon(_)),
         Action::SetVisible { .. }
         | Action::SetLocked { .. }
         | Action::Rename { .. }

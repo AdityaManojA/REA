@@ -24,6 +24,10 @@ pub enum PanelAction {
     Shortcuts,
     /// Show (or hide) the Variables window.
     Variables,
+    /// Show (or hide) the Icons panel (`icons`).
+    Icons,
+    /// Place a bundled icon, by name, at the centre of the view.
+    PlaceIcon(String),
     SelectAll,
     /// Select a match and bring it into view.
     FindGo(NodeId),
