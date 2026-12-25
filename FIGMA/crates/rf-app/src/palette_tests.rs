@@ -1,4 +1,8 @@
 use super::*;
+use crate::commands::for_key;
+use crate::files::IoCmd;
+use crate::input::{AppCommand, EditCmd, FileAction, KeyIn, Mods, Tool, ViewToggle};
+use rf_editor::{AlignMode, Axis, ZOrder};
 use crate::ui::PageCmd;
 use egui::{Event, RawInput};
 use rf_render::demo_document;
@@ -47,6 +51,10 @@ fn ids_are_unique_and_commands_need_what_they_act_on() {
 #[test]
 fn shortcuts() {
     let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+    let shortcut = |k, mods| match for_key(k, mods).map(|c| c.action) {
+        Some(Action::Panel(p)) => Some(p),
+        _ => None,
+    };
     assert_eq!(shortcut(KeyIn::Char('k'), m(true, false, false)), Some(PanelAction::Palette));
     assert_eq!(shortcut(KeyIn::Char('/'), m(true, true, false)), Some(PanelAction::Palette), "Shift+7 layouts");
     assert_eq!(shortcut(KeyIn::Char('f'), m(true, false, false)), Some(PanelAction::Find));
@@ -99,15 +107,10 @@ fn table_covers_every_command() {
             ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels => {}
         }
     }
-    let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace, AppCommand::ZoomIn, AppCommand::ZoomOut, AppCommand::Zoom100, AppCommand::ZoomFit];
+    let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace];
     for a in app {
         let listed = match a {
             AppCommand::Copy | AppCommand::Cut | AppCommand::Paste | AppCommand::PasteInPlace => has(&Action::Command(a)),
-            // The zoom commands are the same as the top bar's zoom actions.
-            AppCommand::ZoomIn => has(&Action::ZoomIn),
-            AppCommand::ZoomOut => has(&Action::ZoomOut),
-            AppCommand::Zoom100 => has(&Action::Zoom100),
-            AppCommand::ZoomFit => has(&Action::Fit),
         };
         assert!(listed, "{a:?}");
     }

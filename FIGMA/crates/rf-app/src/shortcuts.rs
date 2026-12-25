@@ -1,5 +1,5 @@
 //! The keyboard shortcuts window (F1, Help > Keyboard shortcuts, the "Shortcuts…" button):
-//! every command of the palette's table (`palette::commands`) with its keys, searchable.
+//! every command of the command registry (`commands::commands`) with its keys, searchable.
 //! Generated from that one table, so it cannot drift from what the keys do.
 
 use egui::{Key, Modifiers, RichText};

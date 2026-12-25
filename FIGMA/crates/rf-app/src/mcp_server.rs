@@ -208,6 +208,10 @@ impl Runner for AppRunner<'_> {
     }
 
     fn call(&mut self, name: &str, args: serde_json::Value) -> ToolOutput {
+        // The command registry's tools are the app's own (`commands::mcp_call`).
+        if let Some(out) = crate::commands::mcp_call(self.input, self.props.is_active(), name, args.clone()) {
+            return out;
+        }
         if !rf_mcp_core::is_read_only(name) {
             // An open text session would make the editor refuse the edit: commit it, as
             // every other action does.

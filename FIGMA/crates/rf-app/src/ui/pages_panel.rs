@@ -251,17 +251,11 @@ pub(super) fn paint_elided(ui: &Ui, r: Rect, text: &str, color: Color32) -> bool
     elided
 }
 
-/// The Help menu: the shortcuts window and the quick-actions palette.
-pub(super) fn help_menu(ui: &mut Ui, out: &mut Vec<Action>) {
-    let items = [("Keyboard shortcuts", "F1", PanelAction::Shortcuts), ("Quick actions", "Ctrl+K", PanelAction::Palette)];
+/// The Help menu: the shortcuts window and the quick-actions palette (from the registry).
+pub(super) fn help_menu(ui: &mut Ui, ed: &rf_editor::Editor, out: &mut Vec<Action>) {
     let menu = ui.menu_button("Help", |ui| {
-        for (label, keys, a) in items {
-            let r = ui.add(egui::Button::new(label).shortcut_text(keys));
-            test_rect(ui, &format!("help {label}"), r.rect);
-            if r.clicked() {
-                out.push(Action::Panel(a));
-                ui.close();
-            }
+        for id in ["help.shortcuts", "view.palette"] {
+            crate::commands::menu_entry(ui, ed, id, None, None, "help", out);
         }
     });
     test_rect(ui, "help", menu.response.rect);

@@ -17,6 +17,7 @@ mod appearance_stroke_tests;
 mod canvas;
 mod effects;
 mod clip;
+mod commands;
 mod export;
 mod files;
 mod import;
@@ -42,7 +43,7 @@ use std::time::Instant;
 
 use canvas::{canvas_gets, Routed};
 use files::Unsaved;
-use input::{app_command, file_action, AppCommand, Button, FileAction, Input, KeyIn, Mods};
+use input::{AppCommand, Button, FileAction, Input, KeyIn, Mods};
 use kurbo::{Point, Rect, Vec2};
 use props::Props;
 use rf_editor::Editor;
@@ -376,7 +377,7 @@ impl App {
         true
     }
 
-    /// Runs a clipboard or zoom command; true when something visible changed.
+    /// Runs a clipboard command; true when something visible changed.
     fn command(&mut self, c: AppCommand) -> bool {
         let view = self.input.view;
         let cursor = self.input.cursor();
@@ -391,10 +392,6 @@ impl App {
             AppCommand::Cut => return clip::copy(&mut self.input, &mut self.clipboard, true),
             AppCommand::Paste => return clip::paste(&mut self.input, &mut self.clipboard, false, place),
             AppCommand::PasteInPlace => return clip::paste(&mut self.input, &mut self.clipboard, true, place),
-            AppCommand::ZoomIn => return self.apply(Action::ZoomIn),
-            AppCommand::ZoomOut => return self.apply(Action::ZoomOut),
-            AppCommand::Zoom100 => return self.apply(Action::Zoom100),
-            AppCommand::ZoomFit => return self.apply(Action::Fit),
         }
         false
     }
@@ -652,23 +649,12 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                 } else {
                     match key_in(&event.logical_key) {
                         Some(k) if pressed && !self.route(Routed::Key(k, self.mods())) => false,
-                        Some(k) if pressed && palette::shortcut(k, self.mods()).is_some() => match palette::shortcut(k, self.mods()) {
-                            Some(a) if !event.repeat => self.apply(Action::Panel(a)),
-                            _ => false,
-                        },
-                        Some(k) if pressed && files::io_shortcut(k, self.mods()).is_some() => {
-                            // One press opens one dialog.
-                            !event.repeat && files::io_shortcut(k, self.mods()).is_some_and(|c| self.run_io(c))
-                        }
-                        Some(k) if pressed => match (file_action(k, self.mods()), app_command(k, self.mods())) {
-                            // Held keys repeat; one press must open one dialog.
-                            (Some(_), _) if event.repeat => false,
-                            (Some(a), _) => {
-                                self.run_file_action(a);
-                                true
-                            }
-                            (None, Some(c)) => self.apply(Action::Command(c)),
-                            (None, None) => self.input.key(k, self.mods()),
+                        // App commands of the registry (dialogs, panels, clipboard, zoom);
+                        // one press opens one dialog. Canvas commands go to the canvas.
+                        Some(k) if pressed => match commands::app_key(k, self.mods()) {
+                            Some(a) if event.repeat && !commands::repeats(&a) => false,
+                            Some(a) => self.apply(a),
+                            None => self.input.key(k, self.mods()),
                         },
                         _ => false,
                     }
@@ -872,14 +858,14 @@ mod tests {
     fn zoom_and_clipboard_commands_run_through_the_app() {
         let mut app = App::new(BackendChoice::Auto);
         app.input.view.zoom_about(Point::new(100.0, 100.0), 3.0);
-        assert!(app.apply(Action::Command(AppCommand::Zoom100)));
+        assert!(app.apply(Action::Zoom100));
         assert!((app.input.view.zoom - 1.0).abs() < 1e-12, "Ctrl+0");
-        assert!(app.apply(Action::Command(AppCommand::ZoomFit)));
+        assert!(app.apply(Action::Fit));
         let want = canvas::fit(canvas::document_bounds(app.input.editor.doc(), app.input.editor.current_page()).unwrap(), app.canvas).unwrap();
         assert_eq!(app.input.view, want, "Ctrl+1");
-        app.apply(Action::Command(AppCommand::ZoomIn));
+        app.apply(Action::ZoomIn);
         assert!((app.input.view.zoom - want.zoom * canvas::ZOOM_STEP).abs() < 1e-9);
-        app.apply(Action::Command(AppCommand::ZoomOut));
+        app.apply(Action::ZoomOut);
         assert!((app.input.view.zoom - want.zoom).abs() < 1e-9);
         // Copy + paste (the in-process clipboard in tests): one new layer, one undo step.
         let id = layers::rows(app.input.editor.doc(), app.input.editor.current_page())[0].id;

@@ -101,51 +101,31 @@ pub enum FileAction {
     ExportPng,
 }
 
-/// Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N, Ctrl+Shift+E.
+/// The file command of a key (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N, Ctrl+Shift+E), from
+/// the command registry.
 pub fn file_action(key: KeyIn, mods: Mods) -> Option<FileAction> {
-    if !mods.ctrl {
-        return None;
-    }
-    match (key, mods.shift) {
-        (KeyIn::Char('s'), false) => Some(FileAction::Save),
-        (KeyIn::Char('s'), true) => Some(FileAction::SaveAs),
-        (KeyIn::Char('o'), false) => Some(FileAction::Open),
-        (KeyIn::Char('n'), false) => Some(FileAction::New),
-        (KeyIn::Char('e'), true) => Some(FileAction::ExportPng),
+    match crate::commands::for_key(key, mods)?.action {
+        crate::ui::Action::File(a) => Some(a),
         _ => None,
     }
 }
 
-/// A command the app runs itself, because it needs the clipboard or the canvas size.
+/// A command the app runs itself, because it needs the clipboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppCommand {
     Copy,
     Cut,
     Paste,
     PasteInPlace,
-    ZoomIn,
-    ZoomOut,
-    Zoom100,
-    ZoomFit,
 }
 
-/// Ctrl+C / X / V, Ctrl+Shift+V; Ctrl+0 (100%), Ctrl+1 (fit), Ctrl+= or Ctrl++ / Ctrl+-.
+/// The clipboard command of a key (Ctrl+C / X / V, Ctrl+Shift+V), from the command registry.
+#[cfg(test)]
 pub fn app_command(key: KeyIn, mods: Mods) -> Option<AppCommand> {
-    if !mods.ctrl || mods.alt {
-        return None;
+    match crate::commands::for_key(key, mods)?.action {
+        crate::ui::Action::Command(c) => Some(c),
+        _ => None,
     }
-    Some(match (key, mods.shift) {
-        (KeyIn::Char('c'), false) => AppCommand::Copy,
-        (KeyIn::Char('x'), false) => AppCommand::Cut,
-        (KeyIn::Char('v'), false) => AppCommand::Paste,
-        (KeyIn::Char('v'), true) => AppCommand::PasteInPlace,
-        (KeyIn::Char('0'), false) => AppCommand::Zoom100,
-        (KeyIn::Char('1'), false) => AppCommand::ZoomFit,
-        // '+' is Shift+'=' on many layouts.
-        (KeyIn::Char('=' | '+'), _) => AppCommand::ZoomIn,
-        (KeyIn::Char('-'), false) => AppCommand::ZoomOut,
-        _ => return None,
-    })
 }
 
 /// An editing command from a key, the Edit menu or the align buttons (`Input::run`).
@@ -175,41 +155,15 @@ pub enum EditCmd {
     ResetOverrides,
 }
 
-/// Alt+A / D / W / S align left / right / top / bottom, Alt+H / Alt+V horizontal centres /
-/// vertical middles, Alt+Shift+H / V distribute; Shift+H / V flip; Ctrl+] / Ctrl+[ forward /
-/// backward, ] / [ front / back; Ctrl+G group, Ctrl+Shift+G ungroup; Ctrl+D duplicate;
-/// Ctrl+Alt+U / I / X union / intersect / exclude, Ctrl+Alt+M mask, Ctrl+E flatten,
-/// Ctrl+Shift+O outline stroke.
+/// The editing command of a key (align, distribute, flip, order, group, duplicate,
+/// booleans, mask, flatten, outline stroke, components), from the command registry.
+/// Delete is a canvas key (it also removes a selected guide), not looked up here.
 pub fn edit_command(key: KeyIn, mods: Mods) -> Option<EditCmd> {
-    let KeyIn::Char(c) = key else { return None };
-    Some(match (c, mods.ctrl, mods.shift, mods.alt) {
-        ('a', false, false, true) => EditCmd::Align(AlignMode::Left),
-        ('d', false, false, true) => EditCmd::Align(AlignMode::Right),
-        ('w', false, false, true) => EditCmd::Align(AlignMode::Top),
-        ('s', false, false, true) => EditCmd::Align(AlignMode::Bottom),
-        ('h', false, false, true) => EditCmd::Align(AlignMode::HCenter),
-        ('v', false, false, true) => EditCmd::Align(AlignMode::VMiddle),
-        ('h', false, true, true) => EditCmd::Distribute(Axis::Horizontal),
-        ('v', false, true, true) => EditCmd::Distribute(Axis::Vertical),
-        ('h', false, true, false) => EditCmd::Flip(Axis::Horizontal),
-        ('v', false, true, false) => EditCmd::Flip(Axis::Vertical),
-        (']', true, false, false) => EditCmd::Order(ZOrder::Forward),
-        ('[', true, false, false) => EditCmd::Order(ZOrder::Backward),
-        (']', false, false, false) => EditCmd::Order(ZOrder::Front),
-        ('[', false, false, false) => EditCmd::Order(ZOrder::Back),
-        ('g', true, false, false) => EditCmd::Group,
-        ('g', true, true, false) => EditCmd::Ungroup,
-        ('d', true, false, false) => EditCmd::Duplicate,
-        ('u', true, false, true) => EditCmd::Boolean(BoolOp::Union),
-        ('i', true, false, true) => EditCmd::Boolean(BoolOp::Intersect),
-        ('x', true, false, true) => EditCmd::Boolean(BoolOp::Exclude),
-        ('m', true, false, true) => EditCmd::Mask,
-        ('e', true, false, false) => EditCmd::Flatten,
-        ('o', true, true, false) => EditCmd::OutlineStroke,
-        ('k', true, false, true) => EditCmd::CreateComponent,
-        ('b', true, false, true) => EditCmd::Detach,
-        _ => return None,
-    })
+    match crate::commands::for_key(key, mods)?.action {
+        crate::ui::Action::Edit(EditCmd::Delete) => None,
+        crate::ui::Action::Edit(c) => Some(c),
+        _ => None,
+    }
 }
 
 /// View settings from the View menu and its shortcuts; kept for the session only.
@@ -237,16 +191,6 @@ pub enum ViewToggle {
     SnapPixels,
 }
 
-/// Shift+R rulers, Ctrl+; guides, Ctrl+' layout grids.
-pub fn view_toggle(key: KeyIn, mods: Mods) -> Option<ViewToggle> {
-    let KeyIn::Char(c) = key else { return None };
-    match (c, mods.ctrl, mods.shift, mods.alt) {
-        ('r', false, true, false) => Some(ViewToggle::Rulers),
-        (';', true, false, false) => Some(ViewToggle::Guides),
-        ('\'', true, false, false) => Some(ViewToggle::LayoutGrids),
-        _ => None,
-    }
-}
 
 /// What a label on the canvas measures (its colour).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1354,20 +1298,6 @@ impl Input {
         if let Some(redraw) = self.vector_key(key, mods) {
             return redraw;
         }
-        if let Some(t) = view_toggle(key, mods) {
-            self.toggle(t);
-            return true;
-        }
-        if let Some(cmd) = edit_command(key, mods) {
-            self.run(cmd);
-            return true;
-        }
-        if key == KeyIn::Char('a') && (mods.ctrl, mods.shift, mods.alt) == (false, true, false) {
-            if self.editor.add_layout_selection().is_none() && !self.editor.selection().is_empty() {
-                self.notice = Some("Auto layout: select one frame, or layers in the same parent".into());
-            }
-            return true;
-        }
         let step = if mods.shift { 10.0 } else { 1.0 };
         match key {
             KeyIn::Escape => {
@@ -1392,19 +1322,50 @@ impl Input {
             KeyIn::Right => self.editor.nudge(Vec2::new(step, 0.0)),
             KeyIn::Up => self.editor.nudge(Vec2::new(0.0, -step)),
             KeyIn::Down => self.editor.nudge(Vec2::new(0.0, step)),
-            KeyIn::Char('z') if mods.ctrl && mods.shift => _ = self.editor.redo(),
-            KeyIn::Char('z') if mods.ctrl => _ = self.editor.undo(),
-            KeyIn::Char('y') if mods.ctrl => _ = self.editor.redo(),
-            KeyIn::Char('a') if mods.ctrl => self.editor.select_all(),
-            KeyIn::PageUp => return self.step_page(-1),
-            KeyIn::PageDown => return self.step_page(1),
-            // F1 (the shortcuts window) is the app's.
-            KeyIn::F1 => return false,
-            KeyIn::Char(_) if mods.ctrl || mods.alt => return false,
-            KeyIn::Char(c) => return self.char_key(c),
+            // Layer opacity: 1 = 10% ... 9 = 90%, 0 = 100%.
+            KeyIn::Char(c @ '0'..='9') if !mods.ctrl && !mods.alt => {
+                let d = c as u32 - '0' as u32;
+                self.editor.set_opacity(if d == 0 { 1.0 } else { d as f32 / 10.0 });
+                return true;
+            }
+            // Everything else is a command of the registry, or nothing.
+            _ => {
+                let Some(cmd) = crate::commands::for_key(key, mods) else { return false };
+                return self.command(&cmd.action).unwrap_or(false);
+            }
         }
         self.sync_page_view();
         true
+    }
+
+    /// Runs a canvas command of the registry (`commands::is_canvas_command`): from a key,
+    /// or MCP's `run_command`. `None` for other commands (the app's); else whether
+    /// something visible changed.
+    pub fn command(&mut self, action: &crate::ui::Action) -> Option<bool> {
+        use crate::palette::PanelAction;
+        use crate::ui::{Action, LayoutEdit, PageCmd};
+        match action {
+            Action::Edit(cmd) => self.run(*cmd),
+            Action::View(t) => self.toggle(*t),
+            Action::Undo => _ = self.editor.undo(),
+            Action::Redo => _ = self.editor.redo(),
+            Action::Panel(PanelAction::SelectAll) => self.editor.select_all(),
+            Action::Page(PageCmd::Prev) => return Some(self.step_page(-1)),
+            Action::Page(PageCmd::Next) => return Some(self.step_page(1)),
+            Action::LayoutEdit(LayoutEdit::Add) => {
+                if self.editor.add_layout_selection().is_none() && !self.editor.selection().is_empty() {
+                    self.notice = Some("Auto layout: select one frame, or layers in the same parent".into());
+                }
+            }
+            Action::Tool(t) => {
+                if self.gesture == Gesture::Idle {
+                    self.tool = *t;
+                }
+            }
+            _ => return None,
+        }
+        self.sync_page_view();
+        Some(true)
     }
 
     /// Shows page `page` (see `Editor::set_current_page`) with the view it had when it was
@@ -1448,29 +1409,6 @@ impl Input {
     pub fn reset_page_views(&mut self) {
         self.views.clear();
         self.view_page = self.editor.current_page();
-    }
-
-    fn char_key(&mut self, c: char) -> bool {
-        let tool = match c {
-            'v' => Tool::Select,
-            'f' => Tool::Frame,
-            'r' => Tool::Rectangle,
-            'o' => Tool::Ellipse,
-            'l' => Tool::Line,
-            't' => Tool::Text,
-            'p' => Tool::Pen,
-            '0'..='9' => {
-                // Layer opacity: 1 = 10% ... 9 = 90%, 0 = 100%.
-                let d = c as u32 - '0' as u32;
-                self.editor.set_opacity(if d == 0 { 1.0 } else { d as f32 / 10.0 });
-                return true;
-            }
-            _ => return false,
-        };
-        if self.gesture == Gesture::Idle {
-            self.tool = tool;
-        }
-        true
     }
 
     /// `delta` in logical pixels; with Ctrl it zooms about the cursor instead of panning.

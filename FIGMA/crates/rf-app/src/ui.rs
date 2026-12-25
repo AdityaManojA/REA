@@ -8,7 +8,7 @@ use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
 };
 use kurbo::Point;
-use rf_editor::{AlignMode, Axis, Editor, ZOrder};
+use rf_editor::{AlignMode, Axis, Editor};
 use rf_model::{Color, NodeId, TextAlign, TextProps};
 use vello::wgpu;
 use winit::window::Window;
@@ -325,7 +325,7 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         }
         edit_menu(ui, m, out);
         view_menu(ui, m, out);
-        pages_panel::help_menu(ui, out);
+        pages_panel::help_menu(ui, m.editor, out);
         let r = ui.button("Present").on_hover_text("Play the page's prototype from the selected frame, else its first flow (Ctrl+Alt+Enter)");
         test_rect(ui, "present", r.rect);
         if r.clicked() {
@@ -375,51 +375,24 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     ui.add_space(2.0);
 }
 
-/// The Edit menu: clipboard, duplicate and delete, grouping, stacking and flips.
+/// The Edit menu: clipboard, duplicate and delete, grouping, stacking and flips. Labels,
+/// keys and enabled states come from the command registry.
 fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
-    let any = !m.editor.selection().is_empty();
-    let items: [(&str, &str, Action, bool); 14] = [
-        ("Cut", "Ctrl+X", Action::Command(AppCommand::Cut), any),
-        ("Copy", "Ctrl+C", Action::Command(AppCommand::Copy), any),
-        ("Paste", "Ctrl+V", Action::Command(AppCommand::Paste), true),
-        ("Paste in place", "Ctrl+Shift+V", Action::Command(AppCommand::PasteInPlace), true),
-        ("Duplicate", "Ctrl+D", Action::Edit(EditCmd::Duplicate), any),
-        ("Delete", "Del", Action::Edit(EditCmd::Delete), any),
-        ("Group", "Ctrl+G", Action::Edit(EditCmd::Group), any),
-        ("Ungroup", "Ctrl+Shift+G", Action::Edit(EditCmd::Ungroup), any),
-        ("Bring to front", "]", Action::Edit(EditCmd::Order(ZOrder::Front)), any),
-        ("Bring forward", "Ctrl+]", Action::Edit(EditCmd::Order(ZOrder::Forward)), any),
-        ("Send backward", "Ctrl+[", Action::Edit(EditCmd::Order(ZOrder::Backward)), any),
-        ("Send to back", "[", Action::Edit(EditCmd::Order(ZOrder::Back)), any),
-        ("Flip horizontal", "Shift+H", Action::Edit(EditCmd::Flip(Axis::Horizontal)), any),
-        ("Flip vertical", "Shift+V", Action::Edit(EditCmd::Flip(Axis::Vertical)), any),
+    let groups: [&[&str]; 5] = [
+        &["edit.cut", "edit.copy", "edit.paste", "edit.paste_in_place"],
+        &["edit.duplicate", "edit.delete"],
+        &["edit.group", "edit.ungroup"],
+        &["arrange.front", "arrange.forward", "arrange.backward", "arrange.back", "arrange.flip_h", "arrange.flip_v"],
+        &["edit.copy_png", "edit.copy_svg", "edit.copy_css"],
     ];
     let menu = ui.menu_button("Edit", |ui| {
-        for (i, (label, keys, action, enabled)) in items.into_iter().enumerate() {
-            if matches!(i, 4 | 6 | 8 | 12) {
+        for (i, ids) in groups.into_iter().enumerate() {
+            if i > 0 {
                 ui.separator();
             }
-            let r = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys));
-            test_rect(ui, &format!("edit {label}"), r.rect);
-            if r.clicked() {
-                out.push(action);
-                ui.close();
+            for id in ids {
+                crate::commands::menu_entry(ui, m.editor, id, None, None, "edit", out);
             }
-        }
-        ui.separator();
-        for (label, cmd) in [("Copy as PNG", IoCmd::CopyAsPng), ("Copy as SVG", IoCmd::CopyAsSvg)] {
-            let r = ui.add_enabled(any, egui::Button::new(label));
-            test_rect(ui, &format!("edit {label}"), r.rect);
-            if r.clicked() {
-                out.push(Action::Io(cmd));
-                ui.close();
-            }
-        }
-        let r = ui.add_enabled(any, egui::Button::new("Copy as CSS"));
-        test_rect(ui, "edit Copy as CSS", r.rect);
-        if r.clicked() {
-            out.push(Action::Inspect(crate::inspect::InspectCmd::CopyCss(rf_io::CssUnit::Px)));
-            ui.close();
         }
     });
     test_rect(ui, "edit", menu.response.rect);
@@ -429,43 +402,21 @@ fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
 fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let o = m.marks.opts;
     let toggles = [
-        ("Rulers", "Shift+R", ViewToggle::Rulers, o.rulers),
-        ("Guides", "Ctrl+;", ViewToggle::Guides, o.guides),
-        ("Layout grids", "Ctrl+'", ViewToggle::LayoutGrids, o.grids),
-        ("Snap to objects", "Ctrl held: off", ViewToggle::SnapObjects, o.snap_objects),
-        ("Snap to pixel grid", "", ViewToggle::SnapPixels, o.snap_pixels),
-    ];
-    let zoom = [
-        ("Zoom in", "Ctrl+=", Action::ZoomIn),
-        ("Zoom out", "Ctrl+-", Action::ZoomOut),
-        ("Zoom to 100%", "Ctrl+0", Action::Zoom100),
-        ("Zoom to fit", "Ctrl+1", Action::Fit),
+        ("view.rulers", "Rulers", o.rulers),
+        ("view.guides", "Guides", o.guides),
+        ("view.grids", "Layout grids", o.grids),
+        ("view.snap_objects", "Snap to objects", o.snap_objects),
+        ("view.snap_pixels", "Snap to pixel grid", o.snap_pixels),
     ];
     let menu = ui.menu_button("View", |ui| {
-        for (label, keys, t, on) in toggles {
-            let r = ui.add(egui::Button::new(label).selected(on).shortcut_text(keys));
-            test_rect(ui, &format!("view {label}"), r.rect);
-            if r.clicked() {
-                out.push(Action::View(t));
-                ui.close();
-            }
+        for (id, label, on) in toggles {
+            crate::commands::menu_entry(ui, m.editor, id, Some(label), Some(on), "view", out);
         }
         ui.separator();
-        let tip = "Let an AI assistant on this computer (an MCP client) read and edit this document live";
-        let r = ui.add(egui::Button::new("Assistant access").selected(m.assistant.is_some())).on_hover_text(tip);
-        test_rect(ui, "view Assistant access", r.rect);
-        if r.clicked() {
-            out.push(Action::AssistantAccess);
-            ui.close();
-        }
+        crate::commands::menu_entry(ui, m.editor, "view.assistant", Some("Assistant access"), Some(m.assistant.is_some()), "view", out);
         ui.separator();
-        for (label, keys, action) in zoom {
-            let r = ui.add(egui::Button::new(label).shortcut_text(keys));
-            test_rect(ui, &format!("view {label}"), r.rect);
-            if r.clicked() {
-                out.push(action);
-                ui.close();
-            }
+        for id in ["view.zoom_in", "view.zoom_out", "view.zoom_100", "view.fit"] {
+            crate::commands::menu_entry(ui, m.editor, id, None, None, "view", out);
         }
     });
     test_rect(ui, "view", menu.response.rect);

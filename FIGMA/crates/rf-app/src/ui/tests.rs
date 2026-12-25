@@ -471,7 +471,7 @@ fn edit_menu_items_send_their_commands() {
     for (item, want) in [
         ("Copy", Action::Command(AppCommand::Copy)),
         ("Group", Action::Edit(EditCmd::Group)),
-        ("Bring to front", Action::Edit(EditCmd::Order(ZOrder::Front))),
+        ("Bring to front", Action::Edit(EditCmd::Order(rf_editor::ZOrder::Front))),
         ("Flip vertical", Action::Edit(EditCmd::Flip(Axis::Vertical))),
     ] {
         click_widget(&ctx, &m, "edit");
