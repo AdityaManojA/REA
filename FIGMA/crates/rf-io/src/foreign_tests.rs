@@ -142,3 +142,49 @@ fn sketch_artboards_shapes_text_symbols_and_images() {
     let NodeProps::Text(t) = &doc.get(main.children[0]).unwrap().props else { panic!("text") };
     assert_eq!((t.runs.len(), t.runs[0].start, t.runs[0].end, t.runs[0].style.weight), (1, 3, 8, Some(400)));
 }
+
+/// A one-page 100x100 PDF with `content` as its page content (no xref: it is rebuilt).
+fn pdf(content: &str) -> Vec<u8> {
+    format!(
+        "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+         3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>endobj\n\
+         4 0 obj<</Length {}>>stream\n{content}\nendstream endobj\n\
+         5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF",
+        content.len()
+    )
+    .into_bytes()
+}
+
+#[test]
+fn pdf_paths_strokes_and_text() {
+    let bytes = pdf("1 0 0 rg 10 10 30 20 re f 0 0 1 RG 4 w 0 50 m 20 90 40 90 60 50 c S 0 g BT /F 12 Tf 10 70 Td (Hi) Tj ET");
+    let (doc, r) = import(&bytes, "pdf");
+    assert!(r.unsupported.is_empty(), "{:?}", r.unsupported);
+    let frame = doc.get(r.nodes[0]).unwrap();
+    assert_eq!((frame.kind, frame.size.width, frame.size.height), (NodeKind::Frame, 100.0, 100.0));
+    let layers = all(&doc, frame.id);
+    assert_eq!(layers.len(), 3, "{layers:?}");
+    // y points down: the rectangle near the bottom of the PDF page is near the bottom.
+    assert_eq!(layers[0].transform.translation(), kurbo::Vec2::new(10.0, 70.0));
+    assert_eq!(layers[0].fills[0].solid_color().unwrap().r, 1.0);
+    assert_eq!((layers[1].strokes[0].width, layers[1].fills.len()), (4.0, 0));
+    let text = layers[2];
+    assert!(text.name == "Text" && text.size.width > 5.0 && text.size.height > 5.0 && text.size.height < 12.0, "{text:?}");
+}
+
+#[test]
+fn rf_pdf_export_imports_back_with_its_image() {
+    let png = crate::encode_png(2, 2, &[255; 16]).unwrap();
+    let mut doc = Document::new(0);
+    let image = doc.add_image(crate::image_blob_from_bytes(&png).unwrap()).unwrap();
+    let mut n = rf_model::NewNode::new(NodeKind::RoundedRectangle, "photo", kurbo::Size::new(40.0, 40.0));
+    n.fills = vec![rf_model::Paint::Image(rf_model::ImagePaint::new(image, rf_model::ImageScaleMode::Fill))];
+    let page = doc.first_page();
+    let id = doc.insert(page, 0, n).unwrap();
+    let exported = crate::export_pdf(&doc, &[id]).unwrap();
+    let (back, r) = import(&exported.bytes, "ai");
+    let image = all(&back, r.nodes[0]).into_iter().find(|n| n.name == "Image").expect("an image layer");
+    let shown = image.transform.transform_rect_bbox(image.size.to_rect());
+    assert!((shown.width() - 40.0).abs() < 0.1 && (shown.height() - 40.0).abs() < 0.1, "{shown:?}");
+    assert!(import_foreign_into(&mut Document::new(0), b"%!PS-Adobe", "x", "ai").is_err());
+}
