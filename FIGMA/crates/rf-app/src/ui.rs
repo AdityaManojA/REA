@@ -442,6 +442,17 @@ fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             out.push(Action::AssistantAccess);
             ui.close();
         }
+        let vision = ui.menu_button("Colour blindness preview", |ui| {
+            for kind in rf_render::ColourVision::ALL {
+                let r = ui.add(egui::Button::new(kind.name()).selected(o.colour_vision == Some(kind)));
+                test_rect(ui, &format!("view vision {kind:?}"), r.rect);
+                if r.clicked() {
+                    out.push(Action::View(ViewToggle::ColourVision(kind)));
+                    ui.close();
+                }
+            }
+        });
+        test_rect(ui, "view colour vision", vision.response.rect);
         let r = ui.add(egui::Button::new("Light theme").selected(theme::is_light()));
         test_rect(ui, "view Light theme", r.rect);
         if r.clicked() {

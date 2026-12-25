@@ -7,6 +7,7 @@ use vello::peniko::Color;
 use vello::wgpu::{self, rwh};
 use vello::{AaConfig, AaSupport, RenderParams, RendererOptions, Scene};
 
+use crate::colour_vision::{ColourVision, Filter};
 use crate::effects::Effects;
 
 /// Which graphics API wgpu may use. `Auto` lets wgpu pick the best available.
@@ -261,6 +262,8 @@ pub struct Renderer {
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
     blitter: wgpu::util::TextureBlitter,
+    /// Colour-blindness preview: replaces the blit while on.
+    filter: Option<Filter>,
 }
 
 impl Renderer {
@@ -300,7 +303,15 @@ impl Renderer {
         let target_view = target.create_view(&Default::default());
         let blitter = wgpu::util::TextureBlitter::new(&gpu.device, format);
         surface.configure(&gpu.device, &config);
-        Ok(Self { window, instance, gpu, surface, config, target, target_view, blitter })
+        Ok(Self { window, instance, gpu, surface, config, target, target_view, blitter, filter: None })
+    }
+
+    /// Shows the canvas as seen with a colour-vision deficiency (`None`: as it is). What
+    /// `render_with`'s callback draws is not affected.
+    pub fn set_colour_vision(&mut self, kind: Option<ColourVision>) {
+        if self.filter.as_ref().map(|f| f.kind) != kind {
+            self.filter = kind.map(|k| Filter::new(&self.gpu.device, self.config.format, k));
+        }
     }
 
     /// The canvas colour at physical pixel (`x`, `y`) of the last frame: the scene only,
@@ -400,7 +411,10 @@ impl Renderer {
         self.gpu.render(scene, &self.target_view, w, h, background)?;
         let surface_view = frame.texture.create_view(&Default::default());
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.blitter.copy(&self.gpu.device, &mut encoder, &self.target_view, &surface_view);
+        match &self.filter {
+            Some(f) => f.draw(&self.gpu.device, &mut encoder, &self.target_view, &surface_view),
+            None => self.blitter.copy(&self.gpu.device, &mut encoder, &self.target_view, &surface_view),
+        }
         let extra = on_top(FrameTarget {
             device: &self.gpu.device,
             queue: &self.gpu.queue,

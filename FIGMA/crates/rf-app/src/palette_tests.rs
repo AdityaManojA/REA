@@ -96,7 +96,7 @@ fn table_covers_every_command() {
     }
     for v in views {
         match v {
-            ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels => {}
+            ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels | ViewToggle::ColourVision(_) => {}
         }
     }
     let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace, AppCommand::ZoomIn, AppCommand::ZoomOut, AppCommand::Zoom100, AppCommand::ZoomFit];

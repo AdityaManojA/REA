@@ -476,6 +476,7 @@ impl App {
                 rf_render::build_text_edit_overlay(doc, &marks, &physical, self.scale, &mut self.scene);
             }
         }
+        renderer.set_colour_vision(self.input.opts.colour_vision);
         let drawn = renderer.render_with(&self.scene, page_background(doc, page), |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
         if let Err(e) = drawn {
             return self.fail(event_loop, e.to_string());

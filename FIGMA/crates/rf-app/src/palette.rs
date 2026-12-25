@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use egui::{Align2, Key, Modifiers, RichText};
 use rf_editor::{AlignMode, Axis, BoolOp, Editor, StyleSlot, ZOrder};
 use rf_model::NodeId;
+use rf_render::ColourVision;
 
 use crate::files::IoCmd;
 use crate::inspect::InspectCmd;
@@ -166,6 +167,10 @@ pub fn commands() -> Vec<Command> {
         c("view.zoom_out", "Zoom out", "Ctrl+-", Always, A::ZoomOut),
         c("view.zoom_100", "Zoom to 100%", "Ctrl+0", Always, A::Zoom100),
         c("view.fit", "Zoom to fit", "Ctrl+1", Always, A::Fit),
+        c("view.protanopia", "Colour blindness preview: protanopia", "", Always, A::View(ViewToggle::ColourVision(ColourVision::Protanopia))),
+        c("view.deuteranopia", "Colour blindness preview: deuteranopia", "", Always, A::View(ViewToggle::ColourVision(ColourVision::Deuteranopia))),
+        c("view.tritanopia", "Colour blindness preview: tritanopia", "", Always, A::View(ViewToggle::ColourVision(ColourVision::Tritanopia))),
+        c("view.achromatopsia", "Colour blindness preview: achromatopsia", "", Always, A::View(ViewToggle::ColourVision(ColourVision::Achromatopsia))),
         c("view.theme", "Light or dark theme", "", Always, A::Panel(PanelAction::LightTheme)),
         c("view.rulers", "Show or hide rulers", "Shift+R", Always, A::View(ViewToggle::Rulers)),
         c("view.guides", "Show or hide guides", "Ctrl+;", Always, A::View(ViewToggle::Guides)),

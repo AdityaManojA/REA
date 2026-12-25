@@ -224,11 +224,13 @@ pub struct ViewOpts {
     pub grids: bool,
     pub snap_objects: bool,
     pub snap_pixels: bool,
+    /// Colour-blindness preview of the canvas.
+    pub colour_vision: Option<rf_render::ColourVision>,
 }
 
 impl Default for ViewOpts {
     fn default() -> Self {
-        ViewOpts { rulers: true, guides: true, grids: true, snap_objects: true, snap_pixels: true }
+        ViewOpts { rulers: true, guides: true, grids: true, snap_objects: true, snap_pixels: true, colour_vision: None }
     }
 }
 
@@ -239,6 +241,8 @@ pub enum ViewToggle {
     LayoutGrids,
     SnapObjects,
     SnapPixels,
+    /// That colour-blindness preview, or none when it is already on.
+    ColourVision(rf_render::ColourVision),
 }
 
 /// Shift+R rulers, Ctrl+; guides, Ctrl+' layout grids.
@@ -431,6 +435,7 @@ impl Input {
             ViewToggle::LayoutGrids => o.grids = !o.grids,
             ViewToggle::SnapObjects => o.snap_objects = !o.snap_objects,
             ViewToggle::SnapPixels => o.snap_pixels = !o.snap_pixels,
+            ViewToggle::ColourVision(k) => o.colour_vision = (o.colour_vision != Some(k)).then_some(k),
         }
         if !o.guides {
             self.guide_sel = None;
