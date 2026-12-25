@@ -590,7 +590,7 @@ fn number(ui: &mut Ui, value: f64, mixed: bool, speed: f64, min: f64, on_change:
 /// A colour swatch with a picker; changes while the pointer is down continue one gesture.
 fn colour(ui: &mut Ui, c: Color, edit: impl FnOnce(Color) -> PaintEdit) -> Option<Action> {
     let mut c32 = to_c32(c);
-    let resp = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend);
+    let resp = colour_picker::button(ui, &mut c32);
     let dragging = ui.input(|i| i.pointer.any_down());
     (resp.changed() && c32 != to_c32(c)).then(|| Action::Paint { edit: edit(from_c32(c32)), dragging })
 }
@@ -783,7 +783,7 @@ fn text_colour_row(ui: &mut Ui, id: NodeId, view: &crate::text::TextView, out: &
         if view.editing {
             let start = view.fill.unwrap_or(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
             let mut c32 = to_c32(start);
-            let r = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend);
+            let r = colour_picker::button(ui, &mut c32);
             test_rect(ui, "text colour", r.rect);
             if r.changed() && c32 != to_c32(start) {
                 out.push(Action::TextStyle { id, edit: TextEdit::Fill(Some(from_c32(c32))), dragging: false });
@@ -1323,6 +1323,7 @@ impl Gui {
     }
 }
 
+pub mod colour_picker;
 mod effects_panel;
 mod export_panel;
 mod grid_panel;

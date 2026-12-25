@@ -16,7 +16,7 @@ use rf_model::{
     BindField, CollectionId, Color, DocData, ModeId, NodeId, NodeKind, PaddingSide, VarKind, VarScope, VarValue, VariableCollection, VariableId,
 };
 
-use super::{from_c32, test_rect, to_c32, Action, Model, Ui, TEXT_WEAK};
+use super::{colour_picker, from_c32, test_rect, to_c32, Action, Model, Ui, TEXT_WEAK};
 
 /// A change made in this section.
 #[derive(Debug, Clone, PartialEq)]
@@ -442,7 +442,7 @@ pub(super) fn name_field_raw(ui: &mut Ui, key: Id, current: &str, rect_key: &str
 fn colour_value(ui: &mut Ui, key: Id, c: Color, rect_key: &str) -> Option<Color> {
     let pending = ui.data(|d| d.get_temp::<egui::Color32>(key));
     let mut c32 = pending.unwrap_or_else(|| to_c32(c));
-    let r = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend);
+    let r = colour_picker::button(ui, &mut c32);
     test_rect(ui, rect_key, r.rect);
     if r.changed() {
         ui.data_mut(|d| d.insert_temp(key, c32));

@@ -296,11 +296,22 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let target = gpu.target(config.width, config.height, wgpu::TextureUsages::TEXTURE_BINDING);
+        let target = gpu.target(config.width, config.height, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         let target_view = target.create_view(&Default::default());
         let blitter = wgpu::util::TextureBlitter::new(&gpu.device, format);
         surface.configure(&gpu.device, &config);
         Ok(Self { window, instance, gpu, surface, config, target, target_view, blitter })
+    }
+
+    /// The canvas colour at physical pixel (`x`, `y`) of the last frame: the scene only,
+    /// without what `render_with`'s callback drew on top. `None` outside the surface or when
+    /// it cannot be read.
+    pub fn read_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.config.width || y >= self.config.height {
+            return None;
+        }
+        let px = read_region(&self.gpu.device, &self.gpu.queue, &self.target, (x, y), (1, 1)).ok()?;
+        px.first_chunk().copied()
     }
 
     /// Human-readable adapter description, e.g. for a startup log line.
@@ -317,7 +328,7 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
-        self.target = self.gpu.target(width, height, wgpu::TextureUsages::TEXTURE_BINDING);
+        self.target = self.gpu.target(width, height, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         self.target_view = self.target.create_view(&Default::default());
         self.surface.configure(&self.gpu.device, &self.config);
     }
@@ -421,7 +432,12 @@ pub fn render_offscreen(
 
 /// Tightly packed RGBA8 rows of `target` (which needs `COPY_SRC`), after all submitted work.
 pub(crate) fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture) -> Result<Vec<u8>, RenderError> {
-    let (width, height) = (target.width(), target.height());
+    read_region(device, queue, target, (0, 0), (target.width(), target.height()))
+}
+
+/// `read_back` of the `size` block whose top-left pixel is `origin` (both inside `target`).
+pub(crate) fn read_region(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture, origin: (u32, u32), size: (u32, u32)) -> Result<Vec<u8>, RenderError> {
+    let (width, height) = size;
     let row = width * 4;
     let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -432,7 +448,7 @@ pub(crate) fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgp
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
-        target.as_image_copy(),
+        wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: origin.0, y: origin.1, z: 0 }, ..target.as_image_copy() },
         wgpu::TexelCopyBufferInfo {
             buffer: &buffer,
             layout: wgpu::TexelCopyBufferLayout {
@@ -463,6 +479,25 @@ pub(crate) fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgp
         out.extend_from_slice(&data[start..start + row as usize]);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+    use vello::kurbo::{Affine, Rect};
+    use vello::peniko::Fill;
+
+    #[test]
+    fn one_pixel_is_read_from_where_it_was_drawn() {
+        let mut gpu = Gpu::headless().expect("a GPU or software adapter");
+        let target = gpu.target(64, 32, wgpu::TextureUsages::COPY_SRC);
+        let mut scene = Scene::new();
+        scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(10, 200, 30), None, &Rect::new(40.0, 8.0, 48.0, 16.0));
+        gpu.render(&scene, &target.create_view(&Default::default()), 64, 32, Color::WHITE).unwrap();
+        let px = |x, y| read_region(&gpu.device, &gpu.queue, &target, (x, y), (1, 1)).unwrap();
+        assert_eq!(px(44, 12), [10, 200, 30, 255]);
+        assert_eq!(px(2, 2), [255, 255, 255, 255]);
+    }
 }
 
 #[cfg(test)]

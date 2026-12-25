@@ -15,6 +15,7 @@ mod assistant_panel;
 #[cfg(test)]
 mod appearance_stroke_tests;
 mod canvas;
+mod colour_space;
 mod effects;
 mod clip;
 mod export;
@@ -419,6 +420,9 @@ impl App {
         if let Some(why) = self.input.editor.take_refusal() {
             self.input.notice = Some(why);
         }
+        if ui::colour_picker::picking(gui.ctx()) {
+            self.input.notice = Some("Eyedropper: click a colour on the canvas, Esc cancels".into());
+        }
         let focus_text = std::mem::take(&mut self.input.focus_text);
         let (overlay, labels) = self.input.overlay_and_labels();
         let marks = rulers::Marks {
@@ -456,9 +460,13 @@ impl App {
         self.scene.reset();
         let (doc, page) = (self.input.editor.doc(), self.input.editor.current_page());
         build_page_scene(doc, page, &physical, &mut self.scene);
-        build_overlay(&overlay, &physical, &mut self.scene);
-        if let Some(marks) = self.input.text_marks(Instant::now()) {
-            rf_render::build_text_edit_overlay(doc, &marks, &physical, self.scale, &mut self.scene);
+        // The eyedropper reads the frame as drawn, so selection marks stay out of it.
+        let picking = ui::colour_picker::picking(gui.ctx());
+        if !picking {
+            build_overlay(&overlay, &physical, &mut self.scene);
+            if let Some(marks) = self.input.text_marks(Instant::now()) {
+                rf_render::build_text_edit_overlay(doc, &marks, &physical, self.scale, &mut self.scene);
+            }
         }
         let drawn = renderer.render_with(&self.scene, page_background(doc, page), |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
         if let Err(e) = drawn {
@@ -615,6 +623,12 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             _ => ui_repaint,
         };
         if let Some(changed) = self.present_event(&event) {
+            if changed {
+                self.redraw();
+            }
+            return;
+        }
+        if let Some(changed) = self.eyedropper_event(&event) {
             if changed {
                 self.redraw();
             }
