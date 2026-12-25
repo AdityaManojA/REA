@@ -249,9 +249,9 @@ fn badge(ui: &mut Ui, s: &Style) {
             };
             ui.painter().rect_filled(rect.shrink2(egui::vec2(1.0, 1.0)), 3.0, c);
         }
-        StyleValue::Text(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Aa", egui::FontId::proportional(11.0), TEXT_WEAK),
-        StyleValue::Effect(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "fx", egui::FontId::proportional(11.0), TEXT_WEAK),
-        StyleValue::Grid(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "gr", egui::FontId::proportional(11.0), TEXT_WEAK),
+        StyleValue::Text(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Aa", egui::FontId::proportional(11.0), *TEXT_WEAK),
+        StyleValue::Effect(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "fx", egui::FontId::proportional(11.0), *TEXT_WEAK),
+        StyleValue::Grid(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "gr", egui::FontId::proportional(11.0), *TEXT_WEAK),
     }
 }
 

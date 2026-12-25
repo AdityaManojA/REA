@@ -369,7 +369,7 @@ fn scope_menu(ui: &mut Ui, v: &rf_model::Variable, vi: usize, out: &mut Vec<Acti
 fn kind_icon(ui: &mut Ui, kind: VarKind) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 16.0), egui::Sense::hover());
     let p = ui.painter();
-    let weak = TEXT_WEAK;
+    let weak = *TEXT_WEAK;
     match kind {
         VarKind::Color => {
             p.circle_filled(rect.center(), 6.0, egui::Color32::from_rgb(214, 96, 77));

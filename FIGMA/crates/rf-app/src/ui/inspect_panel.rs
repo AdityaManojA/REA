@@ -503,7 +503,7 @@ fn css_section(ui: &mut Ui, doc: &Document, n: &Node, st: &mut State, out: &mut 
     });
     let text = crate::inspect::css_text(doc, &[n.id], unit);
     egui::Frame::new()
-        .fill(super::PANEL_DARK)
+        .fill(*super::theme::PANEL_DARK)
         .inner_margin(4.0)
         .corner_radius(3.0)
         .show(ui, |ui| {

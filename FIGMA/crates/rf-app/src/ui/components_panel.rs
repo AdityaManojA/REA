@@ -265,7 +265,7 @@ pub(super) fn assets_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         let icon = Rect::from_center_size(Pos2::new(rect.left() + 10.0, rect.center().y), egui::vec2(11.0, 11.0));
         paint_link_icon(ui.painter(), icon, Some(ComponentLink::Main));
         let text = Rect::from_min_max(Pos2::new(icon.right() + 6.0, rect.top()), rect.max);
-        super::pages_panel::paint_elided(ui, text, &n.name, super::TEXT);
+        super::pages_panel::paint_elided(ui, text, &n.name, *super::TEXT);
         test_rect(ui, &format!("asset {main:?}"), rect);
         if resp.on_hover_text("Insert an instance at the view centre").clicked() {
             out.push(Action::ComponentEdit(ComponentEdit::Insert { main }));

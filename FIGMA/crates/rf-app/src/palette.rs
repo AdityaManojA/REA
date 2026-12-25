@@ -30,6 +30,8 @@ pub enum PanelAction {
     SelectAll,
     /// Open the panel that renames the selected layers.
     Rename,
+    /// Switch between the dark and the light theme.
+    LightTheme,
     /// New layer names, as one undo step.
     RenameLayers(Vec<(NodeId, String)>),
     /// Select a match and bring it into view.
@@ -164,6 +166,7 @@ pub fn commands() -> Vec<Command> {
         c("view.zoom_out", "Zoom out", "Ctrl+-", Always, A::ZoomOut),
         c("view.zoom_100", "Zoom to 100%", "Ctrl+0", Always, A::Zoom100),
         c("view.fit", "Zoom to fit", "Ctrl+1", Always, A::Fit),
+        c("view.theme", "Light or dark theme", "", Always, A::Panel(PanelAction::LightTheme)),
         c("view.rulers", "Show or hide rulers", "Shift+R", Always, A::View(ViewToggle::Rulers)),
         c("view.guides", "Show or hide guides", "Ctrl+;", Always, A::View(ViewToggle::Guides)),
         c("view.grids", "Show or hide layout grids", "Ctrl+'", Always, A::View(ViewToggle::LayoutGrids)),

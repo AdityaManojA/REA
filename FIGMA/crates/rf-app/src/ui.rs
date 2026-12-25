@@ -17,18 +17,15 @@ use crate::canvas::UiWants;
 use crate::files::IoCmd;
 use crate::input::{AppCommand, EditCmd, FileAction, Tool, ViewToggle};
 use crate::layers::{rows, Row};
+use crate::palette::PanelAction;
+use crate::settings;
 use rf_model::NodeKind;
 use crate::props::{summarize, Field, PaintEdit, Summary, TextEdit, Value};
 
 // ---- look ----
 
 const ACCENT: Color32 = Color32::from_rgb(24, 119, 242); // = rf_render::SELECTION_BLUE
-const PANEL: Color32 = Color32::from_rgb(44, 44, 46);
-const PANEL_DARK: Color32 = Color32::from_rgb(36, 36, 38);
-const WIDGET: Color32 = Color32::from_rgb(58, 58, 61);
-const HOVER: Color32 = Color32::from_rgb(70, 70, 74);
-const TEXT: Color32 = Color32::from_rgb(226, 226, 230);
-const TEXT_WEAK: Color32 = Color32::from_rgb(150, 150, 156);
+pub(crate) use theme::{HOVER, TEXT, TEXT_WEAK, WIDGET};
 
 const TOOLBAR_W: f32 = 44.0;
 const TOOL_BUTTON: f32 = 32.0;
@@ -37,24 +34,7 @@ const ROW_H: f32 = 20.0;
 const INDENT: f32 = 12.0;
 
 fn apply_theme(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = PANEL_DARK;
-    v.faint_bg_color = PANEL_DARK;
-    v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, TEXT);
-    v.hyperlink_color = ACCENT;
-    v.widgets.inactive.weak_bg_fill = WIDGET;
-    v.widgets.inactive.bg_fill = WIDGET;
-    v.widgets.hovered.weak_bg_fill = HOVER;
-    v.widgets.hovered.bg_fill = HOVER;
-    v.widgets.active.weak_bg_fill = ACCENT;
-    v.widgets.active.bg_fill = ACCENT;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(30, 30, 32));
-    ctx.set_visuals_of(egui::Theme::Dark, v);
+    theme::apply(ctx);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(6.0, 2.0);
@@ -255,17 +235,19 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
     let mut out = Vec::new();
     egui::Panel::top("rf-top").resizable(false).show(ui, |ui| top_bar(ui, m, &mut out));
     egui::Panel::left("rf-tools").resizable(false).exact_size(TOOLBAR_W).show(ui, |ui| toolbar(ui, m, &mut out));
-    egui::Panel::right("rf-side")
+    let side = egui::Panel::right("rf-side")
         .resizable(true)
-        .default_size(RIGHT_PANEL_W)
+        .default_size(settings::width(ui.ctx(), "rf-side", RIGHT_PANEL_W))
         .size_range(200.0..=480.0)
         .show(ui, |ui| pages_panel::side_panel(ui, m, &mut out));
+    settings::record_width(ui.ctx(), "rf-side", side.response.rect.width());
     if let Some(chat) = m.chat.filter(|c| c.open) {
-        egui::Panel::right("rf-chat")
+        let panel = egui::Panel::right("rf-chat")
             .resizable(true)
-            .default_size(crate::assistant_panel::WIDTH)
+            .default_size(settings::width(ui.ctx(), "rf-chat", crate::assistant_panel::WIDTH))
             .size_range(260.0..=560.0)
             .show(ui, |ui| crate::assistant_panel::show(ui, chat, m.editor, &mut out));
+        settings::record_width(ui.ctx(), "rf-chat", panel.response.rect.width());
     }
     crate::palette::show(ui.ctx(), m.editor, &mut out);
     crate::select_menu::show(ui.ctx(), m.editor, &mut out);
@@ -460,6 +442,12 @@ fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             out.push(Action::AssistantAccess);
             ui.close();
         }
+        let r = ui.add(egui::Button::new("Light theme").selected(theme::is_light()));
+        test_rect(ui, "view Light theme", r.rect);
+        if r.clicked() {
+            out.push(Action::Panel(PanelAction::LightTheme));
+            ui.close();
+        }
         ui.separator();
         for (label, keys, action) in zoom {
             let r = ui.add(egui::Button::new(label).shortcut_text(keys));
@@ -482,12 +470,12 @@ fn toolbar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             let bg = if active {
                 ACCENT
             } else if resp.hovered() {
-                HOVER
+                *HOVER
             } else {
                 Color32::TRANSPARENT
             };
             ui.painter().rect_filled(rect, 4.0, bg);
-            paint_icon(ui.painter(), rect, t.icon, if active { Color32::WHITE } else { TEXT });
+            paint_icon(ui.painter(), rect, t.icon, if active { Color32::WHITE } else { *TEXT });
             let tip = if t.shortcut.is_empty() { t.name.to_owned() } else { format!("{} ({})", t.name, t.shortcut) };
             if resp.on_hover_text(tip).clicked() {
                 out.push(Action::Tool(t.tool));
@@ -525,7 +513,7 @@ fn align_row(ui: &mut Ui, ed: &Editor, out: &mut Vec<Action>) {
             if enabled && resp.hovered() {
                 ui.painter().rect_filled(rect, 3.0, HOVER);
             }
-            paint_align_icon(ui.painter(), rect, cmd, if enabled { TEXT } else { TEXT_WEAK.gamma_multiply(0.5) });
+            paint_align_icon(ui.painter(), rect, cmd, if enabled { *TEXT } else { TEXT_WEAK.gamma_multiply(0.5) });
             let tip = if i < 6 { format!("{tip}\nOne layer aligns to its container") } else { format!("{tip}\nNeeds three or more layers") };
             if resp.on_hover_text(tip).clicked() && enabled {
                 out.push(Action::Edit(cmd));
@@ -1044,7 +1032,7 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
         p.rect_filled(rect, 2.0, HOVER);
     }
     // Hidden nodes: the whole row dimmed.
-    let (strong, weak) = if row.visible { (TEXT, TEXT_WEAK) } else { (TEXT_WEAK.gamma_multiply(0.7), TEXT_WEAK.gamma_multiply(0.5)) };
+    let (strong, weak) = if row.visible { (*TEXT, *TEXT_WEAK) } else { (TEXT_WEAK.gamma_multiply(0.7), TEXT_WEAK.gamma_multiply(0.5)) };
     let mut x = rect.left() + 4.0 + row.depth as f32 * INDENT;
     let icon = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), egui::vec2(11.0, 11.0));
     if row.mask {
@@ -1066,7 +1054,7 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
     let (eye_resp, lock_resp) = (eye_resp.on_hover_text(if row.visible { "Hide" } else { "Show" }), lock_resp.on_hover_text(if row.locked { "Unlock" } else { "Lock" }));
     let boost = |hovered: bool| if hovered { 0.8 } else { 0.45 };
     paint_eye(ui.painter(), eye, row.visible, boost(eye_resp.hovered()));
-    paint_lock(ui.painter(), lock, if row.locked { TEXT } else { TEXT_WEAK.gamma_multiply(boost(lock_resp.hovered())) });
+    paint_lock(ui.painter(), lock, if row.locked { *TEXT } else { TEXT_WEAK.gamma_multiply(boost(lock_resp.hovered())) });
     if eye_resp.clicked() {
         out.push(Action::SetVisible { id: row.id, visible: !row.visible });
     } else if lock_resp.clicked() {
@@ -1101,7 +1089,7 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
 }
 
 fn paint_eye(p: &egui::Painter, r: Rect, visible: bool, dim: f32) {
-    let color = if visible { TEXT_WEAK.gamma_multiply(dim) } else { TEXT };
+    let color = if visible { TEXT_WEAK.gamma_multiply(dim) } else { *TEXT };
     let s = Stroke::new(1.0, color);
     let c = r.center();
     let (w, h) = (r.width() / 2.0, r.height() * 0.3);
@@ -1336,6 +1324,7 @@ impl Gui {
 
 pub mod colour_picker;
 mod effects_panel;
+pub mod theme;
 mod export_panel;
 mod grid_panel;
 mod paint_panel;

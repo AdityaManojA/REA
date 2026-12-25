@@ -68,7 +68,7 @@ pub(super) fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
     let active = resp.hovered() || resp.dragged();
     let y = rect.center().y;
-    ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0, if active { ACCENT } else { WIDGET }));
+    ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0, if active { ACCENT } else { *WIDGET }));
     if resp.dragged() {
         let h = (shown.height() + resp.drag_delta().y).clamp(MIN_REGION, max_top);
         ui.data_mut(|d| {
@@ -175,7 +175,7 @@ fn page_row(ui: &mut Ui, (id, name): (NodeId, &str), (i, n): (usize, usize), cur
     }
     let text = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.top()), Pos2::new(rect.right() - 4.0, rect.bottom()));
     let mut resp = resp;
-    if !rename_field(ui, id, text, out) && paint_elided(ui, text, name, if current { Color32::WHITE } else { TEXT }) {
+    if !rename_field(ui, id, text, out) && paint_elided(ui, text, name, TEXT.into()) {
         resp = resp.on_hover_text(name);
     }
     if resp.clicked() && !current {

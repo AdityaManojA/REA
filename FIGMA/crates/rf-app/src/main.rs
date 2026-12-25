@@ -16,6 +16,7 @@ mod assistant_panel;
 mod appearance_stroke_tests;
 mod canvas;
 mod colour_space;
+mod contrast;
 mod effects;
 mod clip;
 mod export;
@@ -35,6 +36,7 @@ mod rename;
 mod snapshots;
 mod rulers;
 mod select_menu;
+mod settings;
 mod shortcuts;
 mod text;
 mod ui;
@@ -98,6 +100,8 @@ struct App {
     clipboard: clip::Clipboard,
     /// Auto-save for crash recovery; does nothing until `main` opens it.
     recovery: recovery::Recovery,
+    /// Theme and panel widths; saved nowhere until `main` loads them.
+    settings: settings::Settings,
     /// Files dropped on the window, imported together after the event batch.
     dropped: Vec<PathBuf>,
     /// Assistant access (the live MCP server); off until the user turns it on.
@@ -141,6 +145,7 @@ impl App {
             dialog_shown: false,
             clipboard: clip::Clipboard::new(),
             recovery: recovery::Recovery::default(),
+            settings: settings::Settings::default(),
             dropped: Vec::new(),
             assistant: mcp_server::Assistant::default(),
             chat: assistant_panel::Chat::new(App::chat_wake(None)),
@@ -452,6 +457,7 @@ impl App {
         };
         gui.ime_caret = self.input.text_caret_rect();
         let (frame, repaint) = gui.run(window, &model);
+        self.settings.keep_widths(gui.ctx());
         if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
             self.input.view = canvas::reanchor(self.input.view, self.canvas, frame.canvas);
             self.canvas = frame.canvas;
@@ -579,7 +585,9 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         match Renderer::new(window.clone(), size.width, size.height, self.backend) {
             Ok(r) => {
                 rlog!("rf: rendering with {}", r.adapter_info());
-                self.gui = Some(Gui::new(&window, r.device(), r.surface_format()));
+                let gui = Gui::new(&window, r.device(), r.surface_format());
+                self.settings.publish(gui.ctx());
+                self.gui = Some(gui);
                 self.renderer = Some(r);
             }
             Err(e) => return self.fail(event_loop, e.to_string()),
@@ -829,6 +837,9 @@ fn main() -> ExitCode {
                 }
             }
         }
+    }
+    if let Some(path) = settings::default_path() {
+        app.settings = settings::Settings::load(path);
     }
     if let Some(dir) = app_panels::recovery_dir() {
         app.recovery = recovery::Recovery::open(&dir);

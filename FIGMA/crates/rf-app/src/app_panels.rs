@@ -115,6 +115,11 @@ impl App {
             PanelAction::Shortcuts => ctx.iter().for_each(shortcuts::toggle),
             PanelAction::Variables => ctx.iter().for_each(crate::ui::toggle_variables_window),
             PanelAction::SelectAll => self.input.editor.select_all(),
+            PanelAction::LightTheme => {
+                self.settings.light = !self.settings.light;
+                self.settings.save();
+                ctx.iter().for_each(|c| crate::ui::theme::set_light(c, self.settings.light));
+            }
             PanelAction::Rename => ctx.iter().for_each(rename::open),
             PanelAction::RenameLayers(names) => return rename::apply(&mut self.input.editor, &names),
             PanelAction::FindGo(id) => {
