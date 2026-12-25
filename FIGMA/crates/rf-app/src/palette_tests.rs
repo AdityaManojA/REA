@@ -126,7 +126,7 @@ fn table_covers_every_command() {
         }
         wanted.push(Action::Io(io));
     }
-    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts, PanelAction::Variables, PanelAction::Icons] {
+    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts, PanelAction::Variables, PanelAction::Icons, PanelAction::SpellToggle, PanelAction::SpellDictionary] {
         wanted.push(Action::Panel(p));
     }
     // Page commands on the current page; the per-page ones (a page row's menu) are not listed.

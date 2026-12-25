@@ -291,11 +291,15 @@ pub struct TextEditMarks {
     pub caret_visible: bool,
     /// Text being composed by an input method: underlined.
     pub compose: Option<Range<usize>>,
+    /// Misspelt words (spell check): a red wavy underline each.
+    pub misspelt: Vec<Range<usize>>,
 }
 
 /// Selection highlight colour (over the glyphs) and the caret colour.
 const SELECTION: Color = Color::from_rgba8(0x1F, 0x78, 0xE6, 0x55);
 const CARET: Color = Color::from_rgba8(0x1F, 0x78, 0xE6, 0xFF);
+/// Spell check underline colour.
+const MISSPELT: Color = Color::from_rgba8(0xE6, 0x38, 0x36, 0xFF);
 
 /// Appends the selection highlight, composition underline and caret of `marks` to `out`.
 /// `view` maps world to the target's pixels; `px` is the target's pixels per logical pixel
@@ -312,11 +316,37 @@ pub fn build_text_edit_overlay(doc: &Document, marks: &TextEditMarks, view: &Vie
                 line(Point::new(r.x0, r.y1), Point::new(r.x1, r.y1), out);
             }
         }
+        for range in &marks.misspelt {
+            for r in layout.selection_rects(range.clone()) {
+                out.stroke(&Stroke::new(px.max(1.0)), Affine::IDENTITY, MISSPELT, None, &wavy(t * Point::new(r.x0, r.y1), t * Point::new(r.x1, r.y1), px));
+            }
+        }
         if marks.caret_visible {
             let r = layout.caret_rect(marks.caret.0, marks.caret.1);
             line(Point::new(r.x0, r.y0), Point::new(r.x0, r.y1), out);
         }
     });
+}
+
+/// A zigzag from `a` to `b` in target pixels: 2 logical pixels per step, 1.5 high, on the
+/// side of the line away from the text (below it, at any rotation).
+fn wavy(a: Point, b: Point, px: f64) -> kurbo::BezPath {
+    let d = b - a;
+    let len = d.hypot();
+    let mut path = kurbo::BezPath::new();
+    path.move_to(a);
+    if len < 1e-6 {
+        return path;
+    }
+    let (along, side) = (d / len, kurbo::Vec2::new(-d.y, d.x) / len);
+    let step = 2.0 * px.max(0.5);
+    let n = (len / step).ceil().max(1.0) as usize;
+    for i in 1..=n {
+        let at = a + along * (len * i as f64 / n as f64);
+        let up = if i % 2 == 1 { 1.5 * px.max(0.5) } else { 0.0 };
+        path.line_to(at + side * up);
+    }
+    path
 }
 
 #[cfg(test)]

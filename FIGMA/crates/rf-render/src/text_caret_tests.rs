@@ -267,7 +267,7 @@ fn offscreen_caret_and_selection_follow_zoom_and_rotation() {
     let rot = Affine::translate((60.0, 20.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
     let (doc, id) = text_doc(props, rot);
     let view = Viewport { pan: Vec2::new(-20.0, 0.0), zoom: 1.5 };
-    let marks = TextEditMarks { node: id, selection: 1..3, caret: (3, false), caret_visible: true, compose: None };
+    let marks = TextEditMarks { node: id, selection: 1..3, caret: (3, false), caret_visible: true, compose: None, misspelt: Vec::new() };
     let (caret, sel) = with_node_layout(&doc, id, |l, _, to_world| {
         let r = l.caret_rect(3, false);
         let s = l.selection_rects(1..3)[0];
@@ -283,4 +283,21 @@ fn offscreen_caret_and_selection_follow_zoom_and_rotation() {
     let hidden = TextEditMarks { selection: 0..0, caret_visible: false, ..marks };
     let Some(none) = render(&doc, &view, |s| build_text_edit_overlay(&doc, &hidden, &view, 1.0, s), 128, 128) else { return };
     assert!(!blue(px(&none, 128, caret.x, caret.y)), "blink off: no caret");
+}
+
+#[test]
+fn misspelt_words_get_a_red_underline() {
+    let props = TextProps::new("abcd", 20.0);
+    let (doc, id) = text_doc(props, Affine::translate((10.0, 10.0)));
+    let view = Viewport { pan: Vec2::ZERO, zoom: 2.0 };
+    let marks = TextEditMarks { node: id, selection: 0..0, caret: (0, false), caret_visible: false, compose: None, misspelt: std::iter::once(0..4).collect() };
+    let under = with_node_layout(&doc, id, |l, _, to_world| {
+        let s = l.selection_rects(0..4)[0];
+        view.to_affine() * to_world * Point::new(s.center().x, s.y1)
+    })
+    .unwrap();
+    let Some(pixels) = render(&doc, &view, |s| build_text_edit_overlay(&doc, &marks, &view, 1.0, s), 128, 128) else { return };
+    let red = |c: [u8; 4]| i32::from(c[0]) - i32::from(c[2]) > 40;
+    let near = (-1..=3).any(|dy| red(px(&pixels, 128, under.x, under.y + f64::from(dy))));
+    assert!(near, "red under the word at {under:?}");
 }

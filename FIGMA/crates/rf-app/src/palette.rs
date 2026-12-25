@@ -28,6 +28,14 @@ pub enum PanelAction {
     Icons,
     /// Place a bundled icon, by name, at the centre of the view.
     PlaceIcon(String),
+    /// Spell check (`spell`): replace a misspelt word of the text being edited.
+    SpellFix { node: NodeId, range: std::ops::Range<usize>, text: String },
+    /// Add a word to the user's dictionary.
+    SpellLearn(String),
+    /// Turn spell check on or off.
+    SpellToggle,
+    /// Choose a Hunspell dictionary file.
+    SpellDictionary,
     SelectAll,
     /// Select a match and bring it into view.
     FindGo(NodeId),

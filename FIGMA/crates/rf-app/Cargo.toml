@@ -34,6 +34,9 @@ egui-wgpu = { version = "0.37", default-features = false }
 # already in the tree too).
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 
+# Spell check in text layers (src/spell.rs): Hunspell dictionaries, pure Rust, MPL-2.0.
+spellbook = "0.4"
+
 [dev-dependencies]
 # Decodes exported PNG/JPG files in tests.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

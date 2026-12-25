@@ -16,6 +16,7 @@ impl App {
             PanelAction::Shortcuts => ctx.iter().for_each(shortcuts::toggle),
             PanelAction::Variables => ctx.iter().for_each(crate::ui::toggle_variables_window),
             PanelAction::Icons => ctx.iter().for_each(crate::icons::toggle),
+            PanelAction::SpellFix { .. } | PanelAction::SpellLearn(_) | PanelAction::SpellToggle | PanelAction::SpellDictionary => return self.spell(a),
             PanelAction::PlaceIcon(name) => {
                 let centre = self.input.view.screen_to_world(self.canvas.center());
                 self.input.notice = crate::icons::place(&mut self.input, &name, centre);

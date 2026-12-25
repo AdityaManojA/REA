@@ -272,6 +272,7 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
     crate::snapshots::show(ui.ctx(), &mut out);
     crate::shortcuts::show(ui.ctx(), &mut out);
     crate::icons::show(ui.ctx(), &mut out);
+    crate::spell::show(ui.ctx(), &mut out);
     variables_panel::window(ui.ctx(), m.editor, &mut out);
     if !ui.input(|i| i.pointer.any_down()) {
         out.push(Action::EndGesture);

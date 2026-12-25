@@ -33,6 +33,7 @@ mod present;
 mod print;
 mod props;
 mod snapshots;
+mod spell;
 mod rulers;
 mod shortcuts;
 mod text;
@@ -499,6 +500,7 @@ impl App {
 /// The text field's own actions, which work on the open text session instead of ending it.
 fn is_text_action(action: &Action) -> bool {
     matches!(action, Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } | Action::EndGesture)
+        || matches!(action, Action::Panel(palette::PanelAction::SpellFix { .. } | palette::PanelAction::SpellLearn(_)))
 }
 
 /// Wheel delta in logical pixels. A notched wheel scrolls `LINE_PX` per notch, vertically,
@@ -678,12 +680,17 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                 true
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                let right = button == MouseButton::Right;
                 let button = match button {
                     MouseButton::Left => Some(Button::Left),
                     MouseButton::Middle => Some(Button::Middle),
                     _ => None,
                 };
                 let at = self.input.cursor();
+                // A right-click on a misspelt word being edited: spelling suggestions.
+                if right && state == ElementState::Pressed && self.route(Routed::PointerDown) && self.spell_menu(at) {
+                    self.redraw();
+                }
                 match (state, button) {
                     (_, None) => false,
                     (ElementState::Pressed, Some(b)) => {
