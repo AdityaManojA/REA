@@ -39,7 +39,7 @@ impl SvgImport {
 }
 
 /// The summary line for skipped features (see `SvgImport::summary`).
-pub fn unsupported_summary(unsupported: &BTreeMap<&'static str, usize>) -> Option<String> {
+pub fn unsupported_summary<K: std::fmt::Display>(unsupported: &BTreeMap<K, usize>) -> Option<String> {
     let n: usize = unsupported.values().sum();
     (n > 0).then(|| {
         let list: Vec<String> = unsupported.iter().map(|(k, v)| format!("{k} ({v})")).collect();
