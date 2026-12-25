@@ -10,6 +10,8 @@ rf-model = { path = "../rf-model" }
 rf-scene = { path = "../rf-scene" }
 # Boolean operations (union, subtract, intersect, exclude) directly on Bezier outlines.
 linesweeper = "0.5"
+# Content hashes of library assets (canonical JSON).
+serde_json = "1"
 
 [dev-dependencies]
 # Clipboard round trips through the real (validated) JSON format.

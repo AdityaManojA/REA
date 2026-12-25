@@ -368,6 +368,13 @@ fn validate_appearance(n: &Node) -> Result<(), IoError> {
 
 /// Checks tree structure and numeric sanity using only the public `Document` API.
 fn validate(doc: &Document) -> Result<(), IoError> {
+    let d = doc.data();
+    if !d.library.is_valid() {
+        return Err(bad("invalid library links or imports"));
+    }
+    if d.scripts.len() > rf_model::MAX_SCRIPTS || !d.scripts.iter().all(rf_model::Script::is_valid) {
+        return Err(bad(format!("at most {} scripts, each named and at most {} KB", rf_model::MAX_SCRIPTS, rf_model::MAX_SCRIPT_BYTES / 1024)));
+    }
     validate_refs(doc, wave4::Refs::Closed)
 }
 
@@ -673,6 +680,10 @@ pub use foreign::{import_foreign_into, ForeignImport, FOREIGN_EXTENSIONS, MAX_FO
 mod svg_effects;
 mod svg_out;
 mod pdf_out;
+mod gif_out;
+mod library;
+pub use library::{library_link_path, new_library_id, resolve_library_path};
+pub use gif_out::{encode_gif, GifWriter, MAX_GIF_FRAMES};
 pub use svg_in::{import_svg, import_svg_into, looks_like_svg, unsupported_summary, SvgImport, MAX_SVG_BYTES, MAX_SVG_NODES};
 pub use svg_out::export_svg;
 mod figma_in;

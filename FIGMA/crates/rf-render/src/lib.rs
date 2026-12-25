@@ -29,7 +29,7 @@ pub use text_runs::{node_glyph_runs, GlyphRun, RunGlyph};
 pub use text_caret::{build_text_edit_overlay, with_node_layout, CaretMove, TextEditMarks};
 pub use effects::{render_effect, EffectImage, EffectPart};
 pub use gpu::{offscreen_device, render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
-pub use image::{decode_image, DecodedImage, MAX_DRAW_SIDE};
+pub use image::{adjusted_png, decode_image, DecodedImage, MAX_DRAW_SIDE};
 
 use kurbo::Affine;
 use rf_model::{local_path, BlendMode, Document, Node, NodeId, NodeProps};

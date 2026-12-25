@@ -58,6 +58,7 @@ fn reject_fields(what: &str, spec: &PaintSpec, allowed: &[&str]) -> ToolResult<(
         ("image_path", spec.image_path.is_some()),
         ("image", spec.image.is_some()),
         ("mode", spec.mode.is_some()),
+        ("adjust", spec.adjust.is_some()),
     ];
     if let Some((f, _)) = present.iter().find(|(f, on)| *on && !allowed.contains(f)) {
         let kind = format!("{:?}", spec.kind).to_lowercase();
@@ -116,7 +117,7 @@ pub(crate) fn paint_from(what: &str, p: &PaintIn) -> ToolResult<Paint> {
             Paint::AngularGradient(g)
         }
         PaintType::Image => {
-            reject_fields(what, spec, &["image", "image_path", "mode"])?;
+            reject_fields(what, spec, &["image", "image_path", "mode", "adjust"])?;
             // `Session` has replaced image_path by the stored image's id.
             let Some(id) = spec.image.as_deref().filter(|_| spec.image_path.is_none()) else {
                 return err(format!("{what}: an image paint needs image_path"), "e.g. {\"type\": \"image\", \"image_path\": \"photo.png\", \"mode\": \"fill\"}");
@@ -131,7 +132,15 @@ pub(crate) fn paint_from(what: &str, p: &PaintIn) -> ToolResult<Paint> {
                 ImageModeIn::Crop => ImageScaleMode::Crop,
                 ImageModeIn::Tile => ImageScaleMode::Tile,
             };
-            Paint::Image(ImagePaint::new(id, mode))
+            let mut ip = ImagePaint::new(id, mode);
+            if let Some(a) = spec.adjust {
+                let vals = [a.exposure, a.contrast, a.saturation, a.temperature, a.tint];
+                for (i, v) in vals.into_iter().enumerate() {
+                    let name = rf_model::ImageAdjust::NAMES[i].to_lowercase();
+                    *ip.adjust.value_mut(i) = check_range(&format!("{what}.adjust.{name}"), v.unwrap_or(0.0), -1.0, 1.0)?;
+                }
+            }
+            Paint::Image(ip)
         }
     };
     let opacity = check_range(&format!("{what}.opacity"), spec.opacity.unwrap_or(1.0), 0.0, 1.0)? as f32;
@@ -285,6 +294,7 @@ pub(crate) fn paint_out(p: &Paint) -> PaintIn {
         image: None,
         mode: None,
         image_size: None,
+        adjust: None,
     };
     match p.base() {
         Paint::Solid(c) => spec.color = Some(format_color(*c)),
@@ -319,6 +329,17 @@ pub(crate) fn paint_out(p: &Paint) -> PaintIn {
                 ImageScaleMode::Crop => ImageModeIn::Crop,
                 ImageScaleMode::Tile => ImageModeIn::Tile,
             });
+            if !i.adjust.is_identity() {
+                let v = |x: f64| (x != 0.0).then(|| round3(x));
+                let a = &i.adjust;
+                spec.adjust = Some(crate::ImageAdjustIn {
+                    exposure: v(a.exposure),
+                    contrast: v(a.contrast),
+                    saturation: v(a.saturation),
+                    temperature: v(a.temperature),
+                    tint: v(a.tint),
+                });
+            }
         }
         Paint::Styled { .. } => {}
     }

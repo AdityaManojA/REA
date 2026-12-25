@@ -1549,6 +1549,13 @@ fn page_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
                     out.push(Action::Proto(ProtoEdit::RemoveFlow { page, index }));
                 }
             });
+            ui.horizontal(|ui| {
+                let r = ui.small_button("Record GIF").on_hover_text("Play this flow for a few seconds and save it as an animated GIF");
+                test_rect(ui, &format!("proto record flow {index}"), r.rect);
+                if r.clicked() {
+                    out.push(Action::Io(crate::files::IoCmd::RecordGif(Some(f.name.clone()))));
+                }
+            });
             let key = Id::unique(("rf-proto-flow-desc", page, index));
             let check = |t: &str| {
                 (t.chars().count() > rf_model::MAX_FLOW_DESCRIPTION_CHARS)

@@ -77,6 +77,10 @@ impl App {
                 }
                 true
             }
+            IoCmd::RecordGif(flow) => {
+                self.record_gif(flow);
+                false
+            }
         }
     }
 

@@ -128,6 +128,8 @@ impl App {
             }
             PanelAction::Rename => ctx.iter().for_each(rename::open),
             PanelAction::RenameLayers(names) => return rename::apply(&mut self.input.editor, &names),
+            PanelAction::Library(c) => return self.library_cmd(c),
+            PanelAction::Script(c) => return self.script_cmd(c),
             PanelAction::FindGo(id) => {
                 // A match on another page: show that page first.
                 if let Some(page) = rf_scene::page_of(self.input.editor.doc(), id) {

@@ -52,6 +52,8 @@ mod mask;
 mod pen;
 mod vector_edit;
 mod handoff;
+mod library;
+pub use library::{asset_hash, library_assets, library_id, AssetChange, LibraryAsset, LibraryError};
 mod prototype;
 pub use prototype::{
     change_to_targets, check_interactions, connection_to, destinations, in_scrolling_frame, is_screen, set_destination, variant_set, walk_actions, ExprCheck, ProtoError,

@@ -217,6 +217,30 @@ pub struct PaintSpec {
     /// Image only, reported: pixel width and height (ignored on input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_size: Option<[u32; 2]>,
+    /// Image only: colour adjustments, each -1..=1 (0 or left out = unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjust: Option<ImageAdjustIn>,
+}
+
+/// Colour adjustments of an image paint, each -1..=1 (default 0, unchanged).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageAdjustIn {
+    /// Stops of light: -1 halves, +1 doubles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<f64>,
+    /// -1 flat grey, +1 twice the contrast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f64>,
+    /// -1 greyscale, +1 twice as colourful.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f64>,
+    /// Negative cooler (bluer), positive warmer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// Negative greener, positive more magenta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

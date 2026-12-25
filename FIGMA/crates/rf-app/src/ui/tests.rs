@@ -525,6 +525,7 @@ mod components;
 mod layout;
 mod prototype;
 mod assistant;
+mod wave11;
 
 // ---- appearance: fill / stroke lists, layer opacity, blend ----
 

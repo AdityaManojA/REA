@@ -3400,6 +3400,7 @@ dependencies = [
  "rf-io",
  "rf-model",
  "rf-scene",
+ "serde_json",
 ]
 
 [[package]]
@@ -3446,6 +3447,7 @@ dependencies = [
 name = "rf-mcp-core"
 version = "0.1.0"
 dependencies = [
+ "image",
  "kurbo",
  "png",
  "rf-editor",

@@ -52,6 +52,10 @@ pub enum PanelAction {
     VersionPreview(PathBuf),
     VersionRestore(PathBuf),
     VersionDelete(PathBuf),
+    /// The Libraries window (wave 11).
+    Library(crate::libraries::LibraryCmd),
+    /// The Scripts window (wave 11).
+    Script(crate::scripts_panel::ScriptCmd),
 }
 
 pub use crate::commands::{commands, Command};

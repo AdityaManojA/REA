@@ -22,3 +22,5 @@ png = "0.18"
 
 [dev-dependencies]
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Tests decode recorded GIFs.
+image = { version = "0.25", default-features = false, features = ["gif"] }

@@ -127,6 +127,15 @@ pub fn pick_penpot(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> 
     d.save_file().map(|p| with_default_extension(p, "penpot"))
 }
 
+/// Where to save a prototype recording.
+pub fn pick_gif(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
+    let mut d = FileDialog::new().set_title("Save recording").set_file_name(file_name).add_filter("Animated GIF", &["gif"]);
+    if let Some(w) = parent {
+        d = d.set_parent(w);
+    }
+    d.save_file().map(|p| with_default_extension(p, "gif"))
+}
+
 /// A folder to export into.
 pub fn pick_folder(parent: Option<&Window>, title: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title(title);
@@ -158,6 +167,8 @@ pub enum IoCmd {
     ImportTokens,
     /// Print the selection, or else the current page (`print`).
     Print,
+    /// Record the current page's prototype (from this flow, else the default start) as a GIF.
+    RecordGif(Option<String>),
 }
 
 fn message(parent: Option<&Window>, level: MessageLevel, text: &str, buttons: MessageButtons) -> MessageDialogResult {

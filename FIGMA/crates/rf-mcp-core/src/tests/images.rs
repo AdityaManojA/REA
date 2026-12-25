@@ -172,3 +172,20 @@ fn import_of_other_formats_keeps_symbols_as_instances() {
     assert_eq!(copy.children.len(), 1);
     assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Import"));
 }
+
+#[test]
+fn image_adjustments_are_set_reported_and_range_checked() {
+    let mut s = session();
+    std::fs::write(dir(&s).join("photo.png"), png_bytes(4, 2)).unwrap();
+    let fill = json!({"type":"image","image_path":"photo.png","adjust":{"exposure":0.5,"saturation":-1}});
+    let r = create(&mut s, json!({"kind":"rect","x":10,"y":10,"w":40,"h":20,"fill":fill})).unwrap();
+    let n = info(&mut s, &r.id);
+    let PaintIn::Paint(spec) = &n.fills[0] else { panic!("{:?}", n.fills) };
+    let a = spec.adjust.unwrap();
+    assert_eq!((a.exposure, a.saturation, a.contrast), (Some(0.5), Some(-1.0), None));
+    let before = snapshot(&s);
+    let r = update(&mut s, json!({"id": r.id, "fill": {"type":"image","image":spec.image,"adjust":{"tint":2}}}));
+    rejected(&s, &before, r, "adjust.tint");
+    let r = update(&mut s, json!({"id": n.id, "fill": {"type":"solid","color":"#ff0000","adjust":{}}}));
+    rejected(&s, &before, r, "adjust does not apply");
+}

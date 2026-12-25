@@ -200,11 +200,14 @@ pub struct ImagePaint {
     /// Tile: world units per image pixel.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub scale: f64,
+    /// Colour adjustments applied to the image's pixels (none by default).
+    #[serde(default, skip_serializing_if = "ImageAdjust::is_identity")]
+    pub adjust: ImageAdjust,
 }
 
 impl ImagePaint {
     pub fn new(image: ImageId, mode: ImageScaleMode) -> Self {
-        ImagePaint { image, mode, crop: Affine::IDENTITY, scale: 1.0 }
+        ImagePaint { image, mode, crop: Affine::IDENTITY, scale: 1.0, adjust: ImageAdjust::default() }
     }
 
     /// A well-formed id, a finite invertible crop and a tile scale in range.
@@ -215,6 +218,7 @@ impl ImagePaint {
             && self.crop.determinant().abs() > 1e-12
             && self.scale.is_finite()
             && (MIN_TILE_SCALE..=MAX_TILE_SCALE).contains(&self.scale)
+            && self.adjust.is_valid()
     }
 
     /// Image (pixel) space to the node's local space for a box of `size`, for an image of
@@ -232,6 +236,89 @@ impl ImagePaint {
             ImageScaleMode::Crop => {
                 let side = |v: f64| if v.abs() > 1e-9 { v } else { 1.0 };
                 Affine::scale_non_uniform(side(w), side(h)) * self.crop * Affine::scale_non_uniform(1.0 / iw, 1.0 / ih)
+            }
+        }
+    }
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// Colour adjustments of an image paint, each in -1..=1 with 0 meaning unchanged. They are
+/// applied to the decoded straight-alpha RGBA pixels when drawing and exporting.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ImageAdjust {
+    /// Brightness in stops: -1 halves, +1 doubles the light.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exposure: f64,
+    /// -1 flattens to mid grey, +1 doubles the spread about mid grey.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub contrast: f64,
+    /// -1 is greyscale, +1 doubles the colourfulness.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub saturation: f64,
+    /// Negative is cooler (bluer), positive warmer (more orange).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub temperature: f64,
+    /// Negative is greener, positive more magenta.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tint: f64,
+}
+
+impl ImageAdjust {
+    /// The adjustments' names, in the order of `values`.
+    pub const NAMES: [&'static str; 5] = ["Exposure", "Contrast", "Saturation", "Temperature", "Tint"];
+
+    /// No change at all.
+    pub fn is_identity(&self) -> bool {
+        self.values() == [0.0; 5]
+    }
+
+    /// Every value finite and in -1..=1.
+    pub fn is_valid(&self) -> bool {
+        self.values().iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v))
+    }
+
+    pub fn values(&self) -> [f64; 5] {
+        [self.exposure, self.contrast, self.saturation, self.temperature, self.tint]
+    }
+
+    /// The value at `NAMES[i]`, mutably.
+    pub fn value_mut(&mut self, i: usize) -> &mut f64 {
+        match i {
+            0 => &mut self.exposure,
+            1 => &mut self.contrast,
+            2 => &mut self.saturation,
+            3 => &mut self.temperature,
+            _ => &mut self.tint,
+        }
+    }
+
+    /// A hashable key for caches of adjusted pixels.
+    pub fn key(&self) -> [u64; 5] {
+        self.values().map(f64::to_bits)
+    }
+
+    /// Applies the adjustments to straight-alpha RGBA8 pixels in place (alpha unchanged).
+    /// Works on the sRGB-encoded values: exposure scales, then contrast about mid grey,
+    /// saturation about the luma, then temperature and tint as channel gains.
+    pub fn apply(&self, rgba: &mut [u8]) {
+        if self.is_identity() || !self.is_valid() {
+            return;
+        }
+        let gain = 2f64.powf(self.exposure);
+        let contrast = 1.0 + self.contrast;
+        let sat = 1.0 + self.saturation;
+        let (t, tint) = (self.temperature * 0.2, self.tint * 0.2);
+        let channel_gain = [1.0 + t, 1.0 - tint, 1.0 - t];
+        for px in rgba.chunks_exact_mut(4) {
+            let mut c = [px[0], px[1], px[2]].map(|v| f64::from(v) / 255.0 * gain);
+            c = c.map(|v| (v - 0.5) * contrast + 0.5);
+            let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            for (i, v) in c.iter_mut().enumerate() {
+                *v = (luma + (*v - luma) * sat) * channel_gain[i];
+                px[i] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
         }
     }
@@ -408,6 +495,34 @@ mod tests {
         assert_eq!(p(ImageScaleMode::Fit) * kurbo::Point::new(10.0, 10.0), kurbo::Point::new(150.0, 100.0));
         assert_eq!(p(ImageScaleMode::Tile) * kurbo::Point::new(10.0, 10.0), kurbo::Point::new(10.0, 10.0));
         assert_eq!(p(ImageScaleMode::Crop) * kurbo::Point::new(10.0, 10.0), kurbo::Point::new(200.0, 100.0));
+    }
+
+    #[test]
+    fn image_adjustments_apply_and_old_paints_load_unchanged() {
+        let old = r#"{"image":"6c62272e07bb014262b821756295c58d","mode":"Fill"}"#;
+        let p: ImagePaint = serde_json::from_str(old).unwrap();
+        assert!(p.adjust.is_identity() && p.is_valid());
+        assert!(!serde_json::to_string(&p).unwrap().contains("adjust"));
+        let mut px = [200u8, 100, 50, 128];
+        ImageAdjust::default().apply(&mut px);
+        assert_eq!(px, [200, 100, 50, 128]);
+        let mut dark = px;
+        ImageAdjust { exposure: -1.0, ..Default::default() }.apply(&mut dark);
+        assert_eq!(dark, [100, 50, 25, 128]);
+        let mut grey = px;
+        ImageAdjust { saturation: -1.0, ..Default::default() }.apply(&mut grey);
+        assert!(grey[0] == grey[1] && grey[1] == grey[2] && grey[3] == 128);
+        let mut flat = px;
+        ImageAdjust { contrast: -1.0, ..Default::default() }.apply(&mut flat);
+        assert_eq!(flat, [128, 128, 128, 128]);
+        let mut warm = [100u8, 100, 100, 255];
+        ImageAdjust { temperature: 1.0, ..Default::default() }.apply(&mut warm);
+        assert!(warm[0] > 100 && warm[2] < 100 && warm[1] == 100);
+        let a = ImageAdjust { tint: 0.5, ..Default::default() };
+        let q = ImagePaint { adjust: a, ..p.clone() };
+        let back: ImagePaint = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
+        assert_eq!(back, q);
+        assert!(!ImagePaint { adjust: ImageAdjust { exposure: 2.0, ..a }, ..p }.is_valid());
     }
 
     #[test]

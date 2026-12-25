@@ -54,7 +54,7 @@ pub struct Color {
 mod image;
 pub use image::{
     base64_decode, base64_encode, decoded_total, ExportFormat, ExportSetting, ImageBlob, ImageError, ImageFormat, ImageId,
-    ImagePaint, ImageScaleMode, MAX_DECODED_BYTES, MAX_EXPORT_SCALE, MAX_EXPORT_SETTINGS, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
+    ImageAdjust, ImagePaint, ImageScaleMode, MAX_DECODED_BYTES, MAX_EXPORT_SCALE, MAX_EXPORT_SETTINGS, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
     MAX_SUFFIX_CHARS, MAX_TILE_SCALE, MIN_EXPORT_SCALE, MIN_TILE_SCALE,
 };
 mod paint;
@@ -110,6 +110,11 @@ pub use prototype_check::{
 
 // Wave 5: developer handoff (annotations, dev links, ready for handoff).
 mod handoff;
+mod library;
+pub use library::{
+    AssetKind, LibraryData, LibraryImport, LibraryLink, Published, Script, MAX_LIBRARY_IMPORTS, MAX_LIBRARY_LINKS, MAX_SCRIPTS,
+    MAX_SCRIPT_BYTES, MAX_SCRIPT_NAME_CHARS,
+};
 pub use handoff::{
     can_mark_ready, fingerprint, handoff_status, valid_url, Annotation, DevLink, Handoff, HandoffStatus, CALLOUT_PROPERTIES, MAX_ANNOTATIONS,
     MAX_DEV_LINKS, MAX_LINK_TITLE_CHARS, MAX_NOTE_CHARS, MAX_URL_CHARS,
@@ -512,6 +517,10 @@ pub struct DocData {
     /// Keyed by `Style::id`.
     pub styles: BTreeMap<StyleId, Style>,
     pub variables: Vec<VariableCollection>,
+    /// Libraries published, linked and imported from (wave 11).
+    pub library: LibraryData,
+    /// Saved scripts of MCP tool calls (wave 11).
+    pub scripts: Vec<Script>,
 }
 
 impl DocData {
@@ -621,6 +630,10 @@ struct DocumentRepr {
     styles: Vec<Style>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     variables: Vec<VariableCollection>,
+    #[serde(default, skip_serializing_if = "LibraryData::is_empty")]
+    library: LibraryData,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scripts: Vec<Script>,
 }
 
 impl From<Document> for DocumentRepr {
@@ -638,6 +651,8 @@ impl From<Document> for DocumentRepr {
             images,
             styles: d.data.styles.into_values().collect(),
             variables: d.data.variables,
+            library: d.data.library,
+            scripts: d.data.scripts,
         }
     }
 }
@@ -651,7 +666,12 @@ impl From<DocumentRepr> for Document {
             session: r.session,
             images: r.images,
             // A repeated style id keeps the last one; rf-io rejects such files.
-            data: DocData { styles: r.styles.into_iter().map(|s| (s.id, s)).collect(), variables: r.variables },
+            data: DocData {
+                styles: r.styles.into_iter().map(|s| (s.id, s)).collect(),
+                variables: r.variables,
+                library: r.library,
+                scripts: r.scripts,
+            },
         };
         d.migrate_to_pages(r.guides);
         d

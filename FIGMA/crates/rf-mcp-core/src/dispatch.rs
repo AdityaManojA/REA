@@ -186,7 +186,7 @@ pub const IMPORT_SVG: &str = concat!(
     "symbols, text, images); .pdf or PDF-compatible .ai (a frame per page, text as outlines); .psd (8-bit, image layers and folders); .penpot (uncompressed layout). ",
     "Under parent (default the page). One undo step. Returns the new layers' ids, each followed by its ",
     "children, and any skipped features. Image fills: create/update take fill ",
-    "{\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"}."
+    "{\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"} plus optional \"adjust\": {exposure, contrast, saturation, temperature, tint} each -1..1."
 );
 pub const BATCH: &str = concat!(
     "Run up to 200 edits as ONE undo step labelled label. ops: [{tool, params}] where tool is create, ",
@@ -256,7 +256,7 @@ type Group = (fn(Mode) -> Vec<ToolSpec>, fn(&mut Ctx<'_>, &str, Value) -> Result
 
 /// Tool groups that live entirely in their own module (wave 4): listed after the core tools
 /// and tried before them. Adding a tool to one is a change inside that module.
-const GROUPS: [Group; 9] = [
+const GROUPS: [Group; 11] = [
     (crate::layout::tools, crate::layout::call),
     (crate::styles::tools, crate::styles::call),
     (crate::components::tools, crate::components::call),
@@ -266,6 +266,8 @@ const GROUPS: [Group; 9] = [
     (crate::present::tools, crate::present::call),
     (crate::figma::tools, crate::figma::call),
     (crate::commands::tools, crate::commands::call),
+    (crate::library::tools, crate::library::call),
+    (crate::scripts::tools, crate::scripts::call),
 ];
 
 /// Every tool available in `mode`, in a stable order.

@@ -30,6 +30,7 @@ mod io_app;
 mod find;
 mod input;
 mod layers;
+mod libraries;
 mod mcp_server;
 mod palette;
 mod present;
@@ -37,11 +38,13 @@ mod print;
 mod props;
 mod recovery;
 mod rename;
+mod record_app;
 mod snapshots;
 mod spell;
 mod rulers;
 mod select_menu;
 mod settings;
+mod scripts_panel;
 mod shortcuts;
 mod text;
 mod ui;
@@ -117,6 +120,8 @@ struct App {
     proxy: Option<EventLoopProxy<mcp_server::UserEvent>>,
     /// The prototype presenter, while it is open (it replaces the canvas and panels).
     present: Option<present::Presenter>,
+    /// Linked library files (wave 11), checked for changes now and then.
+    libraries: libraries::Libraries,
 }
 
 /// The editor on the demo document, measuring text with rf-render (for the settle pass).
@@ -156,6 +161,7 @@ impl App {
             chat: assistant_panel::Chat::new(App::chat_wake(None)),
             proxy: None,
             present: None,
+            libraries: libraries::Libraries::default(),
         }
     }
 
@@ -418,6 +424,7 @@ impl App {
         if self.present.is_some() {
             return self.render_present(event_loop);
         }
+        self.poll_libraries();
         let (doc_name, doc_title) = (self.doc_name(), self.window_title());
         let (Some(renderer), Some(gui), Some(window)) = (&mut self.renderer, &mut self.gui, &self.window) else {
             return;
