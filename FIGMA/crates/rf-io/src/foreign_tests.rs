@@ -188,3 +188,67 @@ fn rf_pdf_export_imports_back_with_its_image() {
     assert!((shown.width() - 40.0).abs() < 0.1 && (shown.height() - 40.0).abs() < 0.1, "{shown:?}");
     assert!(import_foreign_into(&mut Document::new(0), b"%!PS-Adobe", "x", "ai").is_err());
 }
+
+/// A 4x4 RGB PSD: a folder "set" holding a 2x1 layer (RLE, then raw channels) at (1, 2).
+fn psd() -> Vec<u8> {
+    let be32 = |v: u32| v.to_be_bytes().to_vec();
+    let extra = |name: &str, section: Option<u32>| {
+        let mut e = [be32(0), be32(0)].concat();
+        e.push(name.len() as u8);
+        e.extend(name.bytes());
+        while (e.len() - 8) % 4 != 0 {
+            e.push(0);
+        }
+        if let Some(kind) = section {
+            e.extend([&b"8BIMlsct"[..], &be32(4), &be32(kind)].concat());
+        }
+        e
+    };
+    let record = |rect: [u32; 4], channels: &[(i16, u32)], blend: &[u8], opacity: u8, flags: u8, extra: Vec<u8>| {
+        let mut r: Vec<u8> = rect.iter().flat_map(|v| v.to_be_bytes()).collect();
+        r.extend((channels.len() as u16).to_be_bytes());
+        for (id, len) in channels {
+            r.extend(id.to_be_bytes());
+            r.extend(len.to_be_bytes());
+        }
+        r.extend([b"8BIM", blend, &[opacity, 0, flags, 0]].concat());
+        r.extend(be32(extra.len() as u32));
+        r.extend(extra);
+        r
+    };
+    let mut info = 3u16.to_be_bytes().to_vec();
+    info.extend(record([0; 4], &[], b"norm", 255, 0, extra("</group>", Some(3))));
+    // Red is RLE (a run of two 255s), green and blue raw.
+    info.extend(record([2, 1, 3, 3], &[(0, 6), (1, 4), (2, 4)], b"mul ", 128, 2, extra("dot", None)));
+    info.extend(record([0; 4], &[], b"pass", 255, 0, extra("set", Some(1))));
+    info.extend([0, 1, 0, 2, 0xff, 0xff]);
+    info.extend([0, 0, 0, 0, 0, 0, 0, 0]);
+    let mut out = b"8BPS".to_vec();
+    out.extend([0, 1, 0, 0, 0, 0, 0, 0, 0, 3]);
+    out.extend([be32(4), be32(4)].concat());
+    out.extend([0, 8, 0, 3]);
+    out.extend([be32(0), be32(0)].concat());
+    out.extend(be32(info.len() as u32 + 4));
+    out.extend(be32(info.len() as u32));
+    out.extend(info);
+    out
+}
+
+#[test]
+fn psd_layers_and_folders() {
+    let (doc, r) = import(&psd(), "psd");
+    assert!(r.unsupported.is_empty(), "{:?}", r.unsupported);
+    let frame = doc.get(r.nodes[0]).unwrap();
+    assert_eq!((frame.size.width, frame.size.height), (4.0, 4.0));
+    let set = named(&doc, "set");
+    assert_eq!((set.kind, set.children.len()), (NodeKind::Group, 1));
+    let dot = named(&doc, "dot");
+    assert_eq!(dot.transform.translation(), kurbo::Vec2::new(1.0, 2.0));
+    assert_eq!((dot.visible, dot.blend_mode), (false, rf_model::BlendMode::Multiply));
+    assert!((dot.opacity - 128.0 / 255.0).abs() < 1e-6);
+    let blob = doc.image(&dot.fills[0].image().unwrap().image).unwrap();
+    assert_eq!((blob.width, blob.height), (2, 1));
+    for cut in [3, 30, psd().len() - 3] {
+        assert!(import_foreign_into(&mut Document::new(0), &psd()[..cut], "x", "psd").is_err(), "{cut}");
+    }
+}

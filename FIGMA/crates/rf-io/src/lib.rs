@@ -634,6 +634,7 @@ mod foreign;
 mod dxf_in;
 mod sketch_in;
 mod pdf_in;
+mod psd_in;
 pub use foreign::{import_foreign_into, ForeignImport, FOREIGN_EXTENSIONS, MAX_FOREIGN_BYTES};
 mod svg_effects;
 mod svg_out;
