@@ -182,7 +182,8 @@ pub const EXPORT: &str = concat!(
 );
 pub const IMPORT_SVG: &str = concat!(
     "Import a file from the document's folder (relative path) as editable layers: .svg as one group ",
-    "named after the file, in SVG units; .dxf (ASCII) as a white frame with one group per DXF layer. ",
+    "named after the file, in SVG units; .dxf (ASCII) as a white frame with one group per DXF layer; .sketch (pages side by side, artboards, ",
+    "symbols, text, images). ",
     "Under parent (default the page). One undo step. Returns the new layers' ids, each followed by its ",
     "children, and any skipped features. Image fills: create/update take fill ",
     "{\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"}."

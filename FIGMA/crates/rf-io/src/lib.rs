@@ -632,6 +632,7 @@ pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg
 mod svg_in;
 mod foreign;
 mod dxf_in;
+mod sketch_in;
 pub use foreign::{import_foreign_into, ForeignImport, FOREIGN_EXTENSIONS, MAX_FOREIGN_BYTES};
 mod svg_effects;
 mod svg_out;

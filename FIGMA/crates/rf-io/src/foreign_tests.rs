@@ -76,3 +76,69 @@ fn dxf_errors_add_nothing() {
     assert!(import_foreign_into(&mut doc, b"x", "x", "xyz").is_err());
     assert!(doc.children(doc.first_page()).is_empty());
 }
+
+pub(crate) fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in files {
+        w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(data).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+#[test]
+fn sketch_artboards_shapes_text_symbols_and_images() {
+    use serde_json::json;
+    let frame = |x: f64, y: f64, w: f64, h: f64| json!({"x": x, "y": y, "width": w, "height": h});
+    let red = json!({"red": 1, "green": 0, "blue": 0, "alpha": 1});
+    let style = json!({
+        "fills": [{"isEnabled": true, "fillType": 0, "color": red}],
+        "borders": [{"isEnabled": true, "fillType": 0, "color": red, "thickness": 2, "position": 1}],
+        "shadows": [{"isEnabled": true, "color": red, "offsetX": 1, "offsetY": 2, "blurRadius": 3, "spread": 0}],
+        "contextSettings": {"opacity": 0.5, "blendMode": 2}
+    });
+    let label = json!({"_class": "text", "name": "label", "do_objectID": "T1", "frame": frame(0.0, 0.0, 80.0, 20.0),
+        "attributedString": {"string": "Hi there", "attributes": [
+            {"location": 0, "length": 2, "attributes": {"MSAttributedStringFontAttribute": {"attributes": {"name": "HelveticaNeue-Bold", "size": 16}}}},
+            {"location": 3, "length": 5, "attributes": {"MSAttributedStringFontAttribute": {"attributes": {"name": "HelveticaNeue", "size": 16}}}}
+        ]}});
+    let master = json!({"_class": "symbolMaster", "name": "Button", "do_objectID": "M", "symbolID": "S1",
+        "frame": frame(400.0, 0.0, 100.0, 40.0), "layers": [label]});
+    let rect = json!({"_class": "rectangle", "name": "box", "frame": frame(10.0, 10.0, 50.0, 30.0), "fixedRadius": 4, "style": style});
+    let path = json!({"_class": "shapePath", "name": "tri", "isClosed": true, "frame": frame(0.0, 50.0, 10.0, 10.0), "points": [
+        {"point": "{0, 1}"}, {"point": "{0.5, 0}"}, {"point": "{1, 1}"}]});
+    let instance = json!({"_class": "symbolInstance", "name": "button 1", "symbolID": "S1", "frame": frame(10.0, 80.0, 100.0, 40.0),
+        "overrideValues": [{"overrideName": "T1_stringValue", "value": "Buy"}]});
+    let bitmap = json!({"_class": "bitmap", "name": "photo", "frame": frame(0.0, 0.0, 2.0, 2.0), "image": {"_ref": "images/a.png"}});
+    let board = json!({"_class": "artboard", "name": "Board", "frame": frame(0.0, 0.0, 200.0, 200.0),
+        "layers": [rect, path, instance, {"_class": "group", "name": "g", "frame": frame(5.0, 5.0, 2.0, 2.0), "layers": [bitmap]}]});
+    let png = crate::encode_png(2, 2, &[255; 16]).unwrap();
+    let bytes = zip_of(&[
+        ("document.json", json!({"pages": [{"_ref": "pages/a"}, {"_ref": "pages/b"}]}).to_string().as_bytes()),
+        ("pages/a.json", json!({"name": "one", "layers": [board]}).to_string().as_bytes()),
+        ("pages/b.json", json!({"name": "Symbols", "layers": [master]}).to_string().as_bytes()),
+        ("images/a.png", &png),
+    ]);
+    let (doc, r) = import(&bytes, "sketch");
+    assert!(r.unsupported.is_empty(), "{:?}", r.unsupported);
+    assert_eq!(r.nodes.len(), 2);
+    let rect = named(&doc, "box");
+    assert_eq!(rect.props, NodeProps::RoundedRect { radii: [4.0; 4] });
+    assert_eq!((rect.opacity, rect.blend_mode, rect.effects.len()), (0.5, rf_model::BlendMode::Multiply, 1));
+    assert_eq!(rect.strokes[0].align, rf_model::StrokeAlign::Inside);
+    assert_eq!(named(&doc, "tri").kind, NodeKind::Vector);
+    assert!(named(&doc, "photo").fills[0].image().is_some());
+    let main = named(&doc, "Button");
+    assert_eq!(main.link, Some(rf_model::ComponentLink::Main));
+    // The second page sits to the right of the first.
+    assert!(main.transform.translation().x >= 300.0);
+    let instance = named(&doc, "button 1");
+    assert_eq!(instance.link, Some(rf_model::ComponentLink::Instance { main: main.id }));
+    let copy = doc.get(instance.children[0]).unwrap();
+    assert_eq!(copy.origin, Some(main.children[0]));
+    let NodeProps::Text(t) = &copy.props else { panic!("text") };
+    assert_eq!((t.content.as_str(), t.family.as_str(), t.weight), ("Buy", "Helvetica Neue", 700));
+    let NodeProps::Text(t) = &doc.get(main.children[0]).unwrap().props else { panic!("text") };
+    assert_eq!((t.runs.len(), t.runs[0].start, t.runs[0].end, t.runs[0].style.weight), (1, 3, 8, Some(400)));
+}

@@ -15,7 +15,7 @@ pub const MAX_FOREIGN_BYTES: usize = 128 * 1024 * 1024;
 /// At most this many nodes are created by one import.
 pub const MAX_FOREIGN_NODES: usize = 50_000;
 /// Extensions `import_foreign_into` accepts (lower case).
-pub const FOREIGN_EXTENSIONS: [&str; 1] = ["dxf"];
+pub const FOREIGN_EXTENSIONS: [&str; 2] = ["dxf", "sketch"];
 
 /// What an import added.
 #[derive(Debug)]
@@ -44,6 +44,7 @@ pub fn import_foreign_into(doc: &mut Document, bytes: &[u8], name: &str, ext: &s
                 let mut b = Build { doc: &mut *doc, unsupported: BTreeMap::new(), count: 0 };
                 match ext.as_str() {
                     "dxf" => crate::dxf_in::import(&mut b, bytes, name),
+                    "sketch" => crate::sketch_in::import(&mut b, bytes),
                     _ => Err(bad(format!(".{ext} files cannot be imported"))),
                 }?;
                 Ok(b.unsupported)
@@ -103,6 +104,22 @@ impl Build<'_> {
         self.doc.insert(parent, i, n).map_err(|e| bad(e.to_string()))
     }
 
+    /// Moves each source page's layers (top-level ids) right of the previous ones.
+    pub fn side_by_side(&mut self, pages: &[Vec<NodeId>]) {
+        let mut right: Option<f64> = None;
+        for layers in pages {
+            let bounds = layers.iter().filter_map(|id| rf_scene::node_bounds(self.doc, *id)).reduce(|a, b| a.union(b));
+            let Some(bounds) = bounds else { continue };
+            let dx = right.map_or(0.0, |r| r + 100.0 - bounds.x0);
+            for id in layers {
+                if let Some(n) = self.doc.get_mut(*id) {
+                    n.transform = Affine::translate((dx, 0.0)) * n.transform;
+                }
+            }
+            right = Some(bounds.x1 + dx);
+        }
+    }
+
     /// A vector layer for `path`, given in `parent`'s coordinates. `None` when there is
     /// nothing to draw.
     pub fn vector(
@@ -153,8 +170,10 @@ impl Build<'_> {
     }
 }
 
+pub(crate) type Zip<'a> = zip::ZipArchive<std::io::Cursor<&'a [u8]>>;
+
 /// A file inside a zip archive, at most `MAX_FOREIGN_BYTES` when inflated.
-pub(crate) fn zip_entry(zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, path: &str, budget: &mut usize) -> Option<Vec<u8>> {
+pub(crate) fn zip_entry(zip: &mut Zip, path: &str, budget: &mut usize) -> Option<Vec<u8>> {
     let file = zip.by_name(path).ok()?;
     let mut out = Vec::new();
     file.take(*budget as u64 + 1).read_to_end(&mut out).ok()?;
@@ -163,6 +182,6 @@ pub(crate) fn zip_entry(zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, path:
     Some(out)
 }
 
-pub(crate) fn open_zip(bytes: &[u8]) -> Result<zip::ZipArchive<std::io::Cursor<&[u8]>>, IoError> {
+pub(crate) fn open_zip(bytes: &[u8]) -> Result<Zip<'_>, IoError> {
     zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| bad(format!("not a zip archive: {e}")))
 }
