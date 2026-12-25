@@ -155,7 +155,7 @@ fn aci(i: u64) -> Color {
         10..=249 => {
             let hue = ((i - 10) / 10) as f32 * 15.0;
             let value = [1.0, 0.8, 0.6, 0.5, 0.3][((i % 10) / 2) as usize];
-            let sat = if i % 2 == 0 { 1.0 } else { 0.5 };
+            let sat = if i.is_multiple_of(2) { 1.0 } else { 0.5 };
             let channel = |n: f32| {
                 let k = (n + hue / 60.0) % 6.0;
                 value - value * sat * k.min(4.0 - k).clamp(0.0, 1.0)
@@ -223,8 +223,9 @@ fn spline(degree: usize, knots: &[f64], points: &[Point], weights: &[f64]) -> Op
                 let lo = knots[j + k - degree];
                 let span = knots[j + 1 + k - r] - lo;
                 let a = if span > 0.0 { (t - lo) / span } else { 0.0 };
-                for c in 0..3 {
-                    d[j][c] = (1.0 - a) * d[j - 1][c] + a * d[j][c];
+                let previous = d[j - 1];
+                for (v, p) in d[j].iter_mut().zip(previous) {
+                    *v = (1.0 - a) * p + a * *v;
                 }
             }
         }

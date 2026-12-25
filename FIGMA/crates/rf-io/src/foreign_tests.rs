@@ -13,7 +13,7 @@ pub(crate) fn import(bytes: &[u8], ext: &str) -> (Document, ForeignImport) {
 }
 
 /// Every node under `id`, depth first.
-pub(crate) fn all<'a>(doc: &'a Document, id: NodeId) -> Vec<&'a Node> {
+pub(crate) fn all(doc: &Document, id: NodeId) -> Vec<&Node> {
     doc.children(id).iter().flat_map(|c| std::iter::once(doc.get(*c).unwrap()).chain(all(doc, *c))).collect()
 }
 

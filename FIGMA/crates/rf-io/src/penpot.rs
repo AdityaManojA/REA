@@ -471,7 +471,7 @@ impl Writer<'_> {
                 set("Opacity", json!(paint.opacity()));
             }
             Paint::Image(i) => {
-                let Some((id, w, h, mtype)) = self.media.get(&i.image) else { return None };
+                let (id, w, h, mtype) = self.media.get(&i.image)?;
                 set("Image", json!({"id": id, "width": w, "height": h, "mtype": mtype, "keepAspectRatio": true}));
                 set("Opacity", json!(paint.opacity()));
             }

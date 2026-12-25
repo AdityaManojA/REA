@@ -144,7 +144,7 @@ fn unpack(mut data: &[u8], width: usize, out: &mut Vec<u8>) {
         } else if n > 128 {
             let Some((&v, rest)) = data.split_first() else { break };
             data = rest;
-            out.extend(std::iter::repeat(v).take(257 - usize::from(n)));
+            out.extend(std::iter::repeat_n(v, 257 - usize::from(n)));
         }
     }
     out.resize(end, 0);

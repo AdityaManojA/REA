@@ -3,7 +3,7 @@
 //! side by side; artboards become frames, symbol masters main components and their instances
 //! instances (with text overrides). Instances of library symbols are copied as plain frames.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kurbo::{Affine, BezPath, Point, Size, Vec2};
 use rf_model::{
@@ -100,6 +100,8 @@ struct Converter<'a, 'b, 'z> {
     /// Sketch object id -> the node it became (masters' layers).
     ids: HashMap<NodeId, String>,
     instances: Vec<Instance>,
+    /// Masters whose own instances have been filled in.
+    ready: HashSet<NodeId>,
 }
 
 impl Converter<'_, '_, '_> {
@@ -407,7 +409,7 @@ impl Converter<'_, '_, '_> {
         // Sketch counts UTF-16 units; rf counts bytes.
         let mut at = Vec::new();
         for (byte, c) in props.content.char_indices() {
-            at.extend(std::iter::repeat(byte).take(c.len_utf16()));
+            at.extend(std::iter::repeat_n(byte, c.len_utf16()));
         }
         at.push(props.content.len());
         let mut runs: Vec<StyleRun> = Vec::new();
@@ -451,13 +453,15 @@ impl Converter<'_, '_, '_> {
         let (node, json) = (self.instances[k].node, self.instances[k].json.clone());
         let symbol = text(&json, "symbolID");
         if let Some(&main) = self.masters.get(symbol) {
-            let inside: Vec<usize> = (0..self.instances.len()).filter(|&i| self.within(self.instances[i].node, main)).collect();
             if depth > MAX_DEPTH || self.within(node, main) {
                 self.b.skip("symbol that contains itself");
                 return Ok(());
             }
-            for i in inside {
-                self.instance(i, done, depth + 1)?;
+            if self.ready.insert(main) {
+                let inside: Vec<usize> = (0..self.instances.len()).filter(|&i| self.within(self.instances[i].node, main)).collect();
+                for i in inside {
+                    self.instance(i, done, depth + 1)?;
+                }
             }
             self.link(node, main, &json)?;
         } else if let Some(master) = self.foreign.get(symbol).cloned() {
@@ -639,6 +643,7 @@ pub(crate) fn import(b: &mut Build, bytes: &[u8]) -> Result<(), IoError> {
         foreign: HashMap::new(),
         ids: HashMap::new(),
         instances: Vec::new(),
+        ready: HashSet::new(),
     };
     let document = c.json("document.json")?;
     for f in list(&document, "foreignSymbols") {
