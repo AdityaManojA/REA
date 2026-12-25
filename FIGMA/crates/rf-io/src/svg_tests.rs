@@ -138,10 +138,11 @@ fn external_hrefs_are_ignored_and_unsupported_features_summarised() {
     </svg>"##;
     let imp = import_svg(svg, "x").unwrap();
     let s = imp.summary().unwrap();
-    for want in ["external image (3)", "clip path (1)", "pattern fill (1)", "filter (1)", "text (1)"] {
+    // The clip path, blur and text are imported now; a pattern without one image is not.
+    for want in ["external image (3)", "pattern fill (1)"] {
         assert!(s.contains(want), "{s}");
     }
-    assert!(s.starts_with("imported with 7 unsupported features"), "{s}");
+    assert!(s.starts_with("imported with 4 unsupported features"), "{s}");
     assert!(imp.doc.images().is_empty(), "nothing was read from disk or network");
 }
 

@@ -1,7 +1,9 @@
 //! SVG import: `usvg` parses and simplifies the SVG (shapes become paths, styles and `<use>`
 //! are resolved); its tree becomes editable rf nodes. Only embedded `data:` images are read:
-//! no file, network or font access. Text, clip paths, masks, filters and patterns are
-//! skipped and counted.
+//! no file, network or font access. Text becomes editable text layers (see `svg_text`); a
+//! clip path or mask becomes an rf mask (its shapes' outline: alpha and luminance are not
+//! kept); `feDropShadow` and a lone `feGaussianBlur` become effects; a pattern holding one
+//! image becomes an image fill. Anything else rf cannot express is skipped and counted.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,10 +11,13 @@ use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Point, Shape, Size, Vec2};
 use rf_model::{
-    BlendMode, Color, Document, Gradient, GradientStop, ImagePaint, ImageScaleMode, NewNode, NodeId, NodeKind, NodeProps,
-    Paint, PaintKind, Stroke, StrokeCap, StrokeJoin, MAX_GRADIENT_STOPS, MAX_STROKE_LENGTH,
+    BlendMode, Color, Document, Effect, Gradient, GradientStop, ImageId, ImagePaint, ImageScaleMode, NewNode, NodeId, NodeKind,
+    NodeProps, Paint, PaintKind, Stroke, StrokeCap, StrokeJoin, TextAlign, TextProps, MAX_GRADIENT_STOPS, MAX_STROKE_LENGTH,
 };
+use usvg::filter::{Input, Kind};
 use usvg::tiny_skia_path::PathSegment;
+
+use crate::svg_text::{self, SvgText};
 
 use crate::{bad, IoError};
 
@@ -108,9 +113,15 @@ fn parse_and_convert(doc: &mut Document, text: &str, name: &str) -> Result<(Node
     };
     // No resources folder: relative references resolve to nothing.
     let opt = usvg::Options { resources_dir: None, image_href_resolver: resolver, ..usvg::Options::default() };
-    let tree = usvg::Tree::from_str(text, &opt).map_err(|e| bad(format!("not a valid SVG: {e}")))?;
+    let prepared = svg_text::prepare(text);
+    let tree = usvg::Tree::from_str(&prepared.svg, &opt).map_err(|e| bad(format!("not a valid SVG: {e}")))?;
     drop(opt);
-    let mut c = Converter { doc, unsupported: BTreeMap::new(), count: 0 };
+    let mut c = Converter { doc, unsupported: BTreeMap::new(), count: 0, texts: prepared.texts };
+    for (what, n) in [("text in a clip path, mask or pattern", prepared.unplaced), ("text on a path (placed as plain text)", prepared.on_path)] {
+        if n > 0 {
+            *c.unsupported.entry(what).or_default() += n;
+        }
+    }
     let root = c.doc.first_page();
     let group = c.add(root, NewNode::new(NodeKind::Group, name, Size::ZERO))?;
     if let Err(e) = c.group(tree.root(), group) {
@@ -121,10 +132,6 @@ fn parse_and_convert(doc: &mut Document, text: &str, name: &str) -> Result<(Node
         if n > 0 {
             *c.unsupported.entry(what).or_default() += n;
         }
-    }
-    let texts = text.matches("<text").count() + text.matches(":text").count();
-    if texts > 0 {
-        *c.unsupported.entry("text").or_default() += texts;
     }
     if c.doc.children(group).is_empty() {
         let _ = c.doc.remove(group);
@@ -137,6 +144,32 @@ struct Converter<'a> {
     doc: &'a mut Document,
     unsupported: BTreeMap<&'static str, usize>,
     count: usize,
+    /// The SVG's texts, by placeholder index.
+    texts: Vec<SvgText>,
+}
+
+/// Every path under `g` (through its groups' transforms, then `t`) joined into one outline.
+fn outline(g: &usvg::Group, t: Affine, out: &mut BezPath) {
+    for c in g.children() {
+        match c {
+            usvg::Node::Group(sub) => outline(sub, t * affine(sub.transform()), out),
+            usvg::Node::Path(p) => {
+                let mut b = bez(p.data());
+                b.apply_affine(t);
+                out.extend(b);
+            }
+            usvg::Node::Image(_) | usvg::Node::Text(_) => {}
+        }
+    }
+}
+
+/// The only image under `g`, through groups that hold nothing else.
+fn single_image(g: &usvg::Group) -> Option<&usvg::Image> {
+    match g.children() {
+        [usvg::Node::Image(i)] => Some(i),
+        [usvg::Node::Group(sub)] => single_image(sub),
+        _ => None,
+    }
 }
 
 fn affine(t: usvg::Transform) -> Affine {
@@ -211,27 +244,19 @@ impl Converter<'_> {
                 usvg::Node::Group(g) => self.subgroup(g, parent)?,
                 usvg::Node::Path(p) => self.path(p, parent)?,
                 usvg::Node::Image(i) => self.image(i, parent)?,
-                usvg::Node::Text(_) => {} // counted from the source text
+                usvg::Node::Text(_) => {} // never produced: texts arrive as placeholders
             }
         }
         Ok(())
     }
 
     fn subgroup(&mut self, g: &usvg::Group, parent: NodeId) -> Result<(), IoError> {
-        if g.clip_path().is_some() {
-            self.skip("clip path");
-        }
-        if g.mask().is_some() {
-            self.skip("mask");
-        }
-        if !g.filters().is_empty() {
-            self.skip("filter");
-        }
         let t = affine(g.transform());
         let opacity = g.opacity().get();
         let mode = blend(g.blend_mode());
+        let plain = g.clip_path().is_none() && g.mask().is_none() && g.filters().is_empty();
         // usvg wraps many elements in style-less groups: keep only groups that mean something.
-        if g.id().is_empty() && t == Affine::IDENTITY && opacity >= 1.0 && mode == BlendMode::Normal {
+        if plain && g.id().is_empty() && t == Affine::IDENTITY && opacity >= 1.0 && mode == BlendMode::Normal {
             return self.group(g, parent);
         }
         if !finite(t) {
@@ -241,14 +266,136 @@ impl Converter<'_> {
         let mut n = NewNode::new(NodeKind::Group, name, Size::ZERO);
         n.transform = t;
         let id = self.add(parent, n)?;
+        let effects = self.effects(g);
         if let Some(node) = self.doc.get_mut(id) {
             node.opacity = opacity.clamp(0.0, 1.0);
             node.blend_mode = mode;
+            node.effects = effects;
         }
-        self.group(g, id)?;
-        if self.doc.children(id).is_empty() {
+        // A clip path, then a mask, as rf masks: each clips the layers after it in its group
+        // (a group of its own for the mask when there are both).
+        let mut target = id;
+        if let Some(clip) = g.clip_path() {
+            if clip.clip_path().is_some() {
+                self.skip("clip path on a clip path");
+            }
+            let mut path = BezPath::new();
+            outline(clip.root(), affine(clip.transform()), &mut path);
+            self.mask_shape(target, "Clip path", path)?;
+        }
+        if let Some(mask) = g.mask() {
+            self.skip("mask (used as its shapes' outline)");
+            if target == id && g.clip_path().is_some() {
+                target = self.add(id, NewNode::new(NodeKind::Group, "Mask group", Size::ZERO))?;
+            }
+            let mut path = BezPath::new();
+            outline(mask.root(), Affine::IDENTITY, &mut path);
+            self.mask_shape(target, "Mask", path)?;
+        }
+        self.group(g, target)?;
+        if self.doc.children(target).iter().all(|c| self.doc.get(*c).is_some_and(|n| n.is_mask)) {
             let _ = self.doc.remove(id);
         }
+        Ok(())
+    }
+
+    /// A mask layer under `parent` with outline `path` (nothing when it is empty: the
+    /// content is then not clipped).
+    fn mask_shape(&mut self, parent: NodeId, name: &str, mut path: BezPath) -> Result<(), IoError> {
+        let bb = path.bounding_box();
+        if path.elements().is_empty() || ![bb.x0, bb.y0, bb.x1, bb.y1].iter().all(|v| v.is_finite()) {
+            return Ok(());
+        }
+        path.apply_affine(Affine::translate(-bb.origin().to_vec2()));
+        let mut n = NewNode::new(NodeKind::Vector, name, bb.size());
+        n.transform = Affine::translate(bb.origin().to_vec2());
+        n.props = NodeProps::Vector { path };
+        n.fills = vec![Paint::Solid(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })];
+        let id = self.add(parent, n)?;
+        if let Some(n) = self.doc.get_mut(id) {
+            n.is_mask = true;
+        }
+        Ok(())
+    }
+
+    /// rf effects for `g`'s filters: `feDropShadow`s and a lone `feGaussianBlur` of the
+    /// layer itself; any other filter is skipped.
+    fn effects(&mut self, g: &usvg::Group) -> Vec<Effect> {
+        let mut out = Vec::new();
+        for f in g.filters() {
+            let blur = |x: f32, y: f32| (2.0 * f64::from(x.max(y))).clamp(0.0, rf_model::MAX_EFFECT_BLUR);
+            let mapped: Option<Vec<Effect>> = match f.primitives() {
+                [p] if matches!(p.kind(), Kind::GaussianBlur(b) if *b.input() == Input::SourceGraphic) => match p.kind() {
+                    Kind::GaussianBlur(b) => Some(vec![Effect::LayerBlur { radius: blur(b.std_dev_x().get(), b.std_dev_y().get()), visible: true }]),
+                    _ => None,
+                },
+                prims => prims
+                    .iter()
+                    .map(|p| match p.kind() {
+                        Kind::DropShadow(d) => {
+                            let lim = rf_model::MAX_EFFECT_OFFSET;
+                            Some(Effect::DropShadow {
+                                color: color(d.color(), d.opacity().get()),
+                                offset: Vec2::new(f64::from(d.dx()).clamp(-lim, lim), f64::from(d.dy()).clamp(-lim, lim)),
+                                blur: blur(d.std_dev_x().get(), d.std_dev_y().get()),
+                                spread: 0.0,
+                                visible: true,
+                                // The shadow shows through the layer's transparent parts.
+                                show_behind: true,
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            };
+            match mapped {
+                Some(e) if !e.is_empty() => out.extend(e),
+                _ => self.skip("filter"),
+            }
+        }
+        if out.len() > rf_model::MAX_EFFECTS {
+            self.skip("effects beyond 8");
+            out.truncate(rf_model::MAX_EFFECTS);
+        }
+        out
+    }
+
+    /// The text layer for placeholder `i`, its first baseline starting at `at` (in the
+    /// parent's space), painted with the placeholder's fill.
+    fn text(&mut self, i: usize, at: Point, fill: Option<Paint>, parent: NodeId) -> Result<(), IoError> {
+        let Some(t) = self.texts.get(i).cloned() else { return Ok(()) };
+        let b = &t.base;
+        let mut p = TextProps::new(t.content, b.font_size.unwrap_or(16.0));
+        p.family = b.family.clone().unwrap_or_default();
+        p.weight = b.weight.unwrap_or(rf_model::DEFAULT_FONT_WEIGHT);
+        p.italic = b.italic.unwrap_or(false);
+        p.underline = b.underline.unwrap_or(false);
+        p.strikethrough = b.strikethrough.unwrap_or(false);
+        p.letter_spacing = b.letter_spacing.unwrap_or(0.0);
+        p.align = t.align;
+        p.runs = t.runs;
+        p.normalize_runs();
+        if !p.is_valid() {
+            p.runs.clear();
+            if !p.is_valid() {
+                self.skip("text");
+                return Ok(());
+            }
+        }
+        let size = rf_render::fit_text_box(&p, Size::ZERO);
+        let shift = match p.align {
+            TextAlign::Center => size.width / 2.0,
+            TextAlign::Right => size.width,
+            _ => 0.0,
+        };
+        // SVG places the first baseline at `at`; rf places the box's top-left corner.
+        let origin = at - Vec2::new(shift, 0.9 * p.font_size);
+        let name: String = p.content.lines().next().unwrap_or("Text").chars().take(40).collect();
+        let mut n = NewNode::new(NodeKind::Text, name, size);
+        n.transform = Affine::translate(origin.to_vec2());
+        n.props = NodeProps::Text(p);
+        n.fills = fill.into_iter().collect();
+        self.add(parent, n)?;
         Ok(())
     }
 
@@ -303,6 +450,12 @@ impl Converter<'_> {
         if fills.is_empty() && strokes.is_empty() {
             return Ok(());
         }
+        if let Some(i) = svg_text::placeholder_index(p.id(), size.width, size.height) {
+            // A text's placeholder: its fill (else stroke) colour paints the text.
+            let paint = fills.into_iter().next().or_else(|| strokes.into_iter().next().map(|s| s.paint));
+            let paint = paint.map(|p| if p.kind() == PaintKind::Solid { p } else { Paint::Solid(p.first_color()).with_style(p.opacity(), p.visible()) });
+            return self.text(i, bb.origin(), paint, parent);
+        }
         let name = if p.id().is_empty() { "Vector" } else { p.id() };
         let mut n = NewNode::new(NodeKind::Vector, name, size);
         n.transform = Affine::translate(bb.origin().to_vec2());
@@ -337,10 +490,14 @@ impl Converter<'_> {
                 let start = unit(c);
                 self.gradient(PaintKind::Radial, g, start, start + Vec2::new(r, 0.0))?
             }
-            usvg::Paint::Pattern(_) => {
-                self.skip("pattern fill");
-                return None;
-            }
+            usvg::Paint::Pattern(pat) => match single_image(pat.root()).and_then(|i| self.image_id(i)) {
+                // Stretched to cover the shape (the pattern's tile size and offset are not kept).
+                Some(id) => Paint::Image(ImagePaint::new(id, ImageScaleMode::Fill)),
+                None => {
+                    self.skip("pattern fill");
+                    return None;
+                }
+            },
         };
         let p = base.with_style(opacity.clamp(0.0, 1.0), true);
         p.is_valid().then_some(p)
@@ -373,24 +530,33 @@ impl Converter<'_> {
         }
     }
 
-    fn image(&mut self, i: &usvg::Image, parent: NodeId) -> Result<(), IoError> {
-        if !i.is_visible() {
-            return Ok(());
-        }
+    /// The blob of a raster image; `None` (counted) for nested SVGs and unreadable data.
+    fn image_blob(&mut self, i: &usvg::Image) -> Option<rf_model::ImageBlob> {
         let bytes = match i.kind() {
             usvg::ImageKind::PNG(b) | usvg::ImageKind::JPEG(b) | usvg::ImageKind::GIF(b) | usvg::ImageKind::WEBP(b) => b,
             usvg::ImageKind::SVG(_) => {
                 self.skip("non-raster image");
-                return Ok(());
+                return None;
             }
         };
-        let blob = match crate::image_blob_from_bytes(bytes) {
-            Ok(b) => b,
-            Err(_) => {
-                self.skip("unreadable image");
-                return Ok(());
-            }
-        };
+        let blob = crate::image_blob_from_bytes(bytes).ok();
+        if blob.is_none() {
+            self.skip("unreadable image");
+        }
+        blob
+    }
+
+    /// `image_blob` added to the document (`None` when it is full).
+    fn image_id(&mut self, i: &usvg::Image) -> Option<ImageId> {
+        let blob = self.image_blob(i)?;
+        self.doc.add_image(blob).ok()
+    }
+
+    fn image(&mut self, i: &usvg::Image, parent: NodeId) -> Result<(), IoError> {
+        if !i.is_visible() {
+            return Ok(());
+        }
+        let Some(blob) = self.image_blob(i) else { return Ok(()) };
         let id = match self.doc.add_image(blob) {
             Ok(id) => id,
             Err(e) => return Err(bad(e.to_string())),
@@ -402,3 +568,7 @@ impl Converter<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "svg_in_tests.rs"]
+mod tests;

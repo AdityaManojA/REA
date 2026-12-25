@@ -73,7 +73,8 @@ fn image_paths_outside_the_folder_or_oversized_or_garbage_are_rejected() {
 const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
   <rect id="a" width="40" height="40" fill="#ff0000"/>
   <g id="g" transform="translate(50 0)"><circle cx="20" cy="20" r="10" fill="#00ff00"/></g>
-  <text x="0" y="45">hi</text>
+  <filter id="f"><feTurbulence baseFrequency="1"/></filter>
+  <g filter="url(#f)"><rect y="45" width="5" height="5"/></g>
 </svg>"##;
 
 #[test]
@@ -83,8 +84,8 @@ fn import_svg_is_one_step_and_reports_skipped_features() {
     let board = artboard(&mut s);
     let r = s.import_svg(&ImportSvgParams { path: "logo.svg".into(), parent: Some(board.clone()) }).unwrap();
     valid(&s);
-    assert_eq!(r.ids.len(), 3, "{r:?}");
-    assert!(r.unsupported.as_deref().is_some_and(|u| u.contains("text (1)")), "{r:?}");
+    assert_eq!(r.ids.len(), 4, "{r:?}");
+    assert!(r.unsupported.as_deref().is_some_and(|u| u.contains("filter (1)")), "{r:?}");
     let g = info(&mut s, &r.ids[0]);
     assert_eq!((g.kind.as_str(), g.name.as_str(), g.parent.as_deref()), ("group", "logo.svg", Some(board.as_str())));
     assert_eq!(info(&mut s, &r.ids[1]).fills, vec![PaintIn::from("#FF0000")]);

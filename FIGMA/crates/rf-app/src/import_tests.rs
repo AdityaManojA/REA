@@ -156,13 +156,13 @@ fn a_clipboard_image_is_pasted_as_one_image_node_and_one_step() {
 #[test]
 fn svg_text_on_the_clipboard_is_imported_and_copy_as_svg_round_trips() {
     let (mut i, _) = input();
-    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#00f"/><text>t</text></svg>"##;
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#00f"/><filter id="f"><feTurbulence baseFrequency="1"/></filter><g filter="url(#f)"><rect width="1" height="1"/></g></svg>"##;
     let mut cb = Clipboard::with_system(Box::new(Board { text: Some(svg.into()), image: None }));
     assert!(paste(&mut i, &mut cb, false, AT));
     assert_eq!(steps(&mut i), 1);
     let g = i.editor.selection()[0];
     assert_eq!(i.editor.doc().get(g).unwrap().name, "Pasted SVG");
-    assert!(i.notice.as_deref().is_some_and(|n| n.contains("text (1)")), "{:?}", i.notice);
+    assert!(i.notice.as_deref().is_some_and(|n| n.contains("filter (1)")), "{:?}", i.notice);
     // Copy as SVG puts SVG text on the clipboard; pasting it imports it again.
     assert!(crate::clip::copy_as(&mut i, &mut cb, true, rf_render::BackendChoice::Auto));
     let text = cb.get().unwrap();

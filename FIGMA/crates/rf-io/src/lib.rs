@@ -630,6 +630,7 @@ mod tokens;
 pub use tokens::{export_tokens, parse_tokens, Tokens};
 pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg, IMAGE_EXTENSIONS};
 mod svg_in;
+mod svg_text;
 mod svg_effects;
 mod svg_out;
 mod pdf_out;
