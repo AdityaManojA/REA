@@ -184,7 +184,7 @@ pub const IMPORT_SVG: &str = concat!(
     "Import an .svg file from the document's folder (relative path, <= 16 MB) as one editable group ",
     "named after the file, in SVG units, under parent (default root). One undo step. Returns the group ",
     "id, its children and any skipped features (text, clip paths, masks, filters, patterns). Image fills: ",
-    "create/update take fill {\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"}."
+    "create/update take fill {\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"} plus optional \"adjust\": {exposure, contrast, saturation, temperature, tint} each -1..1."
 );
 pub const BATCH: &str = concat!(
     "Run up to 200 edits as ONE undo step labelled label. ops: [{tool, params}] where tool is create, ",

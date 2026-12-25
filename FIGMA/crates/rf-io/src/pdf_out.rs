@@ -401,12 +401,19 @@ impl Writer<'_> {
         })
     }
 
-    /// The decoded-as-needed PDF image for `id` (the original bytes are embedded).
-    fn image(&mut self, id: &rf_model::ImageId) -> Option<Image> {
-        if let Some(i) = self.images.get(&id.0) {
+    /// The decoded-as-needed PDF image for `ip` (the original bytes are embedded, or a PNG
+    /// of the adjusted pixels when the paint has colour adjustments).
+    fn image(&mut self, ip: &rf_model::ImagePaint) -> Option<Image> {
+        let id = &ip.image;
+        let key = if ip.adjust.is_identity() { id.0.clone() } else { format!("{}{:?}", id.0, ip.adjust.key()) };
+        if let Some(i) = self.images.get(&key) {
             return i.clone();
         }
+        let adjusted = rf_render::adjusted_png(self.doc, ip);
         let img = self.doc.image(id).and_then(|b| {
+            if let Some(png) = adjusted {
+                return Image::from_png(Data::from(png), true).ok();
+            }
             let data = Data::from(b.bytes.to_vec());
             match b.format {
                 rf_model::ImageFormat::Png => Image::from_png(data, true),
@@ -419,7 +426,7 @@ impl Writer<'_> {
         if img.is_none() {
             self.warn("An image fill could not be embedded (missing or unreadable image)".into());
         }
-        self.images.insert(id.0.clone(), img.clone());
+        self.images.insert(key, img.clone());
         img
     }
 
@@ -431,7 +438,7 @@ impl Writer<'_> {
             return;
         };
         let (iw, ih) = (f64::from(blob.width.max(1)), f64::from(blob.height.max(1)));
-        let (Some(img), Some(size), Some(outline)) = (self.image(&ip.image), Size::from_wh(iw as f32, ih as f32), outline) else { return };
+        let (Some(img), Some(size), Some(outline)) = (self.image(ip), Size::from_wh(iw as f32, ih as f32), outline) else { return };
         let t = transform(ip.image_to_local(n.size, iw, ih));
         let opacity = unit_f32(alpha.clamp(0.0, 1.0));
         if ip.mode == rf_model::ImageScaleMode::Tile {

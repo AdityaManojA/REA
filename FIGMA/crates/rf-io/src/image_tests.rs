@@ -187,3 +187,23 @@ fn jpeg_has_no_alpha_and_is_composited_over_white() {
     assert!(near(img.get_pixel(7, 4), [0, 0, 255]), "{:?}", img.get_pixel(7, 4));
     assert!(encode_jpeg(0, 8, &[], 90).is_err());
 }
+
+#[test]
+fn adjusted_images_export_their_adjusted_pixels_to_svg_and_pdf() {
+    let (mut d, id) = doc_with_image(3, 2);
+    let node = d.children(d.first_page())[0];
+    let plain_svg = export_svg(&d, &[node], 1.0).unwrap();
+    let adjust = rf_model::ImageAdjust { saturation: -1.0, ..Default::default() };
+    d.get_mut(node).unwrap().fills = vec![Paint::Image(ImagePaint { adjust, ..ImagePaint::new(id, ImageScaleMode::Fit) })];
+    let svg = export_svg(&d, &[node], 1.0).unwrap();
+    assert_ne!(svg, plain_svg);
+    let b64 = svg.split("data:image/png;base64,").nth(1).unwrap().split('"').next().unwrap();
+    let png = rf_model::base64_decode(b64).unwrap();
+    let px = rf_render::decode_image(&png).unwrap();
+    assert!(px.rgba.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]), "greyscale pixels embedded");
+    let pdf = crate::export_pdf(&d, &[node]).unwrap();
+    assert!(pdf.warnings.is_empty(), "{:?}", pdf.warnings);
+    // The adjustment survives a save and load.
+    let back = document_from_str(&document_to_string(&d).unwrap()).unwrap();
+    assert_eq!(back.get(node).unwrap().fills[0].image().unwrap().adjust, adjust);
+}

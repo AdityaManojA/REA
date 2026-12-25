@@ -54,7 +54,7 @@ pub struct Color {
 mod image;
 pub use image::{
     base64_decode, base64_encode, decoded_total, ExportFormat, ExportSetting, ImageBlob, ImageError, ImageFormat, ImageId,
-    ImagePaint, ImageScaleMode, MAX_DECODED_BYTES, MAX_EXPORT_SCALE, MAX_EXPORT_SETTINGS, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
+    ImageAdjust, ImagePaint, ImageScaleMode, MAX_DECODED_BYTES, MAX_EXPORT_SCALE, MAX_EXPORT_SETTINGS, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
     MAX_SUFFIX_CHARS, MAX_TILE_SCALE, MIN_EXPORT_SCALE, MIN_TILE_SCALE,
 };
 mod paint;

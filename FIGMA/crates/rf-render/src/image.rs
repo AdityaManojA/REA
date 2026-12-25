@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use kurbo::{Affine, BezPath, Rect, Size};
-use rf_model::{Document, ImageFormat, ImageId, ImageScaleMode, Paint, MAX_IMAGE_SIDE};
+use rf_model::{Document, ImageAdjust, ImageFormat, ImageId, ImagePaint, ImageScaleMode, Paint, MAX_IMAGE_SIDE};
 use vello::peniko::{self, Blob, Brush, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageQuality};
 use vello::Scene;
 
@@ -72,17 +72,18 @@ struct Entry {
 }
 
 thread_local! {
-    static CACHE: RefCell<HashMap<ImageId, Entry>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<(ImageId, [u64; 5]), Entry>> = RefCell::new(HashMap::new());
 }
 
-/// The decoded image `id` of `doc` (decoding it on first use); `None` when it is missing or
-/// does not decode.
-fn cached(doc: &Document, id: &ImageId) -> Option<ImageData> {
+/// The decoded image `id` of `doc` with `adjust` applied (decoding it on first use); `None`
+/// when it is missing or does not decode.
+fn cached(doc: &Document, id: &ImageId, adjust: &ImageAdjust) -> Option<ImageData> {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
-        let e = c.entry(id.clone()).or_insert_with(|| {
+        let e = c.entry((id.clone(), adjust.key())).or_insert_with(|| {
             let data = doc.image(id).and_then(|b| decode_image(&b.bytes).ok()).map(|d| {
-                let d = fit_side(d, MAX_DRAW_SIDE);
+                let mut d = fit_side(d, MAX_DRAW_SIDE);
+                adjust.apply(&mut d.rgba);
                 ImageData {
                     data: Blob::from(d.rgba),
                     format: peniko::ImageFormat::Rgba8,
@@ -96,6 +97,21 @@ fn cached(doc: &Document, id: &ImageId) -> Option<ImageData> {
         e.used = true;
         e.data.clone()
     })
+}
+
+/// The image of `ip` with its adjustments applied, encoded as PNG (for exports that embed
+/// image bytes); `None` when the paint has no adjustments or the image is missing or does
+/// not decode.
+pub fn adjusted_png(doc: &Document, ip: &ImagePaint) -> Option<Vec<u8>> {
+    if ip.adjust.is_identity() {
+        return None;
+    }
+    let mut d = decode_image(&doc.image(&ip.image)?.bytes).ok()?;
+    ip.adjust.apply(&mut d.rgba);
+    let img = image::RgbaImage::from_raw(d.width, d.height, d.rgba)?;
+    let mut out = Vec::new();
+    img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    Some(out)
 }
 
 /// Forgets the images not used since the last sweep.
@@ -119,7 +135,7 @@ pub(crate) fn fill(out: &mut Scene, doc: &Document, t: Affine, size: Size, path:
     if !is_drawn(paint) {
         return;
     }
-    let (Some(blob), Some(data)) = (doc.image(&ip.image), cached(doc, &ip.image)) else { return };
+    let (Some(blob), Some(data)) = (doc.image(&ip.image), cached(doc, &ip.image, &ip.adjust)) else { return };
     let (dw, dh) = (f64::from(data.width), f64::from(data.height));
     // The paint is placed by the image's real size; the drawn pixels may be scaled down.
     let bt = ip.image_to_local(size, f64::from(blob.width), f64::from(blob.height))

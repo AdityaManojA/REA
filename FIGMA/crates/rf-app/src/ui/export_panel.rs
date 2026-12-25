@@ -6,6 +6,7 @@ use rf_editor::Editor;
 use rf_model::{ExportFormat, ExportSetting, MAX_EXPORT_SCALE, MAX_EXPORT_SETTINGS, MAX_SUFFIX_CHARS};
 
 use super::{test_rect, Action, TEXT_WEAK};
+use crate::props::PaintEdit;
 use crate::files::IoCmd;
 
 /// The setting added by "+": PNG at 1× first, then the last one at the next whole scale.
@@ -39,6 +40,41 @@ pub(super) fn image_section(ui: &mut Ui, ed: &Editor, out: &mut Vec<Action>) {
             });
             if mode != ip.mode {
                 out.push(Action::Io(IoCmd::ImageMode(i, mode)));
+            }
+        });
+        image_adjust(ui, i, ip, out);
+    }
+}
+
+/// Exposure, contrast, saturation, temperature and tint sliders of image fill `i`, and a
+/// Reset button when any is set. A drag is one undo step.
+fn image_adjust(ui: &mut Ui, i: usize, ip: &rf_model::ImagePaint, out: &mut Vec<Action>) {
+    for (k, name) in rf_model::ImageAdjust::NAMES.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.add_sized([72.0, 18.0], egui::Label::new(RichText::new(*name).color(TEXT_WEAK)));
+            let mut adjust = ip.adjust;
+            let mut v = adjust.values()[k] * 100.0;
+            let r = ui.add(egui::Slider::new(&mut v, -100.0..=100.0).step_by(1.0).show_value(true));
+            test_rect(ui, &format!("image {i} {}", name.to_lowercase()), r.rect);
+            if r.changed() {
+                *adjust.value_mut(k) = (v / 100.0).clamp(-1.0, 1.0);
+                if adjust != ip.adjust {
+                    out.push(Action::Paint { edit: PaintEdit::ImageAdjust(i, adjust), dragging: r.dragged() });
+                }
+            }
+            if r.drag_stopped() {
+                out.push(Action::EndGesture);
+            }
+        });
+    }
+    if !ip.adjust.is_identity() {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let r = ui.button("Reset adjustments");
+            test_rect(ui, &format!("image {i} reset"), r.rect);
+            if r.clicked() {
+                out.push(Action::Paint { edit: PaintEdit::ImageAdjust(i, rf_model::ImageAdjust::default()), dragging: false });
             }
         });
     }

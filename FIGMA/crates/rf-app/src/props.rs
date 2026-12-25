@@ -172,6 +172,8 @@ pub enum PaintEdit {
     Rotation(f64),
     /// A page's background colour (shown with nothing selected).
     PageBackground(NodeId, Color),
+    /// The colour adjustments of fill `.0` (an image paint) of the selection.
+    ImageAdjust(usize, rf_model::ImageAdjust),
 }
 
 /// A text-style change for the single selected text node.
@@ -455,6 +457,17 @@ fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
         PaintEdit::EllipseArc(start, sweep, ratio) => ed.set_ellipse_arc(start, sweep, ratio),
         PaintEdit::Rotation(d) => ed.set_rotation(d),
         PaintEdit::PageBackground(page, c) => _ = ed.set_page_background(page, c),
+        PaintEdit::ImageAdjust(index, adjust) => {
+            if adjust.is_valid() {
+                ed.edit_fills(|fills| {
+                    let mut f = fills.to_vec();
+                    if let Some(ip) = f.get(index).and_then(|p| p.image().cloned()) {
+                        f[index] = f[index].with_base(rf_model::Paint::Image(rf_model::ImagePaint { adjust, ..ip }));
+                    }
+                    f
+                });
+            }
+        }
     }
 }
 
@@ -656,6 +669,24 @@ mod tests {
         let b = ed.selection_bounds().unwrap();
         assert!((b.x0 - 10.0).abs() < 1e-9 && (b.y1 - 30.0).abs() < 1e-9, "{b:?}");
         assert_eq!(ed.doc().get(a).unwrap().transform, Affine::translate((10.0, 10.0)));
+    }
+
+    #[test]
+    fn image_adjust_drag_is_one_step_and_ignores_other_fills() {
+        let (mut ed, a, _) = setup();
+        let img = rf_model::ImagePaint::new(rf_model::ImageId::of(b"x"), rf_model::ImageScaleMode::Fill);
+        let fills = vec![Paint::Solid(rgb(1.0, 0.0, 0.0)), Paint::Image(img)];
+        ed.edit_fills(|_| fills.clone());
+        let mut p = Props::default();
+        for v in [0.1, 0.3, 0.5] {
+            p.set_paint(&mut ed, PaintEdit::ImageAdjust(1, rf_model::ImageAdjust { exposure: v, ..Default::default() }), true);
+        }
+        p.set_paint(&mut ed, PaintEdit::ImageAdjust(0, rf_model::ImageAdjust { exposure: 1.0, ..Default::default() }), true);
+        p.end(&mut ed);
+        let fills = &ed.doc().get(a).unwrap().fills;
+        assert_eq!(fills[1].image().unwrap().adjust.exposure, 0.5);
+        assert_eq!(fills[0], Paint::Solid(rgb(1.0, 0.0, 0.0)));
+        assert_eq!(undo_depth(&mut ed), 2, "set the fills, then one adjust drag");
     }
 
     #[test]
