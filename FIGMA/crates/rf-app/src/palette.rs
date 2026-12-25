@@ -37,6 +37,10 @@ pub enum PanelAction {
     VersionPreview(PathBuf),
     VersionRestore(PathBuf),
     VersionDelete(PathBuf),
+    /// The Libraries window (wave 11).
+    Library(crate::libraries::LibraryCmd),
+    /// The Scripts window (wave 11).
+    Script(crate::scripts_panel::ScriptCmd),
 }
 
 /// When a command applies.
@@ -184,6 +188,8 @@ pub fn commands() -> Vec<Command> {
         c("view.inspect", "Inspect mode on or off", "Shift+D", Always, A::Inspect(InspectCmd::Toggle)),
         c("view.present", "Present prototype", "Ctrl+Alt+Enter", Always, A::Present),
         c("file.record_gif", "Record prototype as GIF…", "", Always, A::Io(IoCmd::RecordGif(None))),
+        c("view.libraries", "Libraries…", "", Always, A::Panel(PanelAction::Library(crate::libraries::LibraryCmd::Toggle))),
+        c("view.scripts", "Scripts…", "", Always, A::Panel(PanelAction::Script(crate::scripts_panel::ScriptCmd::Toggle))),
     ]
 }
 

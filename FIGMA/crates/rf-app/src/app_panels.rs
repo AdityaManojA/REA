@@ -16,6 +16,8 @@ impl App {
             PanelAction::Shortcuts => ctx.iter().for_each(shortcuts::toggle),
             PanelAction::Variables => ctx.iter().for_each(crate::ui::toggle_variables_window),
             PanelAction::SelectAll => self.input.editor.select_all(),
+            PanelAction::Library(c) => return self.library_cmd(c),
+            PanelAction::Script(c) => return self.script_cmd(c),
             PanelAction::FindGo(id) => {
                 // A match on another page: show that page first.
                 if let Some(page) = rf_scene::page_of(self.input.editor.doc(), id) {

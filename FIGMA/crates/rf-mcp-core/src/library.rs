@@ -138,7 +138,7 @@ fn kind_name(k: AssetKind) -> String {
 
 /// A loaded library, or why it could not be.
 pub enum Loaded {
-    Ok(Document),
+    Ok(Box<Document>),
     Missing,
     Unreadable(String),
     NotALibrary,
@@ -152,7 +152,7 @@ pub fn load_library(path: &std::path::Path, id: Option<&str>) -> Loaded {
     }
     match rf_io::load_document(path) {
         Ok(d) => match rf_editor::library_id(&d) {
-            Some(found) if id.is_none_or(|i| i == found) => Loaded::Ok(d),
+            Some(found) if id.is_none_or(|i| i == found) => Loaded::Ok(Box::new(d)),
             _ => Loaded::NotALibrary,
         },
         Err(e) => Loaded::Unreadable(e.to_string()),
@@ -177,7 +177,7 @@ impl Ctx<'_> {
 
     fn loaded(&self, link: &LibraryLink) -> ToolResult<Document> {
         match load_library(&self.link_path(link), Some(&link.id)) {
-            Loaded::Ok(d) => Ok(d),
+            Loaded::Ok(d) => Ok(*d),
             Loaded::Missing => err(format!("the library file {:?} was not found", link.path), "move it back, or unlink and link it again"),
             Loaded::Unreadable(e) => err(format!("the library file {:?} could not be read: {e}", link.path), "open it in rf to check it"),
             Loaded::NotALibrary => err(format!("{:?} is no longer the published library {:?}", link.path, link.name), "publish it again, or unlink it"),
@@ -211,7 +211,7 @@ impl Ctx<'_> {
             return err("a document cannot link itself", "link another .rf file");
         }
         let lib = match load_library(&path, None) {
-            Loaded::Ok(d) => d,
+            Loaded::Ok(d) => *d,
             Loaded::NotALibrary => return err(format!("{:?} is not published as a library", p.path), "open it and publish it (library_publish) first"),
             Loaded::Missing => return err(format!("{:?} was not found", p.path), "give a path relative to the document's folder"),
             Loaded::Unreadable(e) => return err(format!("{:?} could not be read: {e}", p.path), "check it is an rf document"),
