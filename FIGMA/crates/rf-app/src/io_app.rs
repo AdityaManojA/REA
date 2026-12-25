@@ -64,6 +64,10 @@ impl App {
                 false
             }
             IoCmd::ImportTokens => self.import_tokens(),
+            IoCmd::RecordGif(flow) => {
+                self.record_gif(flow);
+                false
+            }
         }
     }
 

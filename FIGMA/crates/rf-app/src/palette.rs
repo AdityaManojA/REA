@@ -183,6 +183,7 @@ pub fn commands() -> Vec<Command> {
         c("view.assistant", "Assistant access on or off", "", Always, A::AssistantAccess),
         c("view.inspect", "Inspect mode on or off", "Shift+D", Always, A::Inspect(InspectCmd::Toggle)),
         c("view.present", "Present prototype", "Ctrl+Alt+Enter", Always, A::Present),
+        c("file.record_gif", "Record prototype as GIF…", "", Always, A::Io(IoCmd::RecordGif(None))),
     ]
 }
 

@@ -29,6 +29,7 @@ mod mcp_server;
 mod palette;
 mod present;
 mod props;
+mod record_app;
 mod snapshots;
 mod rulers;
 mod shortcuts;

@@ -633,6 +633,8 @@ mod svg_in;
 mod svg_effects;
 mod svg_out;
 mod pdf_out;
+mod gif_out;
+pub use gif_out::{encode_gif, GifWriter, MAX_GIF_FRAMES};
 pub use svg_in::{import_svg, import_svg_into, looks_like_svg, unsupported_summary, SvgImport, MAX_SVG_BYTES, MAX_SVG_NODES};
 pub use svg_out::export_svg;
 // Wave 5: CSS for one node and HTML + CSS export of a frame.

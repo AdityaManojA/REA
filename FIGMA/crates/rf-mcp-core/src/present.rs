@@ -159,6 +159,7 @@ pub(crate) fn tools(_mode: Mode) -> Vec<ToolSpec> {
             edit(false, false),
         ),
         t("prototype_state", STATE, schema::<StateParams>(), READ),
+        t("prototype_record", crate::record::RECORD, schema::<crate::record::RecordParams>(), edit(true, true)),
     ]
 }
 
@@ -171,6 +172,9 @@ pub(crate) fn call(ctx: &mut Ctx<'_>, name: &str, args: Value) -> Result<ToolOut
                 .and_then(|p| ctx.prototype_input(&p)),
             "prototype_state" => crate::dispatch::parse::<StateParams>(name, args)
                 .and_then(|p| ctx.prototype_state(&p)),
+            "prototype_record" => {
+                return Ok(ToolOutput::json(crate::dispatch::parse::<crate::record::RecordParams>(name, args).and_then(|p| ctx.prototype_record(&p))));
+            }
             _ => return Err(args),
         };
     Ok(match out {
@@ -306,6 +310,14 @@ impl Ctx<'_> {
     }
 
     pub fn prototype_play(&mut self, params: &PlayParams) -> ToolResult<PlayState> {
+        let mut player = self.new_player(params)?;
+        let out = state(&mut player, None);
+        *self.player_slot()? = Some(player);
+        Ok(out)
+    }
+
+    /// A player of the current page's prototype from `params`' start or flow.
+    pub(crate) fn new_player(&self, params: &PlayParams) -> ToolResult<Player> {
         let doc = self.ed.doc();
         let page = self.ed.current_page();
         let preferred = match (&params.start, &params.flow) {
@@ -359,11 +371,7 @@ impl Ctx<'_> {
         let measure: rf_editor::TextMeasure = std::sync::Arc::new(|p, wrap| {
             rf_render::measure_text(p, wrap.unwrap_or(f64::INFINITY))
         });
-        let mut player = Player::new(doc, page, start, Some(measure))
-            .map_err(|e| ToolError::new(e, "pass a top-level frame of the current page"))?;
-        let out = state(&mut player, None);
-        *self.player_slot()? = Some(player);
-        Ok(out)
+        Player::new(doc, page, start, Some(measure)).map_err(|e| ToolError::new(e, "pass a top-level frame of the current page"))
     }
 
     pub fn prototype_state(
@@ -391,66 +399,73 @@ impl Ctx<'_> {
             600_000.0,
         )?;
         self.with_player(|ctx, p| {
-            let mut note = None;
-            let at = |p: &mut Player| -> ToolResult<Point> {
-                if let Some(n) = &params.node {
-                    let id = parse_id(n)?;
-                    let b = p.display().bounds_of(id).ok_or_else(|| ToolError::new(format!("{n} is not on screen"), "prototype_state shows the screen and overlays; aim at a layer of them, or give x, y"))?;
-                    return Ok(b.center());
-                }
-                match (params.x, params.y) {
-                    (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Ok(Point::new(x, y)),
-                    _ => Err(ToolError::new("this action needs node, or x and y", "aim at a layer by id, or at a point in screen space")),
-                }
-            };
-            match params.action {
-                InputAction::Click => {
-                    let pt = at(p)?;
-                    let before = (p.screen(), p.overlays().len(), p.now());
-                    p.click(pt);
-                    if p.hints_showing() && before == (p.screen(), p.overlays().len(), p.now()) {
-                        note = Some("the click reached no interaction".into());
-                    }
-                }
-                InputAction::Hover => {
-                    let pt = at(p)?;
-                    p.pointer_move(pt);
-                }
-                InputAction::Press => {
-                    let pt = at(p)?;
-                    p.pointer_move(pt);
-                    p.pointer_down(pt);
-                }
-                InputAction::Release => {
-                    let pt = at(p)?;
-                    p.pointer_up(pt);
-                }
-                InputAction::Key => {
-                    let key = params.key.as_deref().filter(|k| !k.is_empty() && k.len() <= 64).ok_or_else(|| ToolError::new("key needs key", "e.g. \"Enter\", \"Shift+K\", \"ArrowRight\""))?;
-                    if !p.key(key) {
-                        note = Some(format!("no layer on screen reacts to {key}"));
-                    }
-                }
-                InputAction::Scroll => {
-                    let pt = at(p)?;
-                    let d = Vec2::new(params.dx.unwrap_or(0.0), params.dy.unwrap_or(0.0));
-                    if !(d.x.is_finite() && d.y.is_finite()) {
-                        return Err(ToolError::new("dx and dy must be finite", "pixels the content moves"));
-                    }
-                    p.pointer_move(pt);
-                    if !p.wheel(pt, d) {
-                        note = Some("nothing there scrolls that way".into());
-                    }
-                }
-                InputAction::Back => p.back(),
-                InputAction::Restart => p.restart(),
-                InputAction::Wait => {}
-            }
+            let note = apply_input(p, params)?;
             p.advance(advance);
             let png = if params.render == Some(true) { Some(ctx.player_png(p, params.scale)?) } else { None };
             Ok((state(p, note), png))
         })
     }
+}
+
+/// Sends `params`' input (not its clock advance) to `p`; returns a note when it reached
+/// nothing.
+pub(crate) fn apply_input(p: &mut Player, params: &InputParams) -> ToolResult<Option<String>> {
+    let mut note = None;
+    let at = |p: &mut Player| -> ToolResult<Point> {
+        if let Some(n) = &params.node {
+            let id = parse_id(n)?;
+            let b = p.display().bounds_of(id).ok_or_else(|| ToolError::new(format!("{n} is not on screen"), "prototype_state shows the screen and overlays; aim at a layer of them, or give x, y"))?;
+            return Ok(b.center());
+        }
+        match (params.x, params.y) {
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Ok(Point::new(x, y)),
+            _ => Err(ToolError::new("this action needs node, or x and y", "aim at a layer by id, or at a point in screen space")),
+        }
+    };
+    match params.action {
+        InputAction::Click => {
+            let pt = at(p)?;
+            let before = (p.screen(), p.overlays().len(), p.now());
+            p.click(pt);
+            if p.hints_showing() && before == (p.screen(), p.overlays().len(), p.now()) {
+                note = Some("the click reached no interaction".into());
+            }
+        }
+        InputAction::Hover => {
+            let pt = at(p)?;
+            p.pointer_move(pt);
+        }
+        InputAction::Press => {
+            let pt = at(p)?;
+            p.pointer_move(pt);
+            p.pointer_down(pt);
+        }
+        InputAction::Release => {
+            let pt = at(p)?;
+            p.pointer_up(pt);
+        }
+        InputAction::Key => {
+            let key = params.key.as_deref().filter(|k| !k.is_empty() && k.len() <= 64).ok_or_else(|| ToolError::new("key needs key", "e.g. \"Enter\", \"Shift+K\", \"ArrowRight\""))?;
+            if !p.key(key) {
+                note = Some(format!("no layer on screen reacts to {key}"));
+            }
+        }
+        InputAction::Scroll => {
+            let pt = at(p)?;
+            let d = Vec2::new(params.dx.unwrap_or(0.0), params.dy.unwrap_or(0.0));
+            if !(d.x.is_finite() && d.y.is_finite()) {
+                return Err(ToolError::new("dx and dy must be finite", "pixels the content moves"));
+            }
+            p.pointer_move(pt);
+            if !p.wheel(pt, d) {
+                note = Some("nothing there scrolls that way".into());
+            }
+        }
+        InputAction::Back => p.back(),
+        InputAction::Restart => p.restart(),
+        InputAction::Wait => {}
+    }
+    Ok(note)
 }
 
 #[cfg(test)]

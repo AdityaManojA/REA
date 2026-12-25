@@ -117,9 +117,9 @@ fn table_covers_every_command() {
     wanted.extend(edits.into_iter().map(Action::Edit));
     wanted.extend(views.map(Action::View));
     // Per-node export commands take a node and settings: they are panel controls.
-    for io in [IoCmd::PlaceImage, IoCmd::Import, IoCmd::CopyAsPng, IoCmd::CopyAsSvg] {
+    for io in [IoCmd::PlaceImage, IoCmd::Import, IoCmd::CopyAsPng, IoCmd::CopyAsSvg, IoCmd::RecordGif(None)] {
         match io {
-            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) | IoCmd::ExportTokens(_) | IoCmd::ImportTokens => {}
+            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) | IoCmd::ExportTokens(_) | IoCmd::ImportTokens | IoCmd::RecordGif(_) => {}
         }
         wanted.push(Action::Io(io));
     }

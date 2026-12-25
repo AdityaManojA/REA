@@ -2811,6 +2811,7 @@ dependencies = [
 name = "rf-mcp-core"
 version = "0.1.0"
 dependencies = [
+ "image",
  "kurbo",
  "png",
  "rf-editor",

@@ -112,6 +112,15 @@ pub fn pick_json(parent: Option<&Window>, save: bool, file_name: &str) -> Option
     }
 }
 
+/// Where to save a prototype recording.
+pub fn pick_gif(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
+    let mut d = FileDialog::new().set_title("Save recording").set_file_name(file_name).add_filter("Animated GIF", &["gif"]);
+    if let Some(w) = parent {
+        d = d.set_parent(w);
+    }
+    d.save_file().map(|p| with_default_extension(p, "gif"))
+}
+
 /// A folder to export into.
 pub fn pick_folder(parent: Option<&Window>, title: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title(title);
@@ -139,6 +148,8 @@ pub enum IoCmd {
     ExportTokens(rf_model::CollectionId),
     /// Read JSON design tokens into a collection.
     ImportTokens,
+    /// Record the current page's prototype (from this flow, else the default start) as a GIF.
+    RecordGif(Option<String>),
 }
 
 /// The keyboard shortcut for an `IoCmd`, if any.
