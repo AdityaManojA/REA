@@ -219,7 +219,7 @@ fn scripts_are_saved_as_one_undoable_step_and_checked() {
     let mut ed = consumer();
     let s = rf_model::Script { name: "Grid".into(), source: "[]".into() };
     assert!(ed.set_scripts(vec![s.clone()]));
-    assert_eq!(ed.scripts(), [s.clone()]);
+    assert_eq!(ed.scripts(), std::slice::from_ref(&s));
     assert!(!ed.set_scripts(vec![rf_model::Script { name: String::new(), source: "[]".into() }]));
     ed.undo();
     assert!(ed.scripts().is_empty());
