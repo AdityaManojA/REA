@@ -630,6 +630,9 @@ mod tokens;
 pub use tokens::{export_tokens, parse_tokens, Tokens};
 pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg, IMAGE_EXTENSIONS};
 mod svg_in;
+mod foreign;
+mod dxf_in;
+pub use foreign::{import_foreign_into, ForeignImport, FOREIGN_EXTENSIONS, MAX_FOREIGN_BYTES};
 mod svg_effects;
 mod svg_out;
 mod pdf_out;
@@ -651,6 +654,8 @@ mod image_tests;
 mod structure_tests;
 #[cfg(test)]
 mod svg_tests;
+#[cfg(test)]
+mod foreign_tests;
 #[cfg(test)]
 mod mask_tests;
 #[cfg(test)]

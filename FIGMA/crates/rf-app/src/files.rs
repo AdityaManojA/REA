@@ -88,11 +88,16 @@ pub fn pick_images(parent: Option<&Window>) -> Vec<PathBuf> {
     d.pick_files().unwrap_or_default()
 }
 
-/// SVG or image files to import.
+/// SVG, image, design or drawing files to import.
 pub fn pick_import(parent: Option<&Window>) -> Vec<PathBuf> {
     let mut exts = vec!["svg"];
     exts.extend(rf_io::IMAGE_EXTENSIONS);
-    let mut d = FileDialog::new().set_title("Import").add_filter("SVG or image", &exts).add_filter("SVG", &["svg"]);
+    exts.extend(rf_io::FOREIGN_EXTENSIONS);
+    let mut d = FileDialog::new()
+        .set_title("Import")
+        .add_filter("SVG, image, design or drawing", &exts)
+        .add_filter("SVG", &["svg"])
+        .add_filter("Design or drawing", &rf_io::FOREIGN_EXTENSIONS);
     if let Some(w) = parent {
         d = d.set_parent(w);
     }

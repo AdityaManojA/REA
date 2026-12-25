@@ -629,6 +629,17 @@ session_tools! {
     batch(p: &BatchParams) -> ToolResult<BatchOut>;
 }
 
+/// What `import_svg` reads: SVG and `rf_io::FOREIGN_EXTENSIONS`.
+const IMPORT_EXTENSIONS: [&str; rf_io::FOREIGN_EXTENSIONS.len() + 1] = {
+    let mut all = ["svg"; rf_io::FOREIGN_EXTENSIONS.len() + 1];
+    let mut i = 0;
+    while i < rf_io::FOREIGN_EXTENSIONS.len() {
+        all[i + 1] = rf_io::FOREIGN_EXTENSIONS[i];
+        i += 1;
+    }
+    all
+};
+
 impl Ctx<'_> {
     // ---- helpers ----
 
@@ -1534,30 +1545,49 @@ impl Ctx<'_> {
         paints::fills_param(&fill, &fills)
     }
 
-    /// Imports an SVG file from the document's folder as one group (one undo step).
+    /// Imports an SVG, design or drawing file from the document's folder (one undo step).
     pub fn import_svg(&mut self, p: &ImportSvgParams) -> ToolResult<SvgImported> {
-        let path = render::resolve_input_path(&self.dir()?, &p.path, &["svg"])?;
+        let path = render::resolve_input_path(&self.dir()?, &p.path, &IMPORT_EXTENSIONS)?;
         let parent = p.parent.as_deref().map(|s| self.container(s)).transpose()?;
-        let bytes = render::read_limited(&path, rf_io::MAX_SVG_BYTES)?;
-        let text = String::from_utf8(bytes).map_err(|_| ToolError::new("the SVG is not UTF-8 text", "save it as UTF-8"))?;
-        let name = path.file_name().map_or_else(|| "SVG".into(), |n| n.to_string_lossy().into_owned());
-        let imp = rf_io::import_svg(&text, &name).map_err(|e| ToolError::new(format!("could not import {:?}: {e}", p.path), "check the file is a valid SVG"))?;
-        self.room_for(imp.doc.len().saturating_sub(1))?;
-        let unsupported = imp.summary();
+        let name = path.file_name().map_or_else(|| "Import".into(), |n| n.to_string_lossy().into_owned());
+        let ext = path.extension().map_or_else(String::new, |e| e.to_string_lossy().to_ascii_lowercase());
+        let failed = |e: rf_io::IoError| ToolError::new(format!("could not import {:?}: {e}", p.path), format!("check the file is a valid .{ext} file"));
+        let (doc, unsupported) = if ext == "svg" {
+            let bytes = render::read_limited(&path, rf_io::MAX_SVG_BYTES)?;
+            let text = String::from_utf8(bytes).map_err(|_| ToolError::new("the SVG is not UTF-8 text", "save it as UTF-8"))?;
+            let imp = rf_io::import_svg(&text, &name).map_err(failed)?;
+            let summary = imp.summary();
+            (imp.doc, summary)
+        } else {
+            let bytes = render::read_limited(&path, rf_io::MAX_FOREIGN_BYTES)?;
+            let mut doc = rf_model::Document::new(0);
+            let imp = rf_io::import_foreign_into(&mut doc, &bytes, &name, &ext).map_err(failed)?;
+            let summary = rf_io::unsupported_summary(&imp.unsupported);
+            (doc, summary)
+        };
+        self.room_for(doc.len().saturating_sub(1))?;
         self.edit("Import SVG", |s| {
-            let made = s.ed.paste(&imp.doc, kurbo::Vec2::ZERO);
-            let Some(&group) = made.first() else {
-                return err("the SVG could not be added", "the document's images may be full (256 MB decoded)");
-            };
-            if let Some(parent) = parent.filter(|p| s.doc().get(group).and_then(|n| n.parent) != Some(*p)) {
-                let index = s.doc().children(parent).len();
-                if !s.ed.move_node(group, parent, index) {
-                    return err("could not move the import into parent", "pass a frame, group or the root");
+            let made = s.ed.paste(&doc, kurbo::Vec2::ZERO);
+            if made.is_empty() {
+                return err("the import could not be added", "the document's images may be full (256 MB decoded)");
+            }
+            if let Some(parent) = parent {
+                for &node in &made {
+                    if s.doc().get(node).and_then(|n| n.parent) == Some(parent) {
+                        continue;
+                    }
+                    let index = s.doc().children(parent).len();
+                    if !s.ed.move_node(node, parent, index) {
+                        return err("could not move the import into parent", "pass a frame, group or the root");
+                    }
                 }
             }
-            s.select(&[group]);
-            let mut ids = vec![format_id(group)];
-            ids.extend(s.doc().children(group).iter().map(|c| format_id(*c)));
+            s.select(&made);
+            let mut ids = Vec::new();
+            for &node in &made {
+                ids.push(format_id(node));
+                ids.extend(s.doc().children(node).iter().map(|c| format_id(*c)));
+            }
             Ok(SvgImported { ids, unsupported })
         })
     }

@@ -95,8 +95,13 @@ fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| rf_io::IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Imports `paths` (SVG and PNG/JPEG/WebP/GIF files; others are reported and skipped)
-/// centred on `at` as one undo step. Images become image-filled rectangles named after
+/// The path's extension when `rf_io::import_foreign_into` reads it.
+fn foreign_ext(path: &Path) -> Option<&str> {
+    path.extension().and_then(|e| e.to_str()).filter(|e| rf_io::FOREIGN_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Imports `paths` (SVG, PNG/JPEG/WebP/GIF and `rf_io::FOREIGN_EXTENSIONS` files; others
+/// are reported and skipped) centred on `at` as one undo step. Images become image-filled rectangles named after
 /// their files; each SVG becomes one group named after its file; they cascade by 20 units.
 pub fn import_paths(input: &mut Input, paths: &[PathBuf], at: Point, view: Rect) -> Report {
     input.end_text_edit();
@@ -118,8 +123,19 @@ pub fn import_paths(input: &mut Input, paths: &[PathBuf], at: Point, view: Rect)
                 })
         } else if is_image(path) {
             rf_io::read_image_file(path).map_err(|e| e.to_string()).and_then(|blob| add_image_node(&mut clip, name.clone(), blob, offset, view).map(|_| ()))
+        } else if let Some(ext) = foreign_ext(path) {
+            read_limited(path, rf_io::MAX_FOREIGN_BYTES)
+                .and_then(|bytes| rf_io::import_foreign_into(&mut clip, &bytes, &name, ext).map_err(|e| e.to_string()))
+                .map(|imp| {
+                    for id in imp.nodes {
+                        if let Some(n) = clip.get_mut(id) {
+                            n.transform = Affine::translate(offset) * n.transform;
+                        }
+                    }
+                    report.notes.extend(rf_io::unsupported_summary(&imp.unsupported).map(|s| format!("{name}: {s}")));
+                })
         } else {
-            Err("not an SVG, PNG, JPEG, WebP or GIF file".into())
+            Err("not a file rf can import".into())
         };
         match added {
             Ok(()) => k += 1.0,

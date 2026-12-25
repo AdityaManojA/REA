@@ -910,9 +910,10 @@ pub struct ExportParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSvgParams {
-    /// An .svg file inside the document's folder (relative path, at most 16 MB).
+    /// A file inside the document's folder (relative path): .svg (at most 16 MB), or a design
+    /// or drawing file rf reads (at most 128 MB).
     pub path: String,
-    /// Container for the imported group (default: the root).
+    /// Container for the imported layers (default: the page).
     #[serde(default)]
     pub parent: Option<String>,
 }
