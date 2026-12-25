@@ -15,7 +15,7 @@ pub const MAX_FOREIGN_BYTES: usize = 128 * 1024 * 1024;
 /// At most this many nodes are created by one import.
 pub const MAX_FOREIGN_NODES: usize = 50_000;
 /// Extensions `import_foreign_into` accepts (lower case).
-pub const FOREIGN_EXTENSIONS: [&str; 5] = ["dxf", "sketch", "pdf", "ai", "psd"];
+pub const FOREIGN_EXTENSIONS: [&str; 6] = ["sketch", "penpot", "pdf", "ai", "psd", "dxf"];
 
 /// What an import added.
 #[derive(Debug)]
@@ -47,6 +47,7 @@ pub fn import_foreign_into(doc: &mut Document, bytes: &[u8], name: &str, ext: &s
                     "sketch" => crate::sketch_in::import(&mut b, bytes),
                     "pdf" | "ai" => crate::pdf_in::import(&mut b, bytes),
                     "psd" => crate::psd_in::import(&mut b, bytes, name),
+                    "penpot" => crate::penpot::import(&mut b, bytes),
                     _ => Err(bad(format!(".{ext} files cannot be imported"))),
                 }?;
                 Ok(b.unsupported)

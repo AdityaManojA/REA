@@ -252,3 +252,53 @@ fn psd_layers_and_folders() {
         assert!(import_foreign_into(&mut Document::new(0), &psd()[..cut], "x", "psd").is_err(), "{cut}");
     }
 }
+
+#[test]
+fn penpot_export_imports_back() {
+    use kurbo::{Affine, Point, Size};
+    use rf_model::{Color, Effect, EffectKind, ImagePaint, ImageScaleMode, NewNode, Paint, Stroke, TextProps};
+    let mut doc = Document::new(0);
+    let png = crate::encode_png(2, 2, &[255; 16]).unwrap();
+    let image = doc.add_image(crate::image_blob_from_bytes(&png).unwrap()).unwrap();
+    let page = doc.first_page();
+    let red = Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    let add = |doc: &mut Document, parent, kind, name: &str, size: Size, at: Affine| {
+        let mut n = NewNode::new(kind, name, size);
+        n.transform = at;
+        n.fills = vec![red.clone()];
+        let i = doc.children(parent).len();
+        doc.insert(parent, i, n).unwrap()
+    };
+    let board = add(&mut doc, page, NodeKind::Frame, "board", Size::new(200.0, 100.0), Affine::translate((50.0, 60.0)));
+    let turned = Affine::translate((30.0, 20.0)) * Affine::rotate(0.5);
+    let rect = add(&mut doc, board, NodeKind::RoundedRectangle, "rect", Size::new(40.0, 10.0), turned);
+    let n = doc.get_mut(rect).unwrap();
+    n.strokes = vec![Stroke::new(red.clone(), 3.0)];
+    n.effects = vec![Effect::new(EffectKind::DropShadow)];
+    n.opacity = 0.5;
+    let photo = add(&mut doc, board, NodeKind::Ellipse, "photo", Size::new(10.0, 10.0), Affine::translate((100.0, 10.0)));
+    doc.get_mut(photo).unwrap().fills = vec![Paint::Image(ImagePaint::new(image, ImageScaleMode::Fill))];
+    let star = add(&mut doc, board, NodeKind::Star, "star", Size::new(20.0, 20.0), Affine::translate((10.0, 60.0)));
+    let label = add(&mut doc, board, NodeKind::Text, "label", Size::new(80.0, 20.0), Affine::translate((60.0, 60.0)));
+    doc.get_mut(label).unwrap().props = NodeProps::Text(TextProps::new("one\ntwo", 14.0));
+
+    let exported = crate::export_penpot(&doc, "test").unwrap();
+    assert!(exported.warnings.is_empty(), "{:?}", exported.warnings);
+    let (back, r) = import(&exported.bytes, "penpot");
+    assert!(r.unsupported.is_empty(), "{:?}", r.unsupported);
+    for (name, id) in [("board", board), ("rect", rect), ("photo", photo), ("label", label)] {
+        let (a, b) = (doc.get(id).unwrap(), named(&back, name));
+        assert_eq!((b.kind, b.size.width.round(), b.size.height.round()), (a.kind, a.size.width, a.size.height), "{name}");
+        for p in [Point::ZERO, Point::new(10.0, 5.0)] {
+            assert!((a.transform * p).distance(b.transform * p) < 1e-6, "{name}");
+        }
+    }
+    let r = named(&back, "rect");
+    assert_eq!((r.opacity, r.strokes[0].width, r.effects.len()), (0.5, 3.0, 1));
+    assert!(named(&back, "photo").fills[0].image().is_some());
+    let (a, b) = (doc.get(star).unwrap(), named(&back, "star"));
+    let bounds = |n: &Node| (n.transform * rf_model::local_path(n)).bounding_box();
+    assert!((bounds(a).center() - bounds(b).center()).hypot() < 0.01);
+    let NodeProps::Text(t) = &named(&back, "label").props else { panic!("text") };
+    assert_eq!(t.content, "one\ntwo");
+}
