@@ -139,6 +139,8 @@ pub enum IoCmd {
     ExportTokens(rf_model::CollectionId),
     /// Read JSON design tokens into a collection.
     ImportTokens,
+    /// Print the selection, or else the current page (`print`).
+    Print,
 }
 
 fn message(parent: Option<&Window>, level: MessageLevel, text: &str, buttons: MessageButtons) -> MessageDialogResult {

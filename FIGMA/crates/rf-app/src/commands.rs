@@ -75,6 +75,7 @@ pub fn commands() -> Vec<Command> {
         c("file.history", "Version history…", "", Always, A::Panel(PanelAction::History)),
         c("file.place_image", "Place image…", "Ctrl+Shift+K", Always, A::Io(IoCmd::PlaceImage)),
         c("file.import", "Import…", "", Always, A::Io(IoCmd::Import)),
+        c("file.print", "Print (selection or page)…", "Ctrl+P", Always, A::Io(IoCmd::Print)),
         c("edit.copy_png", "Copy as PNG", "", Selection, A::Io(IoCmd::CopyAsPng)),
         c("edit.copy_svg", "Copy as SVG", "", Selection, A::Io(IoCmd::CopyAsSvg)),
         c("edit.copy_css", "Copy as CSS", "", Selection, A::Inspect(InspectCmd::CopyCss(rf_io::CssUnit::Px))),

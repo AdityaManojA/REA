@@ -29,6 +29,7 @@ mod layers;
 mod mcp_server;
 mod palette;
 mod present;
+mod print;
 mod props;
 mod snapshots;
 mod rulers;
