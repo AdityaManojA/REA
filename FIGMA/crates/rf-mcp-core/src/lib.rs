@@ -1566,7 +1566,7 @@ impl Ctx<'_> {
             (doc, summary)
         };
         self.room_for(doc.len().saturating_sub(1))?;
-        self.edit("Import SVG", |s| {
+        self.edit(if ext == "svg" { "Import SVG" } else { "Import" }, |s| {
             let made = s.ed.paste(&doc, kurbo::Vec2::ZERO);
             if made.is_empty() {
                 return err("the import could not be added", "the document's images may be full (256 MB decoded)");
@@ -1599,6 +1599,7 @@ impl Ctx<'_> {
             ExportFormatIn::Jpg => "jpg",
             ExportFormatIn::Svg => "svg",
             ExportFormatIn::Pdf => "pdf",
+            ExportFormatIn::Penpot => "penpot",
         };
         let target = render::resolve_output_path(&self.dir()?, &p.path, ext)?;
         let scale = check_range("scale", p.scale.unwrap_or(1.0), 0.01, 8.0)?;
@@ -1610,6 +1611,12 @@ impl Ctx<'_> {
         let write = |bytes: &[u8]| {
             std::fs::write(&target, bytes).map_err(|e| ToolError::new(format!("could not write the file: {e}"), "check the folder exists and is writable"))
         };
+        if p.format == ExportFormatIn::Penpot {
+            let title = target.file_stem().map_or_else(|| "Untitled".into(), |s| s.to_string_lossy().into_owned());
+            let out = rf_io::export_penpot(self.doc(), &title).map_err(|e| ToolError::new(format!("{e}"), "retry"))?;
+            write(&out.bytes)?;
+            return Ok(Exported { path: target.display().to_string(), width: 0, height: 0, scale: round3(scale), warnings: out.warnings });
+        }
         if p.format == ExportFormatIn::Svg {
             let tops = if ids.is_empty() { self.doc().children(self.ed.current_page()).to_vec() } else { ids.clone() };
             let svg = rf_io::export_svg(self.doc(), &tops, scale).map_err(|e| ToolError::new(format!("{e}"), "pass visible nodes"))?;

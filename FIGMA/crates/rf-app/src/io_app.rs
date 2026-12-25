@@ -59,11 +59,31 @@ impl App {
                 self.export_to_folder(&[id]);
                 false
             }
+            IoCmd::ExportPenpot => {
+                self.export_penpot();
+                false
+            }
             IoCmd::ExportTokens(c) => {
                 self.export_tokens(c);
                 false
             }
             IoCmd::ImportTokens => self.import_tokens(),
+        }
+    }
+
+    /// Writes every page as a Penpot file the user picks.
+    fn export_penpot(&mut self) {
+        let name = files::default_file_name(self.path.as_deref(), "penpot");
+        let w = self.dialog_parent();
+        let Some(path) = files::pick_penpot(w.as_deref(), &name) else { return };
+        let title = path.file_stem().map_or_else(|| "Untitled".into(), |s| s.to_string_lossy().into_owned());
+        let written = rf_io::export_penpot(self.input.editor.doc(), &title)
+            .map_err(|e| e.to_string())
+            .and_then(|out| std::fs::write(&path, &out.bytes).map(|()| out.warnings).map_err(|e| e.to_string()));
+        match written {
+            Ok(warnings) if warnings.is_empty() => self.input.notice = Some(format!("Exported {}", path.display())),
+            Ok(warnings) => self.input.notice = Some(format!("Exported {}; left out: {}", path.display(), warnings.join(", "))),
+            Err(e) => self.error_dialog(format!("Could not export {}:\n\n{e}", path.display())),
         }
     }
 

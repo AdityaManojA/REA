@@ -3042,6 +3042,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vello",
+ "zip",
 ]
 
 [[package]]

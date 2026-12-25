@@ -117,6 +117,15 @@ pub fn pick_json(parent: Option<&Window>, save: bool, file_name: &str) -> Option
     }
 }
 
+/// Where to save a Penpot file.
+pub fn pick_penpot(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
+    let mut d = FileDialog::new().set_title("Export Penpot file").set_file_name(file_name).add_filter("Penpot file", &["penpot"]);
+    if let Some(w) = parent {
+        d = d.set_parent(w);
+    }
+    d.save_file().map(|p| with_default_extension(p, "penpot"))
+}
+
 /// A folder to export into.
 pub fn pick_folder(parent: Option<&Window>, title: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title(title);
@@ -134,6 +143,8 @@ pub enum IoCmd {
     Import,
     CopyAsPng,
     CopyAsSvg,
+    /// Save every page as a `.penpot` file.
+    ExportPenpot,
     /// Replace a node's export settings (one undo step).
     SetExport(rf_model::NodeId, Vec<rf_model::ExportSetting>),
     /// Export one node's settings into a folder the user picks.

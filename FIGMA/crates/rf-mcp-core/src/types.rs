@@ -890,6 +890,8 @@ pub enum ExportFormatIn {
     Jpg,
     Svg,
     Pdf,
+    /// Every page as a Penpot file (ids and scale are ignored).
+    Penpot,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -903,7 +905,7 @@ pub struct ExportParams {
     /// vector and ignores it.
     #[serde(default)]
     pub scale: Option<f64>,
-    /// File path relative to the document's folder, ending in .png, .jpg, .svg or .pdf to match format.
+    /// File path relative to the document's folder, ending in .png, .jpg, .svg, .pdf or .penpot to match format.
     pub path: String,
 }
 

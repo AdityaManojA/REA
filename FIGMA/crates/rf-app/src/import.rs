@@ -135,7 +135,7 @@ pub fn import_paths(input: &mut Input, paths: &[PathBuf], at: Point, view: Rect)
                     report.notes.extend(rf_io::unsupported_summary(&imp.unsupported).map(|s| format!("{name}: {s}")));
                 })
         } else {
-            Err("not a file rf can import".into())
+            Err("not an SVG, image, design or drawing file rf can import".into())
         };
         match added {
             Ok(()) => k += 1.0,
