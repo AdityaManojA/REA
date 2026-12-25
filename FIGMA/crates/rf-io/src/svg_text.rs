@@ -59,7 +59,7 @@ fn named(n: &Node, name: &str) -> bool {
 /// `name` set on `n` itself: in its `style` attribute, else as an attribute.
 fn own<'a>(n: &Node<'a, '_>, name: &str) -> Option<&'a str> {
     let from_style = n.attribute("style").and_then(|s| {
-        s.split(';').filter_map(|d| d.split_once(':')).filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim()).last()
+        s.split(';').filter_map(|d| d.split_once(':')).filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim()).next_back()
     });
     from_style.or_else(|| n.attribute(name).map(str::trim)).filter(|v| !v.is_empty() && *v != "inherit")
 }
