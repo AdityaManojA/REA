@@ -148,14 +148,16 @@ Done 2026-12-05 (1,006 tests).
 
 ## Wave 9 — interchange
 
+Done 2026-12-25 except where a row says otherwise.
+
 | Feature | Effort | Status | Reference |
 |---|---|---|---|
-| Figma REST API file JSON import (documented public format) | M | Planned | `craft-figma-rest` |
-| `.fig` import, read-only, best effort (after the REST JSON import) | L | Planned; approach decided (see below) | `craft-fig`, `craft-kiwi` (clean-room) |
-| Sketch import | M | Planned | `craft-sketch` |
-| Penpot import and export | M | Planned | `craft-penpot` |
-| Fuller SVG import (text, clip paths, masks, filters, patterns) | M | Planned | `craft-svg`, VectorCraft `crates/svg` |
-| EPS, AI (PDF-compatible), DXF, EMF/WMF, PSD, Affinity import | L | Planned | `craft-eps`, `craft-ps`, `craft-dxf`, `craft-metafile`, `craft-psd`, `craft-affinity` |
+| Figma REST API file JSON import (documented public format) | M | Done (pages, layers, paints, effects, text runs, auto layout, grids; instances become frames; no shared styles, variables or prototypes; tested on hand-written fixtures only) | `craft-figma-rest` |
+| `.fig` import, read-only, best effort (after the REST JSON import) | L | Planned; blocked until the owner provides `.fig` files saved themselves (clean-room approach below) | `craft-fig`, `craft-kiwi` (clean-room) |
+| Sketch import | M | Done (symbols as components; library symbols become frames; intersect/difference drawn as union) | `craft-sketch` |
+| Penpot import and export | M | Done, best effort (uncompressed layout only; component links lost; export checked only by re-importing into rf) | `craft-penpot` |
+| Fuller SVG import (text, clip paths, masks, filters, patterns) | M | Done (editable text; masks as outlines; drop shadow and blur filters; single-image patterns) | `craft-svg`, VectorCraft `crates/svg` |
+| EPS, AI (PDF-compatible), DXF, EMF/WMF, PSD, Affinity import | L | PDF and PDF-compatible AI (text as outlines, no clipping), ASCII DXF and 8-bit PSD done; EPS, EMF/WMF and Affinity still planned | `craft-eps`, `craft-ps`, `craft-dxf`, `craft-metafile`, `craft-psd`, `craft-affinity` |
 
 `.fig` approach (decided 2026-11-30; rf stays open source): read only, never write `.fig`;
 written from files we saved ourselves, without inspecting Figma's app, and kept separate
@@ -165,29 +167,33 @@ feature. Expect the format to change without notice.
 
 ## Wave 10 — polish before release
 
+Done 2026-12-25 except where a row says otherwise.
+
 | Feature | Effort | Status | Reference |
 |---|---|---|---|
-| Spell check in text layers | M | Planned | `craft-proof` (Hunspell dictionaries) |
-| Crash-safe saves | S | Planned | `craft-atomic` |
-| Colour picker models: HSL, HSB, OKLCH; eyedropper | S | Planned | |
-| Select-layer menu (every layer under the pointer); rotation origin handle | S | Planned | |
-| Rename several layers at once (match, numbering) | S | Planned | |
-| Light and dark themes; resizable panels | S | Planned | |
-| Keyboard access and screen readers | M | Planned | AccessKit |
-| Print | S | Planned | `craft-print` |
-| One command registry shared by menus, shortcuts, the quick-actions palette and MCP, so every UI action is scriptable | M | Planned | FigCraft `crates/engine` |
-| Icons and UI kits panel: open-licensed icon sets (Lucide, ISC; Phosphor, MIT), searchable, placed as editable vectors | M | Planned | Licences checked against `about.toml` before bundling |
-| Accessibility checks: text contrast (WCAG AA / AAA) in Inspect mode; colour-blindness preview of the canvas | S | Planned | |
-| Auto-save and crash recovery: periodic background saves, restore offered after a crash | S | Planned | `craft-atomic` |
+| Spell check in text layers | M | Done (`spellbook`; no bundled dictionary because of its licence: uses a chosen .dic, rf's dictionaries folder or the system's) | `craft-proof` (Hunspell dictionaries) |
+| Crash-safe saves | S | Done | `craft-atomic` |
+| Colour picker models: HSL, HSB, OKLCH; eyedropper | S | Done | |
+| Select-layer menu (every layer under the pointer); rotation origin handle | S | Done (right-click menu; drag outside a corner to rotate; Shift+O shows the origin) | |
+| Rename several layers at once (match, numbering) | S | Done (Ctrl+R) | |
+| Light and dark themes; resizable panels | S | Done (right-side panels resize; the toolbar stays fixed) | |
+| Keyboard access and screen readers | M | Done (AccessKit, F6 between panels); not yet tried with a real screen reader | AccessKit |
+| Print | S | Done (through a temporary PDF; `lp` on Linux and macOS prints without a dialog) | `craft-print` |
+| One command registry shared by menus, shortcuts, the quick-actions palette and MCP, so every UI action is scriptable | M | Done (`list_commands`, `run_command` in the live app; top-bar buttons keep their own tooltips) | FigCraft `crates/engine` |
+| Icons and UI kits panel: open-licensed icon sets (Lucide, ISC; Phosphor, MIT), searchable, placed as editable vectors | M | Done for 225 Lucide icons; no Phosphor set or UI kits yet | Licences checked against `about.toml` before bundling |
+| Accessibility checks: text contrast (WCAG AA / AAA) in Inspect mode; colour-blindness preview of the canvas | S | Done | |
+| Auto-save and crash recovery: periodic background saves, restore offered after a crash | S | Done (every 2 minutes to rf's recovery folder) | `craft-atomic` |
 
 ## Wave 11 — reuse across files and media
 
+Done 2026-12-25 except where a row says otherwise.
+
 | Feature | Effort | Status |
 |---|---|---|
-| Local libraries: publish components, styles and variables from one `.rf` file, use them in others, update notices when the library changes | L | Planned |
-| Image editing on image fills: crop, exposure, contrast, saturation, temperature, filters | M | Planned |
-| Prototype recording: play a flow and save it as MP4 or GIF | M | Planned |
-| Scripts panel: save, name and rerun MCP batches ("rename layers", "12-column grid") | S | Planned |
+| Local libraries: publish components, styles and variables from one `.rf` file, use them in others, update notices when the library changes | L | Done (every asset of a published file is shared; update resets overrides on replaced layers) |
+| Image editing on image fills: crop, exposure, contrast, saturation, temperature, filters | M | Done for exposure, contrast, saturation, temperature and tint; on-canvas crop handles and filter presets planned |
+| Prototype recording: play a flow and save it as MP4 or GIF | M | Done as GIF (no free MP4 encoder); the app records what plays by itself |
+| Scripts panel: save, name and rerun MCP batches ("rename layers", "12-column grid") | S | Done (scripts saved in the document; one undo step per run) |
 
 ## Wave 12 — performance and platforms
 

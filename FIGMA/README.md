@@ -11,12 +11,14 @@ in its first release, running fully offline.
 - **Shapes and vectors**: rectangle, ellipse (arcs, pies and donuts), polygon, star, line, pen tool with point editing
 - **Frames**: nested frames with clip content and constraints; sections; groups; masks; square, column and row layout grids
 - **Text**: on-canvas editing with mixed styles, nine bundled open-licensed font families plus system fonts
-- **Appearance**: multiple fills and strokes, gradients, image fills, blend modes, stroke options and arrowheads
+- **Appearance**: multiple fills and strokes, gradients, image fills with exposure / contrast / saturation / temperature, blend modes, stroke options and arrowheads
 - **Effects**: drop shadow, inner shadow, layer blur, background blur
 - **Booleans**: union, subtract, intersect, exclude on the exact curves; flatten and outline stroke
 - **Auto layout**: row, column or grid (fixed / hug / fr tracks, spans), wrap both ways, gap and space between, padding and gap handles on the canvas, baseline alignment, strokes in layout, hug / fill / fixed, min / max
 - **Reuse**: components and instances with overrides, component properties (boolean, text, instance swap, variant), exposed nested instances, push to main and restore main; paint / text / effect / layout grid styles; variables with modes, aliases, scopes and groups, bindable inside styles, with JSON design tokens import and export
-- **Files**: native `.rf`, PNG / JPG / SVG / PDF export (PDF with selectable text, shadows and blur), SVG and image import
+- **Files**: native `.rf` with crash-safe saves and auto-save recovery; PNG / JPG / SVG / PDF / Penpot export and print; import of SVG (with text, clip paths and masks), images, Figma file JSON (REST API), Sketch, Penpot, PDF and PDF-compatible AI, DXF and PSD
+- **Libraries and scripts**: publish components, styles and variables from one file and use them in others with update notices; saved MCP scripts; prototype recording to GIF
+- **Interface**: light and dark themes, resizable panels, command palette backed by one command registry, select-layer menu, batch rename, HSL / HSB / OKLCH colour picker with eyedropper, Lucide icons panel, spell check, keyboard access and screen-reader support, contrast checks and colour-blindness preview
 - **Inspect mode** (Shift+D): read-only canvas with distances on hover, sizes, colours, typography and CSS for each layer; HTML and CSS or React + Tailwind export for a frame; assets list; annotations, dev links that open in the browser and a ready-for-handoff mark
 - **Prototyping**: interactions (click, hover, press, drag, keys, delays) with navigate, overlays, scroll to, change to, set variable and conditionals; transitions including smart animate, push and slide with easing and springs; scrolling frames with fixed and sticky layers; flows; a full-window presenter (Ctrl+Alt+Enter)
 - **Assistant panel**: chat with Claude (your own Anthropic API key) inside rf; it edits the open document through rf's tools, one undo step per request, and asks before big deletions
@@ -39,8 +41,8 @@ in its first release, running fully offline.
 
 ## Status
 
-1,006 tests passing. Waves 1 to 8 of [the roadmap](ROADMAP.md) are done; wave 9
-(interchange: Figma REST JSON, `.fig`, Sketch, Penpot and more) is next.
+1,096 tests passing. Waves 1 to 11 of [the roadmap](ROADMAP.md) are done (a few rows partly; see
+the roadmap); wave 12 (performance and platforms) is next.
 
 ## Interface in detail
 
