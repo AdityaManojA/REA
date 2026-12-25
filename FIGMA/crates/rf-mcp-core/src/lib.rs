@@ -11,6 +11,7 @@
 mod components;
 mod dispatch;
 mod effects;
+mod figma;
 mod grids;
 mod inspect;
 mod layout;
@@ -55,6 +56,7 @@ pub use styles::{
 pub use grids::{GridAlignIo, GridKindIo, LayoutGridIo};
 pub use layout::{CellIo, CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo, TrackIo};
 pub use inspect::{AnnotationIo, CodeOut, CssUnitIo, ColorFormatIo, DevLinkIo, ExportCodeParams, HandoffIn, HandoffOut, InspectOut, InspectParams, ReadyIo};
+pub use figma::{FigmaImported, ImportFigmaParams};
 pub use present::{InputAction, InputParams, PlayParams, PlayState, StateParams};
 pub use prototype::{FlowOut, FlowsOut, OverflowIo, PresenterOut, ProtoIn, ProtoOut, ScrollIo};
 pub use text_runs::TextRun;

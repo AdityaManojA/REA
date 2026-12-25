@@ -20,6 +20,7 @@ mod clip;
 mod export;
 mod files;
 mod import;
+mod import_figma;
 mod inspect;
 mod io_app;
 mod find;

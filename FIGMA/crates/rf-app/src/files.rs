@@ -88,11 +88,11 @@ pub fn pick_images(parent: Option<&Window>) -> Vec<PathBuf> {
     d.pick_files().unwrap_or_default()
 }
 
-/// SVG or image files to import.
+/// SVG, image or Figma file JSON files to import.
 pub fn pick_import(parent: Option<&Window>) -> Vec<PathBuf> {
-    let mut exts = vec!["svg"];
+    let mut exts = vec!["svg", "json"];
     exts.extend(rf_io::IMAGE_EXTENSIONS);
-    let mut d = FileDialog::new().set_title("Import").add_filter("SVG or image", &exts).add_filter("SVG", &["svg"]);
+    let mut d = FileDialog::new().set_title("Import").add_filter("SVG, image or Figma file JSON", &exts).add_filter("SVG", &["svg"]).add_filter("Figma file JSON (REST API)", &["json"]);
     if let Some(w) = parent {
         d = d.set_parent(w);
     }

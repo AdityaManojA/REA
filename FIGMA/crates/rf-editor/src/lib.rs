@@ -30,6 +30,7 @@ mod arrange;
 mod effects;
 mod layout;
 mod pages;
+mod import_pages;
 mod refs;
 mod restore;
 mod sections;

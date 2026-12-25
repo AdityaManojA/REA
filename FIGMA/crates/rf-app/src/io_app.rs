@@ -117,7 +117,14 @@ impl App {
             return false;
         }
         let view = self.visible_world();
-        let report = import::import_paths(&mut self.input, paths, at, view);
+        // A .json file is a Figma file: its pages are added; everything else is placed.
+        let (figma, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| crate::import_figma::is_json(p));
+        let mut report = import::import_paths(&mut self.input, &paths, at, view);
+        for p in &figma {
+            let r = crate::import_figma::import_figma(&mut self.input, p);
+            report.placed += r.placed;
+            report.notes.extend(r.notes);
+        }
         if let Some(note) = report.notice() {
             if report.placed == 0 {
                 self.error_dialog(format!("Nothing was imported:\n\n{}", note.replace("; ", "\n")));

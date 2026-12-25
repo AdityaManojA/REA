@@ -854,6 +854,8 @@ mod shapes_text;
 mod strokes;
 /// Image fills from files, SVG import and export.
 mod images;
+/// Figma REST file import.
+mod figma;
 
 /// The dispatcher, the host, view and page tools.
 mod dispatch;
