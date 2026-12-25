@@ -32,7 +32,7 @@ impl Model {
         }
     }
 
-    fn from_rgb(self, rgb: [f32; 3]) -> [f32; 3] {
+    fn components(self, rgb: [f32; 3]) -> [f32; 3] {
         match self {
             Model::Hex | Model::Rgb => rgb,
             Model::Hsl => cs::rgb_to_hsl(rgb),
@@ -152,7 +152,7 @@ fn numbers(ui: &mut Ui, key: Id, c: &mut Color32) -> bool {
         } else {
             let unit = rgb.map(|v| f32::from(v) / 255.0);
             let draft = ui.data(|d| d.get_temp::<Draft>(key)).filter(|d| d.colour == start && d.model == model);
-            let mut values = draft.map_or_else(|| model.from_rgb(unit), |d| d.values);
+            let mut values = draft.map_or_else(|| model.components(unit), |d| d.values);
             let mut edited = false;
             for (i, (name, max, scale)) in model.fields().into_iter().enumerate() {
                 ui.label(name);

@@ -60,8 +60,40 @@ pub fn show(ctx: &egui::Context, ed: &Editor, out: &mut Vec<Action>) {
             });
         });
     });
-    close |= area.response.clicked_elsewhere();
+    // Left clicks only: the right button that opened the menu is still being released.
+    close |= area.response.clicked_elsewhere() && ctx.input(|i| i.pointer.primary_clicked());
     if close {
         open(ctx, menu.at, Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, RawInput};
+    use rf_render::demo_document;
+
+    #[test]
+    fn the_menu_survives_the_right_click_that_opened_it_and_closes_on_a_left_click_away() {
+        let ed = Editor::new(demo_document());
+        let id = crate::layers::rows(ed.doc(), ed.current_page())[0].id;
+        let ctx = egui::Context::default();
+        let at = Pos2::new(100.0, 100.0);
+        let frame = |events: Vec<Event>| {
+            let mut out = Vec::new();
+            let raw = RawInput { events, ..Default::default() };
+            let mut full = ctx.run_ui(raw, |ui| show(ui.ctx(), &ed, &mut out));
+            full.textures_delta.clear();
+            ctx.data(|d| d.get_temp::<Menu>(state_id())).is_some()
+        };
+        let press = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        frame(vec![Event::PointerMoved(at), press(at, PointerButton::Secondary, true)]);
+        open(&ctx, at, vec![id]);
+        assert!(frame(vec![]));
+        assert!(frame(vec![press(at, PointerButton::Secondary, false)]), "the release keeps it open");
+        assert!(frame(vec![]));
+        let away = Pos2::new(600.0, 500.0);
+        frame(vec![Event::PointerMoved(away), press(away, PointerButton::Primary, true)]);
+        assert!(!frame(vec![press(away, PointerButton::Primary, false)]));
     }
 }
