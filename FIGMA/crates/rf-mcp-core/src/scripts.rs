@@ -2,8 +2,12 @@
 //! undo step through the same dispatch as any tool call.
 //!
 //! A script's source is JSON: a list of `{"tool": name, "params": {...}}` objects
-//! (`"arguments"` is accepted for `"params"`). Scripts live in the document so they travel
-//! with the file and undo like any edit.
+//! (`"arguments"` is accepted for `"params"`). In params, `"$selected"` stands for the id of
+//! the first layer selected when the run starts; a call with `"each": true` runs once per
+//! selected layer, `"$selected"` being that layer and `"$n"` its number (1, 2, ...). So
+//! scripts are reusable: "rename the selected layers Item 1, Item 2, ..." is
+//! `[{"tool": "update", "each": true, "params": {"id": "$selected", "name": "Item $n"}}]`.
+//! Scripts live in the document so they travel with the file and undo like any edit.
 
 use rf_model::{Script, MAX_SCRIPTS, MAX_SCRIPT_BYTES, MAX_SCRIPT_NAME_CHARS};
 use schemars::JsonSchema;
@@ -20,7 +24,8 @@ const NOT_IN_SCRIPTS: [&str; 4] = ["run_script", "undo_redo", "save", "save_scri
 
 const LIST: &str = "The document's saved scripts: name and number of calls (source: true adds each script's JSON).";
 const SAVE: &str = "Save (or replace) a script by name: calls is a list of {\"tool\": name, \"params\": {...}} tool calls, run \
-in order. Scripts are stored in the document. One undo step.";
+in order. In params \"$selected\" is the first layer selected when the script starts; a call with \"each\": true runs once per \
+selected layer (\"$selected\" = that layer, \"$n\" = 1, 2, ...). Scripts are stored in the document. One undo step.";
 const DELETE: &str = "Delete a saved script by name. One undo step.";
 const RUN: &str = "Run a saved script by name (or calls given inline, as for save_script) as ONE undo step labelled with its \
 name. Calls run in order through the normal tools; the first that fails undoes the whole run and is reported. A script cannot \
@@ -94,33 +99,87 @@ pub(crate) fn call(ctx: &mut Ctx<'_>, name: &str, args: Value) -> Result<ToolOut
 }
 
 /// The tool calls of a script's JSON source: (tool, params) in order.
-pub fn parse_script(source: &str) -> ToolResult<Vec<(String, Value)>> {
+pub fn parse_script(source: &str) -> ToolResult<Vec<ScriptCall>> {
     let v: Value = serde_json::from_str(source).map_err(|e| ToolError::new(format!("the script is not valid JSON: {e}"), "write a list of {\"tool\": name, \"params\": {...}}"))?;
     let Value::Array(items) = v else { return err("the script is not a list", "write a list of {\"tool\": name, \"params\": {...}}") };
     calls_of(&items)
 }
 
-fn calls_of(items: &[Value]) -> ToolResult<Vec<(String, Value)>> {
+/// One call of a script.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptCall {
+    pub tool: String,
+    pub params: Value,
+    /// Run once per selected layer.
+    pub each: bool,
+}
+
+fn calls_of(items: &[Value]) -> ToolResult<Vec<ScriptCall>> {
     if items.len() > MAX_SCRIPT_CALLS {
         return err(format!("the script has {} calls", items.len()), format!("at most {MAX_SCRIPT_CALLS}"));
     }
+    let shape = "each call is {\"tool\": name, \"params\": {...}} (optionally \"each\": true)";
     items
         .iter()
         .enumerate()
         .map(|(i, item)| {
             let n = i + 1;
-            let obj = item.as_object().ok_or_else(|| ToolError::new(format!("call {n} is not an object"), "each call is {\"tool\": name, \"params\": {...}}"))?;
-            if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "tool" | "params" | "arguments")) {
-                return err(format!("call {n} has an unknown field {k:?}"), "each call is {\"tool\": name, \"params\": {...}}");
+            let obj = item.as_object().ok_or_else(|| ToolError::new(format!("call {n} is not an object"), shape))?;
+            if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "tool" | "params" | "arguments" | "each")) {
+                return err(format!("call {n} has an unknown field {k:?}"), shape);
             }
-            let tool = obj.get("tool").and_then(Value::as_str).ok_or_else(|| ToolError::new(format!("call {n} has no tool"), "each call is {\"tool\": name, \"params\": {...}}"))?;
+            let tool = obj.get("tool").and_then(Value::as_str).ok_or_else(|| ToolError::new(format!("call {n} has no tool"), shape))?;
             if NOT_IN_SCRIPTS.contains(&tool) {
                 return err(format!("call {n}: a script cannot call {tool}"), "leave it out");
             }
+            let each = match obj.get("each") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return err(format!("call {n}: each must be true or false"), shape),
+            };
             let params = obj.get("params").or_else(|| obj.get("arguments")).cloned().unwrap_or(Value::Object(Default::default()));
-            Ok((tool.to_string(), params))
+            Ok(ScriptCall { tool: tool.to_string(), params, each })
         })
         .collect()
+}
+
+/// `v` with `"$selected"` and `"$n"` replaced inside every string.
+fn substitute(v: &Value, selected: &str, n: usize) -> Value {
+    match v {
+        Value::String(s) => Value::String(s.replace("$selected", selected).replace("$n", &n.to_string())),
+        Value::Array(a) => Value::Array(a.iter().map(|x| substitute(x, selected, n)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), substitute(x, selected, n))).collect()),
+        other => other.clone(),
+    }
+}
+
+fn mentions_selected(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.contains("$selected"),
+        Value::Array(a) => a.iter().any(mentions_selected),
+        Value::Object(o) => o.values().any(mentions_selected),
+        _ => false,
+    }
+}
+
+/// The (tool, params) calls a run makes, with `selection` (ids) as it is when it starts.
+pub fn expand_calls(calls: &[ScriptCall], selection: &[String]) -> ToolResult<Vec<(String, Value)>> {
+    let mut out = Vec::new();
+    for (i, c) in calls.iter().enumerate() {
+        if (c.each || mentions_selected(&c.params)) && selection.is_empty() {
+            return err(format!("call {} works on the selection, and nothing is selected", i + 1), "select layers first");
+        }
+        if c.each {
+            out.extend(selection.iter().enumerate().map(|(k, id)| (c.tool.clone(), substitute(&c.params, id, k + 1))));
+        } else {
+            let first = selection.first().map_or("", String::as_str);
+            out.push((c.tool.clone(), substitute(&c.params, first, 1)));
+        }
+    }
+    if out.len() > MAX_SCRIPT_CALLS * 4 {
+        return err(format!("the run would make {} calls", out.len()), "select fewer layers");
+    }
+    Ok(out)
 }
 
 fn script_name(name: &str) -> ToolResult<String> {
@@ -186,6 +245,8 @@ impl Ctx<'_> {
             (None, Some(calls)) => ("Script".to_string(), calls_of(calls)?),
             _ => return err("give name or calls", "name runs a saved script; calls runs a list given here"),
         };
+        let selection: Vec<String> = self.ed.selection().iter().map(|id| crate::format_id(*id)).collect();
+        let calls = expand_calls(&calls, &selection)?;
         let mode = if self.host.view().is_some() { Mode::Live } else { Mode::Headless };
         self.edit(&label, |s| {
             let mut results = Vec::with_capacity(calls.len());
@@ -261,6 +322,17 @@ mod tests {
             assert!(e && out.to_string().contains(needle), "{needle}: {out}");
         }
         assert!(parse_script("{}").is_err() && parse_script("[]").unwrap().is_empty());
+        // Per selected layer: rename them Item 1, Item 2.
+        let rename = json!([{"tool":"update","each":true,"params":{"id":"$selected","name":"Item $n"}}]);
+        ed.select_ids(&[], false);
+        let (out, e) = run(&mut ed, "run_script", json!({"calls":rename}));
+        assert!(e && out.to_string().contains("nothing is selected"), "{out}");
+        let kids = ed.doc().children(ed.doc().first_page()).to_vec();
+        ed.select_ids(&kids, false);
+        let (out, e) = run(&mut ed, "run_script", json!({"calls":rename}));
+        assert!(!e && out["ran"] == 2, "{out}");
+        let names: Vec<String> = kids.iter().map(|k| ed.doc().get(*k).unwrap().name.clone()).collect();
+        assert_eq!(names, ["Item 1", "Item 2"]);
         let (out, e) = run(&mut ed, "delete_script", json!({"name":"Two shapes"}));
         assert!(!e && out["scripts"].as_array().unwrap().is_empty(), "{out}");
     }

@@ -60,7 +60,7 @@ pub use layout::{CellIo, CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignI
 pub use inspect::{AnnotationIo, CodeOut, CssUnitIo, ColorFormatIo, DevLinkIo, ExportCodeParams, HandoffIn, HandoffOut, InspectOut, InspectParams, ReadyIo};
 pub use present::{InputAction, InputParams, PlayParams, PlayState, StateParams};
 pub use library::{load_library, Loaded};
-pub use scripts::{parse_script, MAX_SCRIPT_CALLS};
+pub use scripts::{expand_calls, parse_script, ScriptCall, MAX_SCRIPT_CALLS};
 pub use record::{record_gif, RecordOptions, RecordOut, RecordParams, Recording, RECORD_MAX_SIDE};
 pub use prototype::{FlowOut, FlowsOut, OverflowIo, PresenterOut, ProtoIn, ProtoOut, ScrollIo};
 pub use text_runs::TextRun;
