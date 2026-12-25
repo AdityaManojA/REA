@@ -537,6 +537,7 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         let changed = match event {
             mcp_server::UserEvent::Assistant => self.pump_assistant(),
             mcp_server::UserEvent::Chat => self.step_chat(),
+            mcp_server::UserEvent::Access(e) => self.gui.as_mut().is_some_and(|g| g.on_access(e)),
         };
         if changed {
             self.redraw();
@@ -550,7 +551,9 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         let attrs = Window::default_attributes()
             .with_title("rf")
             .with_window_icon(Icon::from_rgba(ICON_RGBA.to_vec(), 64, 64).ok())
-            .with_inner_size(LogicalSize::new(1200.0, 800.0));
+            .with_inner_size(LogicalSize::new(1200.0, 800.0))
+            // Shown once screen-reader support is connected (AccessKit needs that order).
+            .with_visible(false);
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("could not create a window: {e}")),
@@ -561,11 +564,16 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         match Renderer::new(window.clone(), size.width, size.height, self.backend) {
             Ok(r) => {
                 rlog!("rf: rendering with {}", r.adapter_info());
-                self.gui = Some(Gui::new(&window, r.device(), r.surface_format()));
+                let mut gui = Gui::new(&window, r.device(), r.surface_format());
+                if let Some(p) = &self.proxy {
+                    gui.init_access(event_loop, &window, p.clone());
+                }
+                self.gui = Some(gui);
                 self.renderer = Some(r);
             }
             Err(e) => return self.fail(event_loop, e.to_string()),
         }
+        window.set_visible(true);
         window.request_redraw();
         self.window = Some(window);
     }

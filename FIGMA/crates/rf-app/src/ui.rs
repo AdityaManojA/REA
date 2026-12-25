@@ -281,6 +281,8 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         ui.painter_at(r).rect_stroke(e.expand(2.0), 2.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.5)), StrokeKind::Outside);
     }
     crate::rulers::paint(&ui.painter_at(r), r, &m.marks);
+    let page = m.editor.doc().get(m.editor.current_page()).map_or("", |p| p.name.as_str());
+    access::canvas_node(ui, r, page, m.editor.selection().len());
     let canvas = kurbo::Rect::new(r.min.x.into(), r.min.y.into(), r.max.x.into(), r.max.y.into());
     FrameOut { actions: out, canvas }
 }
@@ -438,6 +440,7 @@ fn toolbar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             };
             ui.painter().rect_filled(rect, 4.0, bg);
             paint_icon(ui.painter(), rect, t.icon, if active { Color32::WHITE } else { TEXT });
+            access::info(&resp, egui::Role::Button, t.name, Some(active));
             let tip = if t.shortcut.is_empty() { t.name.to_owned() } else { format!("{} ({})", t.name, t.shortcut) };
             if resp.on_hover_text(tip).clicked() {
                 out.push(Action::Tool(t.tool));
@@ -476,6 +479,7 @@ fn align_row(ui: &mut Ui, ed: &Editor, out: &mut Vec<Action>) {
                 ui.painter().rect_filled(rect, 3.0, HOVER);
             }
             paint_align_icon(ui.painter(), rect, cmd, if enabled { TEXT } else { TEXT_WEAK.gamma_multiply(0.5) });
+            access::info(&resp, egui::Role::Button, tip, None);
             let tip = if i < 6 { format!("{tip}\nOne layer aligns to its container") } else { format!("{tip}\nNeeds three or more layers") };
             if resp.on_hover_text(tip).clicked() && enabled {
                 out.push(Action::Edit(cmd));
@@ -1012,6 +1016,9 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
     if !pages_panel::rename_field(ui, row.id, text, out) && pages_panel::paint_elided(ui, text, &row.name, strong) {
         resp = resp.on_hover_text(&row.name);
     }
+    access::info(&resp, egui::Role::ListBoxOption, &row.name, Some(selected));
+    access::info(&eye_resp, egui::Role::Button, if row.visible { "Hide layer" } else { "Show layer" }, None);
+    access::info(&lock_resp, egui::Role::Button, if row.locked { "Unlock layer" } else { "Lock layer" }, None);
     // Always visible: dim when shown / unlocked, bright when hidden / locked.
     let (eye_resp, lock_resp) = (eye_resp.on_hover_text(if row.visible { "Hide" } else { "Show" }), lock_resp.on_hover_text(if row.locked { "Unlock" } else { "Lock" }));
     let boost = |hovered: bool| if hovered { 0.8 } else { 0.45 };
@@ -1105,10 +1112,11 @@ fn release_button_focus(ctx: &egui::Context) {
     }
 }
 
-/// Tab outside a text field cycles layers on the canvas; egui would otherwise give the
-/// keyboard to the first button, and every later key would go to the UI.
+/// Tab cycles layers on the canvas while no control has the keyboard; egui would otherwise
+/// give the keyboard to the first button, and every later key would go to the UI. Once F6
+/// has put the keyboard in a panel (`access`), Tab moves between its controls.
 fn keep_tab_for_the_canvas(ctx: &egui::Context, raw: &mut egui::RawInput) {
-    if !ctx.text_edit_focused() {
+    if ctx.memory(|m| m.focused()).is_none() {
         raw.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
     }
 }
@@ -1253,6 +1261,7 @@ impl Gui {
 
     pub fn run(&mut self, window: &Window, model: &Model) -> (FrameOut, Option<Duration>) {
         let mut raw = self.state.take_egui_input(window);
+        access::region_keys(&self.ctx, &mut raw);
         keep_tab_for_the_canvas(&self.ctx, &mut raw);
         let mut frame = None;
         let ime = self.ime_caret;
@@ -1275,6 +1284,7 @@ impl Gui {
     }
 }
 
+pub mod access;
 mod effects_panel;
 mod export_panel;
 mod grid_panel;

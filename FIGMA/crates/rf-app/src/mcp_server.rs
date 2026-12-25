@@ -37,11 +37,12 @@ computer that know a secret key, new every time rf starts, can connect, and they
 touch files outside the document's folder.";
 
 /// The event-loop wake-ups: the server has calls waiting; the assistant panel's model
-/// request made progress (`assistant_panel`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// request made progress (`assistant_panel`); a screen reader asked something (`ui::access`).
+#[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
     Assistant,
     Chat,
+    Access(egui_winit::accesskit_winit::WindowEvent),
 }
 
 /// What the top bar shows while access is on.

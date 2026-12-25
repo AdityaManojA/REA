@@ -174,6 +174,7 @@ fn page_row(ui: &mut Ui, (id, name): (NodeId, &str), (i, n): (usize, usize), cur
         ui.painter().rect_filled(rect, 2.0, HOVER);
     }
     let text = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.top()), Pos2::new(rect.right() - 4.0, rect.bottom()));
+    super::access::info(&resp, egui::Role::ListBoxOption, name, Some(current));
     let mut resp = resp;
     if !rename_field(ui, id, text, out) && paint_elided(ui, text, name, if current { Color32::WHITE } else { TEXT }) {
         resp = resp.on_hover_text(name);
