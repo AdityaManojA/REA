@@ -12,7 +12,7 @@ use crate::arrange::IdMap;
 use crate::Op;
 
 /// Every node of `doc`'s tree.
-fn all_nodes(doc: &Document) -> impl Iterator<Item = &Node> {
+pub(crate) fn all_nodes(doc: &Document) -> impl Iterator<Item = &Node> {
     let mut stack = vec![doc.root()];
     std::iter::from_fn(move || {
         let n = doc.get(stack.pop()?)?;
@@ -79,9 +79,9 @@ pub(crate) fn used_data(src: &Document, clip: &Document) -> DocData {
 /// Where a clipboard's style and variable ids land in the target document; a missing entry
 /// drops the reference.
 #[derive(Default)]
-struct Remap {
-    styles: BTreeMap<StyleId, StyleId>,
-    collections: BTreeMap<CollectionId, CollectionId>,
+pub(crate) struct Remap {
+    pub(crate) styles: BTreeMap<StyleId, StyleId>,
+    pub(crate) collections: BTreeMap<CollectionId, CollectionId>,
     modes: BTreeMap<ModeId, ModeId>,
     variables: BTreeMap<VariableId, VariableId>,
 }
@@ -175,7 +175,7 @@ fn map_style(dst: &mut Document, clip: &Document, data: &mut DocData, remap: &mu
     }
 }
 
-fn map_collection(dst: &mut Document, clip: &Document, data: &mut DocData, remap: &mut Remap, c: CollectionId) {
+pub(crate) fn map_collection(dst: &mut Document, clip: &Document, data: &mut DocData, remap: &mut Remap, c: CollectionId) {
     if remap.collections.contains_key(&c) {
         return;
     }

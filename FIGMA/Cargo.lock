@@ -2767,6 +2767,7 @@ dependencies = [
  "rf-io",
  "rf-model",
  "rf-scene",
+ "serde_json",
 ]
 
 [[package]]
