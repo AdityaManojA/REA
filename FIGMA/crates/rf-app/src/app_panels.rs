@@ -1,12 +1,111 @@
 //! The app's side of the quick-actions palette, find and replace and version snapshots.
 
+use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
+use winit::event::{MouseButton, WindowEvent};
+use winit::keyboard::{Key, NamedKey};
+
 use crate::palette::PanelAction;
-use crate::ui::PageCmd;
-use crate::{files, find, palette, shortcuts, snapshots, App};
+use crate::ui::{colour_picker, PageCmd};
+use crate::{files, find, palette, recovery, rename, select_menu, shortcuts, snapshots, App};
+
+/// Where auto-save copies go: `recovery` in rf's per-user folder.
+pub(crate) fn recovery_dir() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var(k).ok();
+    rf_mcp::discovery::rf_dir(cfg!(windows), var("LOCALAPPDATA").as_deref(), var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref())
+        .map(|d| d.join("recovery"))
+}
 
 impl App {
+    /// Right click on the canvas: the menu of every layer under the pointer.
+    pub(crate) fn open_select_menu(&mut self) -> bool {
+        let Some(ctx) = self.gui.as_ref().map(|g| g.ctx().clone()) else { return false };
+        let at = self.input.cursor();
+        let ids = self.input.layers_at(at);
+        select_menu::open(&ctx, egui::pos2(at.x as f32, at.y as f32), ids);
+        true
+    }
+
+    /// While the eyedropper waits: a left click on the canvas reads the colour there, Esc or
+    /// a click elsewhere gives up. `Some(redraw)` when the event was the eyedropper's.
+    pub(crate) fn eyedropper_event(&mut self, event: &WindowEvent) -> Option<bool> {
+        let ctx = self.gui.as_ref()?.ctx().clone();
+        if !colour_picker::picking(&ctx) {
+            return None;
+        }
+        match event {
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() && event.logical_key == Key::Named(NamedKey::Escape) => {
+                colour_picker::cancel(&ctx);
+                self.input.notice = None;
+                Some(true)
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if state.is_pressed() => {
+                self.input.notice = None;
+                let at = self.input.cursor();
+                if !self.canvas.contains(at) || self.ui_wants().pointer {
+                    colour_picker::cancel(&ctx);
+                    return None;
+                }
+                let px = self.renderer.as_ref()?.read_pixel((at.x * self.scale) as u32, (at.y * self.scale) as u32);
+                match px {
+                    Some([r, g, b, _]) => colour_picker::picked(&ctx, [r, g, b]),
+                    None => colour_picker::cancel(&ctx),
+                }
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Copies an unsaved document for crash recovery when due; returns when to look again.
+    pub(crate) fn auto_save(&mut self) -> Option<Instant> {
+        let (ed, dirty) = (&self.input.editor, self.input.editor.is_dirty());
+        self.recovery.tick(ed.doc(), self.path.as_deref(), dirty, Instant::now());
+        self.recovery.deadline(dirty)
+    }
+
+    /// rf is stopping on an error: keep the unsaved changes for the next start.
+    pub(crate) fn keep_recovery_copy(&mut self) {
+        if self.input.editor.is_dirty() {
+            self.recovery.write_now(self.input.editor.doc(), self.path.as_deref());
+        }
+    }
+
+    /// Offers to restore what a crash left behind, newest first, until one is restored.
+    pub(crate) fn offer_recovery(&mut self) {
+        let Some(dir) = recovery_dir() else { return };
+        // A file opened from the command line with unsaved changes cannot happen; be safe.
+        if self.input.editor.is_dirty() {
+            return;
+        }
+        for orphan in recovery::orphans(&dir) {
+            let doc = match orphan.load() {
+                Ok(d) => d,
+                Err(e) => {
+                    rlog!("rf: a recovery copy could not be read: {e}");
+                    continue;
+                }
+            };
+            let name = files::display_name(orphan.path.as_deref());
+            let age = orphan.written.elapsed().unwrap_or_default().as_secs() / 60;
+            let w = self.dialog_parent();
+            match files::confirm_recover(w.as_deref(), &name, age) {
+                Some(true) => {
+                    let path = orphan.path.clone();
+                    self.install(doc, path);
+                    self.input.editor.mark_unsaved();
+                    self.recovery.adopt(orphan);
+                    break;
+                }
+                Some(false) => orphan.discard(),
+                None => {}
+            }
+        }
+        self.after_dialogs();
+        self.redraw();
+    }
+
     /// Runs a palette, find or version command; true when something visible changed.
     pub(crate) fn panel(&mut self, a: PanelAction) -> bool {
         let ctx = self.gui.as_ref().map(|g| g.ctx().clone());
@@ -16,6 +115,13 @@ impl App {
             PanelAction::Shortcuts => ctx.iter().for_each(shortcuts::toggle),
             PanelAction::Variables => ctx.iter().for_each(crate::ui::toggle_variables_window),
             PanelAction::SelectAll => self.input.editor.select_all(),
+            PanelAction::LightTheme => {
+                self.settings.light = !self.settings.light;
+                self.settings.save();
+                ctx.iter().for_each(|c| crate::ui::theme::set_light(c, self.settings.light));
+            }
+            PanelAction::Rename => ctx.iter().for_each(rename::open),
+            PanelAction::RenameLayers(names) => return rename::apply(&mut self.input.editor, &names),
             PanelAction::FindGo(id) => {
                 // A match on another page: show that page first.
                 if let Some(page) = rf_scene::page_of(self.input.editor.doc(), id) {

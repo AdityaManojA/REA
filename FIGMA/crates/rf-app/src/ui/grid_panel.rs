@@ -8,7 +8,7 @@
 use egui::{Color32, DragValue, Id, RichText, Ui};
 use rf_model::{GridAlign, GridKind, LayoutGrid, NodeKind, MAX_GRID_CELL, MAX_LAYOUT_GRIDS, MIN_GRID_CELL};
 
-use super::{from_c32, styles_panel, test_rect, to_c32, Action, Model, TEXT_WEAK};
+use super::{colour_picker, from_c32, styles_panel, test_rect, to_c32, Action, Model, TEXT_WEAK};
 
 /// The layout grids of a single selected frame, with the style picker and the add menu.
 pub(super) fn grid_section(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
@@ -76,7 +76,7 @@ pub(super) fn grid_rows(ui: &mut Ui, key: Id, grids: &[LayoutGrid], on_change: &
             ui.label(RichText::new(name).color(TEXT_WEAK));
             let draft = key.with(("colour", i));
             let mut c32 = ui.data(|d| d.get_temp::<Color32>(draft)).unwrap_or_else(|| to_c32(g.color));
-            let r = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend);
+            let r = colour_picker::button(ui, &mut c32);
             test_rect(ui, &format!("grid colour {i}"), r.rect);
             if r.changed() {
                 ui.data_mut(|d| d.insert_temp(draft, c32));

@@ -1,6 +1,8 @@
 //! Turns an `rf_model::Document` into a vello scene and presents it with wgpu.
 
 mod blur;
+mod colour_vision;
+pub use colour_vision::ColourVision;
 mod demo;
 mod effects;
 mod fonts;

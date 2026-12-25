@@ -15,6 +15,8 @@ mod assistant_panel;
 #[cfg(test)]
 mod appearance_stroke_tests;
 mod canvas;
+mod colour_space;
+mod contrast;
 mod effects;
 mod clip;
 mod export;
@@ -30,8 +32,12 @@ mod mcp_server;
 mod palette;
 mod present;
 mod props;
+mod recovery;
+mod rename;
 mod snapshots;
 mod rulers;
+mod select_menu;
+mod settings;
 mod shortcuts;
 mod text;
 mod ui;
@@ -39,7 +45,7 @@ mod ui;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use canvas::{canvas_gets, Routed};
 use files::Unsaved;
@@ -93,6 +99,10 @@ struct App {
     /// When the last automatic version snapshot was due (see `snapshots::auto_due`).
     last_auto: Instant,
     clipboard: clip::Clipboard,
+    /// Auto-save for crash recovery; does nothing until `main` opens it.
+    recovery: recovery::Recovery,
+    /// Theme and panel widths; saved nowhere until `main` loads them.
+    settings: settings::Settings,
     /// Files dropped on the window, imported together after the event batch.
     dropped: Vec<PathBuf>,
     /// Assistant access (the live MCP server); off until the user turns it on.
@@ -135,6 +145,8 @@ impl App {
             path: None,
             dialog_shown: false,
             clipboard: clip::Clipboard::new(),
+            recovery: recovery::Recovery::default(),
+            settings: settings::Settings::default(),
             dropped: Vec::new(),
             assistant: mcp_server::Assistant::default(),
             chat: assistant_panel::Chat::new(App::chat_wake(None)),
@@ -199,6 +211,7 @@ impl App {
         match rf_io::save_document(self.input.editor.doc(), &path) {
             Ok(()) => {
                 self.input.editor.mark_saved();
+                self.recovery.clear(Instant::now());
                 self.path = Some(path);
                 true
             }
@@ -225,6 +238,7 @@ impl App {
     }
 
     fn install(&mut self, doc: rf_model::Document, path: Option<PathBuf>) {
+        self.recovery.clear(Instant::now());
         self.props = Props::default();
         self.input.editor.replace_document(doc);
         self.input.view = canvas::initial_view(self.canvas);
@@ -414,6 +428,9 @@ impl App {
         if let Some(why) = self.input.editor.take_refusal() {
             self.input.notice = Some(why);
         }
+        if ui::colour_picker::picking(gui.ctx()) {
+            self.input.notice = Some("Eyedropper: click a colour on the canvas, Esc cancels".into());
+        }
         let focus_text = std::mem::take(&mut self.input.focus_text);
         let (overlay, labels) = self.input.overlay_and_labels();
         let marks = rulers::Marks {
@@ -441,6 +458,7 @@ impl App {
         };
         gui.ime_caret = self.input.text_caret_rect();
         let (frame, repaint) = gui.run(window, &model);
+        self.settings.keep_widths(gui.ctx());
         if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
             self.input.view = canvas::reanchor(self.input.view, self.canvas, frame.canvas);
             self.canvas = frame.canvas;
@@ -451,10 +469,15 @@ impl App {
         self.scene.reset();
         let (doc, page) = (self.input.editor.doc(), self.input.editor.current_page());
         build_page_scene(doc, page, &physical, &mut self.scene);
-        build_overlay(&overlay, &physical, &mut self.scene);
-        if let Some(marks) = self.input.text_marks(Instant::now()) {
-            rf_render::build_text_edit_overlay(doc, &marks, &physical, self.scale, &mut self.scene);
+        // The eyedropper reads the frame as drawn, so selection marks stay out of it.
+        let picking = ui::colour_picker::picking(gui.ctx());
+        if !picking {
+            build_overlay(&overlay, &physical, &mut self.scene);
+            if let Some(marks) = self.input.text_marks(Instant::now()) {
+                rf_render::build_text_edit_overlay(doc, &marks, &physical, self.scale, &mut self.scene);
+            }
         }
+        renderer.set_colour_vision(self.input.opts.colour_vision);
         let drawn = renderer.render_with(&self.scene, page_background(doc, page), |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
         if let Err(e) = drawn {
             return self.fail(event_loop, e.to_string());
@@ -564,13 +587,16 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         match Renderer::new(window.clone(), size.width, size.height, self.backend) {
             Ok(r) => {
                 rlog!("rf: rendering with {}", r.adapter_info());
-                self.gui = Some(Gui::new(&window, r.device(), r.surface_format()));
+                let gui = Gui::new(&window, r.device(), r.surface_format());
+                self.settings.publish(gui.ctx());
+                self.gui = Some(gui);
                 self.renderer = Some(r);
             }
             Err(e) => return self.fail(event_loop, e.to_string()),
         }
         window.request_redraw();
         self.window = Some(window);
+        self.offer_recovery();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -578,12 +604,14 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             self.after_dialogs();
             self.redraw();
         }
-        match self.repaint_at {
-            Some(t) if t <= Instant::now() => {
-                self.repaint_at = None;
-                self.redraw();
-                event_loop.set_control_flow(ControlFlow::Wait);
-            }
+        let autosave = self.auto_save();
+        if self.repaint_at.is_some_and(|t| t <= Instant::now()) {
+            self.repaint_at = None;
+            self.redraw();
+        }
+        // An overdue copy still being written is looked at again shortly.
+        let autosave = autosave.map(|t| t.max(Instant::now() + Duration::from_secs(1)));
+        match self.repaint_at.into_iter().chain(autosave).min() {
             Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
@@ -612,7 +640,16 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             }
             return;
         }
+        if let Some(changed) = self.eyedropper_event(&event) {
+            if changed {
+                self.redraw();
+            }
+            return;
+        }
         let changed = match event {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                self.route(Routed::PointerDown) && self.open_select_menu()
+            }
             WindowEvent::CloseRequested => {
                 if self.confirm_discard() {
                     event_loop.exit();
@@ -803,16 +840,28 @@ fn main() -> ExitCode {
             }
         }
     }
+    if let Some(path) = settings::default_path() {
+        app.settings = settings::Settings::load(path);
+    }
+    if let Some(dir) = app_panels::recovery_dir() {
+        app.recovery = recovery::Recovery::open(&dir);
+    }
     if let Err(e) = event_loop.run_app(&mut app) {
+        app.keep_recovery_copy();
         logging::fatal(&format!("The event loop failed: {e}"));
         return ExitCode::FAILURE;
     }
-    match app.error {
+    match app.error.take() {
         Some(e) => {
+            app.keep_recovery_copy();
             logging::fatal(&e);
             ExitCode::FAILURE
         }
-        None => ExitCode::SUCCESS,
+        None => {
+            // The document was saved or given up on in `confirm_discard`.
+            app.recovery.close();
+            ExitCode::SUCCESS
+        }
     }
 }
 

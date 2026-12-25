@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use egui::{Align2, Key, Modifiers, RichText};
 use rf_editor::{AlignMode, Axis, BoolOp, Editor, StyleSlot, ZOrder};
 use rf_model::NodeId;
+use rf_render::ColourVision;
 
 use crate::files::IoCmd;
 use crate::inspect::InspectCmd;
@@ -28,6 +29,12 @@ pub enum PanelAction {
     /// Show (or hide) the Variables window.
     Variables,
     SelectAll,
+    /// Open the panel that renames the selected layers.
+    Rename,
+    /// Switch between the dark and the light theme.
+    LightTheme,
+    /// New layer names, as one undo step.
+    RenameLayers(Vec<(NodeId, String)>),
     /// Select a match and bring it into view.
     FindGo(NodeId),
     /// New text content per node, as one undo step.
@@ -115,6 +122,7 @@ pub fn commands() -> Vec<Command> {
         c("edit.duplicate", "Duplicate", "Ctrl+D", Selection, edit(EditCmd::Duplicate)),
         c("edit.delete", "Delete", "Delete", Selection, edit(EditCmd::Delete)),
         c("edit.select_all", "Select all", "Ctrl+A", Always, A::Panel(PanelAction::SelectAll)),
+        c("edit.rename", "Rename layers…", "", Selection, A::Panel(PanelAction::Rename)),
         c("edit.find", "Find and replace…", "Ctrl+F", Always, A::Panel(PanelAction::Find)),
         c("edit.group", "Group", "Ctrl+G", Selection, edit(EditCmd::Group)),
         c("edit.ungroup", "Ungroup", "Ctrl+Shift+G", Selection, edit(EditCmd::Ungroup)),
@@ -123,6 +131,7 @@ pub fn commands() -> Vec<Command> {
         c("arrange.backward", "Send backward", "Ctrl+[", Selection, edit(EditCmd::Order(ZOrder::Backward))),
         c("arrange.back", "Send to back", "[", Selection, edit(EditCmd::Order(ZOrder::Back))),
         c("arrange.flip_h", "Flip horizontal", "Shift+H", Selection, edit(EditCmd::Flip(Axis::Horizontal))),
+        c("arrange.origin", "Rotation origin (show or hide)", "", Selection, edit(EditCmd::RotationOrigin)),
         c("arrange.flip_v", "Flip vertical", "Shift+V", Selection, edit(EditCmd::Flip(Axis::Vertical))),
         c("shape.union", "Union selection", "Ctrl+Alt+U", Two, edit(EditCmd::Boolean(BoolOp::Union))),
         c("shape.subtract", "Subtract selection", "", Two, edit(EditCmd::Boolean(BoolOp::Subtract))),
@@ -159,6 +168,11 @@ pub fn commands() -> Vec<Command> {
         c("view.zoom_out", "Zoom out", "Ctrl+-", Always, A::ZoomOut),
         c("view.zoom_100", "Zoom to 100%", "Ctrl+0", Always, A::Zoom100),
         c("view.fit", "Zoom to fit", "Ctrl+1", Always, A::Fit),
+        c("view.protanopia", "Colour blindness preview: protanopia", "", Always, A::View(ViewToggle::ColourVision(ColourVision::Protanopia))),
+        c("view.deuteranopia", "Colour blindness preview: deuteranopia", "", Always, A::View(ViewToggle::ColourVision(ColourVision::Deuteranopia))),
+        c("view.tritanopia", "Colour blindness preview: tritanopia", "", Always, A::View(ViewToggle::ColourVision(ColourVision::Tritanopia))),
+        c("view.achromatopsia", "Colour blindness preview: achromatopsia", "", Always, A::View(ViewToggle::ColourVision(ColourVision::Achromatopsia))),
+        c("view.theme", "Light or dark theme", "", Always, A::Panel(PanelAction::LightTheme)),
         c("view.rulers", "Show or hide rulers", "Shift+R", Always, A::View(ViewToggle::Rulers)),
         c("view.guides", "Show or hide guides", "Ctrl+;", Always, A::View(ViewToggle::Guides)),
         c("view.grids", "Show or hide layout grids", "Ctrl+'", Always, A::View(ViewToggle::LayoutGrids)),
@@ -197,6 +211,7 @@ pub fn shortcut(key: KeyIn, mods: Mods) -> Option<PanelAction> {
     match (ch, mods.ctrl, mods.shift, mods.alt) {
         ('k', true, false, false) | ('/', true, _, false) => Some(PanelAction::Palette),
         ('f', true, false, false) => Some(PanelAction::Find),
+        ('r', true, false, false) => Some(PanelAction::Rename),
         ('s', true, false, true) => Some(PanelAction::SaveVersion),
         _ => None,
     }

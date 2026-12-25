@@ -74,7 +74,7 @@ fn table_covers_every_command() {
     edits.extend(axes.map(EditCmd::Flip));
     edits.extend(axes.map(EditCmd::Distribute));
     edits.extend(rf_editor::BoolOp::ALL.map(EditCmd::Boolean));
-    edits.extend([EditCmd::Mask, EditCmd::Flatten, EditCmd::OutlineStroke]);
+    edits.extend([EditCmd::Mask, EditCmd::Flatten, EditCmd::OutlineStroke, EditCmd::RotationOrigin]);
     edits.extend([EditCmd::CreateComponent, EditCmd::Detach, EditCmd::GoToMain, EditCmd::ResetOverrides]);
     // Exhaustive: a new variant of any of these enums must be listed above.
     for t in tools {
@@ -90,13 +90,13 @@ fn table_covers_every_command() {
     for e in &edits {
         match e {
             EditCmd::Align(_) | EditCmd::Distribute(_) | EditCmd::Flip(_) | EditCmd::Order(_) | EditCmd::Group | EditCmd::Ungroup | EditCmd::Duplicate | EditCmd::Delete => {}
-            EditCmd::Boolean(_) | EditCmd::Mask | EditCmd::Flatten | EditCmd::OutlineStroke => {}
+            EditCmd::Boolean(_) | EditCmd::Mask | EditCmd::Flatten | EditCmd::OutlineStroke | EditCmd::RotationOrigin => {}
             EditCmd::CreateComponent | EditCmd::Detach | EditCmd::GoToMain | EditCmd::ResetOverrides => {}
         }
     }
     for v in views {
         match v {
-            ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels => {}
+            ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels | ViewToggle::ColourVision(_) => {}
         }
     }
     let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace, AppCommand::ZoomIn, AppCommand::ZoomOut, AppCommand::Zoom100, AppCommand::ZoomFit];

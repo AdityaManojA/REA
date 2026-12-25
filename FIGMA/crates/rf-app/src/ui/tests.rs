@@ -175,7 +175,7 @@ fn one_ui_frame_draws_through_egui_wgpu_offscreen() {
     };
     let near = |a: [u8; 4], b: Color32| a.iter().zip(b.to_array()).all(|(x, y)| x.abs_diff(y) <= 3);
     // Toolbar background under the bottom of the left panel; canvas untouched in the middle.
-    assert!(near(px(4, h - 4), PANEL), "toolbar pixel {:?}", px(4, h - 4));
+    assert!(near(px(4, h - 4), *theme::PANEL), "toolbar pixel {:?}", px(4, h - 4));
     let c = out.canvas.center();
     assert_eq!(px(c.x as u32, c.y as u32), [255, 0, 255, 255]);
 }

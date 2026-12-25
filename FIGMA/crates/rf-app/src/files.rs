@@ -224,6 +224,25 @@ pub fn confirm_unsaved(parent: Option<&Window>, name: &str) -> Unsaved {
     }
 }
 
+/// Asks about unsaved work left by a crash: restore it (`true`), delete it (`false`) or
+/// decide at the next start (`None`).
+pub fn confirm_recover(parent: Option<&Window>, name: &str, minutes: u64) -> Option<bool> {
+    let age = match minutes {
+        0 => "less than a minute".to_string(),
+        m if m < 120 => format!("{m} minutes"),
+        m if m < 48 * 60 => format!("{} hours", m / 60),
+        m => format!("{} days", m / (24 * 60)),
+    };
+    let text = format!(
+        "rf did not close properly and has unsaved changes to {name}, saved automatically {age} ago.\n\nYes: restore them\nNo: delete them\nCancel: ask again next time"
+    );
+    match message(parent, MessageLevel::Warning, &text, MessageButtons::YesNoCancel) {
+        MessageDialogResult::Yes => Some(true),
+        MessageDialogResult::No => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -72,6 +72,8 @@ pub struct GridMark {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Overlay {
     pub selection: Option<Rect>,
+    /// The rotation origin handle (world).
+    pub origin: Option<Point>,
     pub marquee: Option<Rect>,
     pub draft: Option<Draft>,
     pub guides: Vec<GuideMark>,
@@ -268,6 +270,16 @@ pub fn build_overlay(overlay: &Overlay, view: &Viewport, out: &mut Scene) {
             let h = Rect::new(p.x - half, p.y - half, p.x + half, p.y + half);
             out.fill(Fill::NonZero, id, WHITE, None, &h);
             out.stroke(&line, id, SELECTION_BLUE, None, &h);
+        }
+    }
+    if let Some(at) = overlay.origin {
+        let p = view.to_affine() * at;
+        let ring = vello::kurbo::Circle::new(p, 4.0);
+        out.fill(Fill::NonZero, id, WHITE, None, &ring);
+        out.stroke(&line, id, SELECTION_BLUE, None, &ring);
+        for (dx, dy) in [(8.0, 0.0), (0.0, 8.0)] {
+            let arm = Line::new((p.x - dx, p.y - dy), (p.x + dx, p.y + dy));
+            out.stroke(&line, id, SELECTION_BLUE, None, &arm);
         }
     }
 }

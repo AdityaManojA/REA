@@ -8,14 +8,17 @@ use crate::palette::{commands, score};
 use crate::ui::{record_rect, Action};
 
 /// Mouse and modifier gestures on the canvas (not commands, so not in the table).
-const GESTURES: [(&str, &str); 11] = [
+const GESTURES: [(&str, &str); 14] = [
     ("Draw squares and circles / from the centre", "Shift / Alt while drawing"),
     ("Select a group as a whole / the deepest layer", "Click / Ctrl+click"),
     ("Step into a group / out of it", "Double-click or Enter / Esc"),
     ("Next / previous layer", "Tab / Shift+Tab"),
+    ("Pick from every layer under the pointer", "Right click"),
+    ("Rename the selected layers together", "Ctrl+R"),
     ("Copy while moving / keep the ratio while resizing", "Alt+drag / Shift"),
     ("Pan / zoom", "Space+drag, middle drag / Ctrl+wheel"),
     ("Nudge (10 units with Shift)", "Arrows"),
+    ("Rotate (15 degree steps with Shift) / show the rotation origin", "Drag outside a corner / Shift+O"),
     ("Layer opacity 10–100%", "1–9, 0"),
     ("Measure / add a guide / drag without snapping", "Alt+hover / drag from a ruler / Ctrl"),
     ("Pen: corner / smooth point / close / finish", "Click / drag / click the first point / Enter, Esc, double-click"),

@@ -15,7 +15,7 @@ use egui::{Color32, Id, RichText, Sense};
 use rf_editor::{value_of, StyleSlot};
 use rf_model::{Document, Node, NodeProps, Paint, Style, StyleId, StyleKind, StyleValue};
 
-use super::{from_c32, test_rect, to_c32, Action, Editor, Model, Ui, TEXT_WEAK};
+use super::{colour_picker, from_c32, test_rect, to_c32, Action, Editor, Model, Ui, TEXT_WEAK};
 
 /// A change made in this section.
 #[derive(Debug, Clone, PartialEq)]
@@ -249,9 +249,9 @@ fn badge(ui: &mut Ui, s: &Style) {
             };
             ui.painter().rect_filled(rect.shrink2(egui::vec2(1.0, 1.0)), 3.0, c);
         }
-        StyleValue::Text(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Aa", egui::FontId::proportional(11.0), TEXT_WEAK),
-        StyleValue::Effect(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "fx", egui::FontId::proportional(11.0), TEXT_WEAK),
-        StyleValue::Grid(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "gr", egui::FontId::proportional(11.0), TEXT_WEAK),
+        StyleValue::Text(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Aa", egui::FontId::proportional(11.0), *TEXT_WEAK),
+        StyleValue::Effect(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "fx", egui::FontId::proportional(11.0), *TEXT_WEAK),
+        StyleValue::Grid(_) => _ = ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "gr", egui::FontId::proportional(11.0), *TEXT_WEAK),
     }
 }
 
@@ -394,7 +394,7 @@ fn paint_colours(ui: &mut Ui, data: &rf_model::DocData, s: &Style, paints: &[Pai
             let draft_key = Id::unique(("rf-style-colour", s.id, i));
             let draft = ui.data(|d| d.get_temp::<Color32>(draft_key));
             let mut c32 = draft.unwrap_or_else(|| to_c32(*c));
-            let r = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend);
+            let r = colour_picker::button(ui, &mut c32);
             test_rect(ui, &format!("{key} colour {i}"), r.rect);
             if r.changed() {
                 ui.data_mut(|d| d.insert_temp(draft_key, c32));

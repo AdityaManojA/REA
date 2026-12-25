@@ -242,7 +242,7 @@ fn align_grid(ui: &mut Ui, frames: &[(NodeId, AutoLayout)], out: &mut Vec<Action
             test_rect(ui, &key, r);
             let resp = ui.interact(r, ui.scope_id().with(&key), Sense::click()).on_hover_text("Align the children");
             let on = (col, row) == (cur_col, cur_row) || (l.main_align == MainAlign::SpaceBetween && if horizontal { row == cur_row } else { col == cur_col });
-            let colour = if on { ACCENT } else if resp.hovered() { TEXT_WEAK } else { TEXT_WEAK.gamma_multiply(0.4) };
+            let colour = if on { ACCENT } else if resp.hovered() { *TEXT_WEAK } else { TEXT_WEAK.gamma_multiply(0.4) };
             ui.painter().circle_filled(r.center(), if on { 3.0 } else { 1.5 }, colour);
             if resp.clicked() {
                 let (m, c) = if horizontal { (col, row) } else { (row, col) };
