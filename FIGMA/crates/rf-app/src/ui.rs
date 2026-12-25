@@ -270,6 +270,7 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
     crate::palette::show(ui.ctx(), m.editor, &mut out);
     crate::select_menu::show(ui.ctx(), m.editor, &mut out);
     crate::find::show(ui.ctx(), m.editor, &mut out);
+    crate::rename::show(ui.ctx(), m.editor, &mut out);
     crate::snapshots::show(ui.ctx(), &mut out);
     crate::shortcuts::show(ui.ctx(), &mut out);
     variables_panel::window(ui.ctx(), m.editor, &mut out);
@@ -1077,6 +1078,15 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
         pages_panel::start_rename(ui, row.id, &row.name);
     }
     resp.context_menu(|ui| {
+        let r = ui.button("Rename layers…");
+        test_rect(ui, "layer rename", r.rect);
+        if r.clicked() {
+            if !selected {
+                out.push(Action::Select { id: row.id, add: false });
+            }
+            out.push(Action::Panel(crate::palette::PanelAction::Rename));
+            ui.close();
+        }
         let r = ui.button(if row.mask { "Remove mask" } else { "Use as mask" });
         test_rect(ui, "layer mask", r.rect);
         if r.clicked() {

@@ -8,7 +8,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use crate::palette::PanelAction;
 use crate::ui::{colour_picker, PageCmd};
-use crate::{files, find, palette, recovery, select_menu, shortcuts, snapshots, App};
+use crate::{files, find, palette, recovery, rename, select_menu, shortcuts, snapshots, App};
 
 /// Where auto-save copies go: `recovery` in rf's per-user folder.
 pub(crate) fn recovery_dir() -> Option<PathBuf> {
@@ -115,6 +115,8 @@ impl App {
             PanelAction::Shortcuts => ctx.iter().for_each(shortcuts::toggle),
             PanelAction::Variables => ctx.iter().for_each(crate::ui::toggle_variables_window),
             PanelAction::SelectAll => self.input.editor.select_all(),
+            PanelAction::Rename => ctx.iter().for_each(rename::open),
+            PanelAction::RenameLayers(names) => return rename::apply(&mut self.input.editor, &names),
             PanelAction::FindGo(id) => {
                 // A match on another page: show that page first.
                 if let Some(page) = rf_scene::page_of(self.input.editor.doc(), id) {

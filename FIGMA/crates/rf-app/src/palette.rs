@@ -28,6 +28,10 @@ pub enum PanelAction {
     /// Show (or hide) the Variables window.
     Variables,
     SelectAll,
+    /// Open the panel that renames the selected layers.
+    Rename,
+    /// New layer names, as one undo step.
+    RenameLayers(Vec<(NodeId, String)>),
     /// Select a match and bring it into view.
     FindGo(NodeId),
     /// New text content per node, as one undo step.
@@ -114,6 +118,7 @@ pub fn commands() -> Vec<Command> {
         c("edit.duplicate", "Duplicate", "Ctrl+D", Selection, edit(EditCmd::Duplicate)),
         c("edit.delete", "Delete", "Delete", Selection, edit(EditCmd::Delete)),
         c("edit.select_all", "Select all", "Ctrl+A", Always, A::Panel(PanelAction::SelectAll)),
+        c("edit.rename", "Rename layers…", "", Selection, A::Panel(PanelAction::Rename)),
         c("edit.find", "Find and replace…", "Ctrl+F", Always, A::Panel(PanelAction::Find)),
         c("edit.group", "Group", "Ctrl+G", Selection, edit(EditCmd::Group)),
         c("edit.ungroup", "Ungroup", "Ctrl+Shift+G", Selection, edit(EditCmd::Ungroup)),
@@ -197,6 +202,7 @@ pub fn shortcut(key: KeyIn, mods: Mods) -> Option<PanelAction> {
     match (ch, mods.ctrl, mods.shift, mods.alt) {
         ('k', true, false, false) | ('/', true, _, false) => Some(PanelAction::Palette),
         ('f', true, false, false) => Some(PanelAction::Find),
+        ('r', true, false, false) => Some(PanelAction::Rename),
         ('s', true, false, true) => Some(PanelAction::SaveVersion),
         _ => None,
     }

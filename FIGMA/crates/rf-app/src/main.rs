@@ -31,6 +31,7 @@ mod palette;
 mod present;
 mod props;
 mod recovery;
+mod rename;
 mod snapshots;
 mod rulers;
 mod select_menu;
