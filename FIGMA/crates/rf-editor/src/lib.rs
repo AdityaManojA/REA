@@ -583,6 +583,11 @@ impl Editor {
         self.saved = Some(self.undo.len());
     }
 
+    /// The document differs from what is in its file (a copy restored after a crash).
+    pub fn mark_unsaved(&mut self) {
+        self.saved = None;
+    }
+
     /// A drag or a text-edit session is in progress.
     fn busy(&self) -> bool {
         self.drag.is_some() || self.text_edit.is_some()

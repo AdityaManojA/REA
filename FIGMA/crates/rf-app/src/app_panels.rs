@@ -1,12 +1,68 @@
 //! The app's side of the quick-actions palette, find and replace and version snapshots.
 
+use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 use crate::palette::PanelAction;
 use crate::ui::PageCmd;
-use crate::{files, find, palette, shortcuts, snapshots, App};
+use crate::{files, find, palette, recovery, shortcuts, snapshots, App};
+
+/// Where auto-save copies go: `recovery` in rf's per-user folder.
+pub(crate) fn recovery_dir() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var(k).ok();
+    rf_mcp::discovery::rf_dir(cfg!(windows), var("LOCALAPPDATA").as_deref(), var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref())
+        .map(|d| d.join("recovery"))
+}
 
 impl App {
+    /// Copies an unsaved document for crash recovery when due; returns when to look again.
+    pub(crate) fn auto_save(&mut self) -> Option<Instant> {
+        let (ed, dirty) = (&self.input.editor, self.input.editor.is_dirty());
+        self.recovery.tick(ed.doc(), self.path.as_deref(), dirty, Instant::now());
+        self.recovery.deadline(dirty)
+    }
+
+    /// rf is stopping on an error: keep the unsaved changes for the next start.
+    pub(crate) fn keep_recovery_copy(&mut self) {
+        if self.input.editor.is_dirty() {
+            self.recovery.write_now(self.input.editor.doc(), self.path.as_deref());
+        }
+    }
+
+    /// Offers to restore what a crash left behind, newest first, until one is restored.
+    pub(crate) fn offer_recovery(&mut self) {
+        let Some(dir) = recovery_dir() else { return };
+        // A file opened from the command line with unsaved changes cannot happen; be safe.
+        if self.input.editor.is_dirty() {
+            return;
+        }
+        for orphan in recovery::orphans(&dir) {
+            let doc = match orphan.load() {
+                Ok(d) => d,
+                Err(e) => {
+                    rlog!("rf: a recovery copy could not be read: {e}");
+                    continue;
+                }
+            };
+            let name = files::display_name(orphan.path.as_deref());
+            let age = orphan.written.elapsed().unwrap_or_default().as_secs() / 60;
+            let w = self.dialog_parent();
+            match files::confirm_recover(w.as_deref(), &name, age) {
+                Some(true) => {
+                    let path = orphan.path.clone();
+                    self.install(doc, path);
+                    self.input.editor.mark_unsaved();
+                    self.recovery.adopt(orphan);
+                    break;
+                }
+                Some(false) => orphan.discard(),
+                None => {}
+            }
+        }
+        self.after_dialogs();
+        self.redraw();
+    }
+
     /// Runs a palette, find or version command; true when something visible changed.
     pub(crate) fn panel(&mut self, a: PanelAction) -> bool {
         let ctx = self.gui.as_ref().map(|g| g.ctx().clone());

@@ -29,6 +29,7 @@ mod mcp_server;
 mod palette;
 mod present;
 mod props;
+mod recovery;
 mod snapshots;
 mod rulers;
 mod shortcuts;
@@ -38,7 +39,7 @@ mod ui;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use canvas::{canvas_gets, Routed};
 use files::Unsaved;
@@ -92,6 +93,8 @@ struct App {
     /// When the last automatic version snapshot was due (see `snapshots::auto_due`).
     last_auto: Instant,
     clipboard: clip::Clipboard,
+    /// Auto-save for crash recovery; does nothing until `main` opens it.
+    recovery: recovery::Recovery,
     /// Files dropped on the window, imported together after the event batch.
     dropped: Vec<PathBuf>,
     /// Assistant access (the live MCP server); off until the user turns it on.
@@ -134,6 +137,7 @@ impl App {
             path: None,
             dialog_shown: false,
             clipboard: clip::Clipboard::new(),
+            recovery: recovery::Recovery::default(),
             dropped: Vec::new(),
             assistant: mcp_server::Assistant::default(),
             chat: assistant_panel::Chat::new(App::chat_wake(None)),
@@ -198,6 +202,7 @@ impl App {
         match rf_io::save_document(self.input.editor.doc(), &path) {
             Ok(()) => {
                 self.input.editor.mark_saved();
+                self.recovery.clear(Instant::now());
                 self.path = Some(path);
                 true
             }
@@ -224,6 +229,7 @@ impl App {
     }
 
     fn install(&mut self, doc: rf_model::Document, path: Option<PathBuf>) {
+        self.recovery.clear(Instant::now());
         self.props = Props::default();
         self.input.editor.replace_document(doc);
         self.input.view = canvas::initial_view(self.canvas);
@@ -570,6 +576,7 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         }
         window.request_redraw();
         self.window = Some(window);
+        self.offer_recovery();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -577,12 +584,14 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             self.after_dialogs();
             self.redraw();
         }
-        match self.repaint_at {
-            Some(t) if t <= Instant::now() => {
-                self.repaint_at = None;
-                self.redraw();
-                event_loop.set_control_flow(ControlFlow::Wait);
-            }
+        let autosave = self.auto_save();
+        if self.repaint_at.is_some_and(|t| t <= Instant::now()) {
+            self.repaint_at = None;
+            self.redraw();
+        }
+        // An overdue copy still being written is looked at again shortly.
+        let autosave = autosave.map(|t| t.max(Instant::now() + Duration::from_secs(1)));
+        match self.repaint_at.into_iter().chain(autosave).min() {
             Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
@@ -802,16 +811,25 @@ fn main() -> ExitCode {
             }
         }
     }
+    if let Some(dir) = app_panels::recovery_dir() {
+        app.recovery = recovery::Recovery::open(&dir);
+    }
     if let Err(e) = event_loop.run_app(&mut app) {
+        app.keep_recovery_copy();
         logging::fatal(&format!("The event loop failed: {e}"));
         return ExitCode::FAILURE;
     }
-    match app.error {
+    match app.error.take() {
         Some(e) => {
+            app.keep_recovery_copy();
             logging::fatal(&e);
             ExitCode::FAILURE
         }
-        None => ExitCode::SUCCESS,
+        None => {
+            // The document was saved or given up on in `confirm_discard`.
+            app.recovery.close();
+            ExitCode::SUCCESS
+        }
     }
 }
 
