@@ -305,7 +305,8 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         }
         let io = [
             ("Place image…", "PNG, JPEG, WebP or GIF (first frame) as image-filled rectangles (Ctrl+Shift+K); or drop files on the canvas", IoCmd::PlaceImage),
-            ("Import…", "SVG as editable layers, images, or a Figma file's JSON (REST API) as new pages", IoCmd::Import),
+            ("Import…", "SVG, Sketch, Penpot, PDF, AI, PSD or DXF as editable layers, images, or a Figma file's JSON (REST API) as new pages", IoCmd::Import),
+            ("Export Penpot file…", "Every page as a .penpot file", IoCmd::ExportPenpot),
         ];
         for (label, tip, cmd) in io {
             let r = ui.button(label).on_hover_text(tip);

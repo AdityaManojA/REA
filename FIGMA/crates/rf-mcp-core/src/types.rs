@@ -890,6 +890,8 @@ pub enum ExportFormatIn {
     Jpg,
     Svg,
     Pdf,
+    /// Every page as a Penpot file (ids and scale are ignored).
+    Penpot,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -903,16 +905,17 @@ pub struct ExportParams {
     /// vector and ignores it.
     #[serde(default)]
     pub scale: Option<f64>,
-    /// File path relative to the document's folder, ending in .png, .jpg, .svg or .pdf to match format.
+    /// File path relative to the document's folder, ending in .png, .jpg, .svg, .pdf or .penpot to match format.
     pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSvgParams {
-    /// An .svg file inside the document's folder (relative path, at most 16 MB).
+    /// A file inside the document's folder (relative path): .svg (at most 16 MB), or a design
+    /// or drawing file rf reads (at most 128 MB).
     pub path: String,
-    /// Container for the imported group (default: the root).
+    /// Container for the imported layers (default: the page).
     #[serde(default)]
     pub parent: Option<String>,
 }

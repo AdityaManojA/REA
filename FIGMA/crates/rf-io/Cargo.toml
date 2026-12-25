@@ -20,9 +20,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 # SVG import: parsing and simplification only (no text shaping, fonts, svgz or rendering).
 usvg = { version = "0.50", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+hayro-interpret = "0.10"
 
 [dev-dependencies]
-# Inflates the PDF streams the tests read text back from (already built for krilla).
-flate2 = "1"
 vello.workspace = true
 roxmltree = "0.21"

@@ -88,11 +88,17 @@ pub fn pick_images(parent: Option<&Window>) -> Vec<PathBuf> {
     d.pick_files().unwrap_or_default()
 }
 
-/// SVG, image or Figma file JSON files to import.
+/// SVG, image, Figma file JSON, design or drawing files to import.
 pub fn pick_import(parent: Option<&Window>) -> Vec<PathBuf> {
     let mut exts = vec!["svg", "json"];
     exts.extend(rf_io::IMAGE_EXTENSIONS);
-    let mut d = FileDialog::new().set_title("Import").add_filter("SVG, image or Figma file JSON", &exts).add_filter("SVG", &["svg"]).add_filter("Figma file JSON (REST API)", &["json"]);
+    exts.extend(rf_io::FOREIGN_EXTENSIONS);
+    let mut d = FileDialog::new()
+        .set_title("Import")
+        .add_filter("SVG, image, Figma JSON, design or drawing", &exts)
+        .add_filter("SVG", &["svg"])
+        .add_filter("Figma file JSON (REST API)", &["json"])
+        .add_filter("Design or drawing", &rf_io::FOREIGN_EXTENSIONS);
     if let Some(w) = parent {
         d = d.set_parent(w);
     }
@@ -112,6 +118,15 @@ pub fn pick_json(parent: Option<&Window>, save: bool, file_name: &str) -> Option
     }
 }
 
+/// Where to save a Penpot file.
+pub fn pick_penpot(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
+    let mut d = FileDialog::new().set_title("Export Penpot file").set_file_name(file_name).add_filter("Penpot file", &["penpot"]);
+    if let Some(w) = parent {
+        d = d.set_parent(w);
+    }
+    d.save_file().map(|p| with_default_extension(p, "penpot"))
+}
+
 /// A folder to export into.
 pub fn pick_folder(parent: Option<&Window>, title: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title(title);
@@ -129,6 +144,8 @@ pub enum IoCmd {
     Import,
     CopyAsPng,
     CopyAsSvg,
+    /// Save every page as a `.penpot` file.
+    ExportPenpot,
     /// Replace a node's export settings (one undo step).
     SetExport(rf_model::NodeId, Vec<rf_model::ExportSetting>),
     /// Export one node's settings into a folder the user picks.

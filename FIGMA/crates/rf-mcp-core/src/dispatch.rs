@@ -181,11 +181,12 @@ pub const EXPORT: &str = concat!(
     "PNG/JPG capped at 8192 px; ignored by PDF)."
 );
 pub const IMPORT_SVG: &str = concat!(
-    "Import an .svg file from the document's folder (relative path, <= 16 MB) as one editable group ",
-    "named after the file, in SVG units, under parent (default root). One undo step. Returns the group ",
-    "id, its children and any skipped features (text becomes text layers, clip paths and masks rf masks, drop shadows ",
-    "and blurs effects; other filters and patterns are skipped). Image fills: ",
-    "create/update take fill {\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"}."
+    "Import a file from the document's folder (relative path) as editable layers: .svg as one group ",
+    "named after the file, in SVG units (text becomes text layers, clip paths and masks rf masks, drop shadows and blurs effects; other filters and patterns are skipped); .dxf (ASCII) as a white frame with one group per DXF layer; .sketch (pages side by side, artboards, ",
+    "symbols, text, images); .pdf or PDF-compatible .ai (a frame per page, text as outlines); .psd (8-bit, image layers and folders); .penpot (uncompressed layout). ",
+    "Under parent (default the page). One undo step. Returns the new layers' ids, each followed by its ",
+    "children, and any skipped features. Image fills: create/update take fill ",
+    "{\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"}."
 );
 pub const BATCH: &str = concat!(
     "Run up to 200 edits as ONE undo step labelled label. ops: [{tool, params}] where tool is create, ",

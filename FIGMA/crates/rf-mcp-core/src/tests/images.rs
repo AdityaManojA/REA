@@ -146,3 +146,29 @@ fn export_writes_a_pdf_with_one_page_per_node_and_reports_what_it_leaves_out() {
     let e = s.export(&ExportParams { ids: Some(vec![a]), format: ExportFormatIn::Pdf, scale: None, path: "out.png".into() }).unwrap_err();
     assert!(e.message.contains("does not end in .pdf"), "{e:?}");
 }
+
+#[test]
+fn import_of_other_formats_keeps_symbols_as_instances() {
+    use std::io::Write;
+    let mut s = session();
+    let layers = serde_json::json!([
+        {"_class": "symbolMaster", "name": "Button", "symbolID": "S", "frame": {"x": 0, "y": 0, "width": 80, "height": 20},
+         "layers": [{"_class": "rectangle", "name": "bg", "frame": {"x": 0, "y": 0, "width": 80, "height": 20}}]},
+        {"_class": "symbolInstance", "name": "copy", "symbolID": "S", "frame": {"x": 0, "y": 40, "width": 80, "height": 20}}
+    ]);
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(dir(&s).join("kit.sketch")).unwrap());
+    for (name, data) in [("document.json", serde_json::json!({"pages": [{"_ref": "pages/a"}]})), ("pages/a.json", serde_json::json!({"layers": layers}))] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.to_string().as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let r = s.import_svg(&ImportSvgParams { path: "kit.sketch".into(), parent: None }).unwrap();
+    valid(&s);
+    assert_eq!(r.unsupported, None);
+    // Both top-level layers, each with its child.
+    assert_eq!(r.ids.len(), 4, "{r:?}");
+    let copy = s.doc().get(parse_id(&r.ids[2]).unwrap()).unwrap();
+    assert!(matches!(copy.link, Some(rf_model::ComponentLink::Instance { main }) if main == parse_id(&r.ids[0]).unwrap()), "{:?}", copy.link);
+    assert_eq!(copy.children.len(), 1);
+    assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Import"));
+}
