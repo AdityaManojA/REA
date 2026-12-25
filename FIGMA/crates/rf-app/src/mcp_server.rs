@@ -37,11 +37,12 @@ computer that know a secret key, new every time rf starts, can connect, and they
 touch files outside the document's folder.";
 
 /// The event-loop wake-ups: the server has calls waiting; the assistant panel's model
-/// request made progress (`assistant_panel`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// request made progress (`assistant_panel`); a screen reader asked something (`ui::access`).
+#[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
     Assistant,
     Chat,
+    Access(egui_winit::accesskit_winit::WindowEvent),
 }
 
 /// What the top bar shows while access is on.
@@ -208,6 +209,10 @@ impl Runner for AppRunner<'_> {
     }
 
     fn call(&mut self, name: &str, args: serde_json::Value) -> ToolOutput {
+        // The command registry's tools are the app's own (`commands::mcp_call`).
+        if let Some(out) = crate::commands::mcp_call(self.input, self.props.is_active(), name, args.clone()) {
+            return out;
+        }
         if !rf_mcp_core::is_read_only(name) {
             // An open text session would make the editor refuse the edit: commit it, as
             // every other action does.

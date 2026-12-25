@@ -8,7 +8,7 @@ use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
 };
 use kurbo::Point;
-use rf_editor::{AlignMode, Axis, Editor, ZOrder};
+use rf_editor::{AlignMode, Axis, Editor};
 use rf_model::{Color, NodeId, TextAlign, TextProps};
 use vello::wgpu;
 use winit::window::Window;
@@ -17,7 +17,6 @@ use crate::canvas::UiWants;
 use crate::files::IoCmd;
 use crate::input::{AppCommand, EditCmd, FileAction, Tool, ViewToggle};
 use crate::layers::{rows, Row};
-use crate::palette::PanelAction;
 use crate::settings;
 use rf_model::NodeKind;
 use crate::props::{summarize, Field, PaintEdit, Summary, TextEdit, Value};
@@ -255,6 +254,8 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
     crate::rename::show(ui.ctx(), m.editor, &mut out);
     crate::snapshots::show(ui.ctx(), &mut out);
     crate::shortcuts::show(ui.ctx(), &mut out);
+    crate::icons::show(ui.ctx(), &mut out);
+    crate::spell::show(ui.ctx(), &mut out);
     variables_panel::window(ui.ctx(), m.editor, &mut out);
     if !ui.input(|i| i.pointer.any_down()) {
         out.push(Action::EndGesture);
@@ -265,6 +266,8 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         ui.painter_at(r).rect_stroke(e.expand(2.0), 2.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.5)), StrokeKind::Outside);
     }
     crate::rulers::paint(&ui.painter_at(r), r, &m.marks);
+    let page = m.editor.doc().get(m.editor.current_page()).map_or("", |p| p.name.as_str());
+    access::canvas_node(ui, r, page, m.editor.selection().len());
     let canvas = kurbo::Rect::new(r.min.x.into(), r.min.y.into(), r.max.x.into(), r.max.y.into());
     FrameOut { actions: out, canvas }
 }
@@ -290,7 +293,6 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         let io = [
             ("Place image…", "PNG, JPEG, WebP or GIF (first frame) as image-filled rectangles (Ctrl+Shift+K); or drop files on the canvas", IoCmd::PlaceImage),
             ("Import…", "SVG, Sketch, Penpot, PDF, AI, PSD or DXF as editable layers, images, or a Figma file's JSON (REST API) as new pages", IoCmd::Import),
-            ("Export Penpot file…", "Every page as a .penpot file", IoCmd::ExportPenpot),
         ];
         for (label, tip, cmd) in io {
             let r = ui.button(label).on_hover_text(tip);
@@ -299,6 +301,12 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
                 out.push(Action::Io(cmd));
             }
         }
+        // Less frequent file commands, kept off the bar so it fits narrow windows.
+        let more = ui.menu_button("More", |ui| {
+            crate::commands::menu_entry(ui, m.editor, "file.export_penpot", None, None, "file", out);
+            crate::commands::menu_entry(ui, m.editor, "file.print", None, None, "file", out);
+        });
+        test_rect(ui, "file more", more.response.rect);
         ui.separator();
         let undo_tip = m.editor.undo_label().map_or_else(|| "Ctrl+Z".to_string(), |l| format!("Undo {l} (Ctrl+Z)"));
         if ui.add_enabled(m.editor.can_undo(), egui::Button::new("Undo")).on_hover_text(undo_tip).clicked() {
@@ -310,7 +318,7 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         }
         edit_menu(ui, m, out);
         view_menu(ui, m, out);
-        pages_panel::help_menu(ui, out);
+        pages_panel::help_menu(ui, m.editor, out);
         let r = ui.button("Present").on_hover_text("Play the page's prototype from the selected frame, else its first flow (Ctrl+Alt+Enter)");
         test_rect(ui, "present", r.rect);
         if r.clicked() {
@@ -360,51 +368,24 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     ui.add_space(2.0);
 }
 
-/// The Edit menu: clipboard, duplicate and delete, grouping, stacking and flips.
+/// The Edit menu: clipboard, duplicate and delete, grouping, stacking and flips. Labels,
+/// keys and enabled states come from the command registry.
 fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
-    let any = !m.editor.selection().is_empty();
-    let items: [(&str, &str, Action, bool); 14] = [
-        ("Cut", "Ctrl+X", Action::Command(AppCommand::Cut), any),
-        ("Copy", "Ctrl+C", Action::Command(AppCommand::Copy), any),
-        ("Paste", "Ctrl+V", Action::Command(AppCommand::Paste), true),
-        ("Paste in place", "Ctrl+Shift+V", Action::Command(AppCommand::PasteInPlace), true),
-        ("Duplicate", "Ctrl+D", Action::Edit(EditCmd::Duplicate), any),
-        ("Delete", "Del", Action::Edit(EditCmd::Delete), any),
-        ("Group", "Ctrl+G", Action::Edit(EditCmd::Group), any),
-        ("Ungroup", "Ctrl+Shift+G", Action::Edit(EditCmd::Ungroup), any),
-        ("Bring to front", "]", Action::Edit(EditCmd::Order(ZOrder::Front)), any),
-        ("Bring forward", "Ctrl+]", Action::Edit(EditCmd::Order(ZOrder::Forward)), any),
-        ("Send backward", "Ctrl+[", Action::Edit(EditCmd::Order(ZOrder::Backward)), any),
-        ("Send to back", "[", Action::Edit(EditCmd::Order(ZOrder::Back)), any),
-        ("Flip horizontal", "Shift+H", Action::Edit(EditCmd::Flip(Axis::Horizontal)), any),
-        ("Flip vertical", "Shift+V", Action::Edit(EditCmd::Flip(Axis::Vertical)), any),
+    let groups: [&[&str]; 5] = [
+        &["edit.cut", "edit.copy", "edit.paste", "edit.paste_in_place"],
+        &["edit.duplicate", "edit.delete"],
+        &["edit.group", "edit.ungroup"],
+        &["arrange.front", "arrange.forward", "arrange.backward", "arrange.back", "arrange.flip_h", "arrange.flip_v"],
+        &["edit.copy_png", "edit.copy_svg", "edit.copy_css"],
     ];
     let menu = ui.menu_button("Edit", |ui| {
-        for (i, (label, keys, action, enabled)) in items.into_iter().enumerate() {
-            if matches!(i, 4 | 6 | 8 | 12) {
+        for (i, ids) in groups.into_iter().enumerate() {
+            if i > 0 {
                 ui.separator();
             }
-            let r = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys));
-            test_rect(ui, &format!("edit {label}"), r.rect);
-            if r.clicked() {
-                out.push(action);
-                ui.close();
+            for id in ids {
+                crate::commands::menu_entry(ui, m.editor, id, None, None, "edit", out);
             }
-        }
-        ui.separator();
-        for (label, cmd) in [("Copy as PNG", IoCmd::CopyAsPng), ("Copy as SVG", IoCmd::CopyAsSvg)] {
-            let r = ui.add_enabled(any, egui::Button::new(label));
-            test_rect(ui, &format!("edit {label}"), r.rect);
-            if r.clicked() {
-                out.push(Action::Io(cmd));
-                ui.close();
-            }
-        }
-        let r = ui.add_enabled(any, egui::Button::new("Copy as CSS"));
-        test_rect(ui, "edit Copy as CSS", r.rect);
-        if r.clicked() {
-            out.push(Action::Inspect(crate::inspect::InspectCmd::CopyCss(rf_io::CssUnit::Px)));
-            ui.close();
         }
     });
     test_rect(ui, "edit", menu.response.rect);
@@ -414,35 +395,19 @@ fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
 fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let o = m.marks.opts;
     let toggles = [
-        ("Rulers", "Shift+R", ViewToggle::Rulers, o.rulers),
-        ("Guides", "Ctrl+;", ViewToggle::Guides, o.guides),
-        ("Layout grids", "Ctrl+'", ViewToggle::LayoutGrids, o.grids),
-        ("Snap to objects", "Ctrl held: off", ViewToggle::SnapObjects, o.snap_objects),
-        ("Snap to pixel grid", "", ViewToggle::SnapPixels, o.snap_pixels),
-    ];
-    let zoom = [
-        ("Zoom in", "Ctrl+=", Action::ZoomIn),
-        ("Zoom out", "Ctrl+-", Action::ZoomOut),
-        ("Zoom to 100%", "Ctrl+0", Action::Zoom100),
-        ("Zoom to fit", "Ctrl+1", Action::Fit),
+        ("view.rulers", "Rulers", o.rulers),
+        ("view.guides", "Guides", o.guides),
+        ("view.grids", "Layout grids", o.grids),
+        ("view.snap_objects", "Snap to objects", o.snap_objects),
+        ("view.snap_pixels", "Snap to pixel grid", o.snap_pixels),
     ];
     let menu = ui.menu_button("View", |ui| {
-        for (label, keys, t, on) in toggles {
-            let r = ui.add(egui::Button::new(label).selected(on).shortcut_text(keys));
-            test_rect(ui, &format!("view {label}"), r.rect);
-            if r.clicked() {
-                out.push(Action::View(t));
-                ui.close();
-            }
+        for (id, label, on) in toggles {
+            crate::commands::menu_entry(ui, m.editor, id, Some(label), Some(on), "view", out);
         }
         ui.separator();
-        let tip = "Let an AI assistant on this computer (an MCP client) read and edit this document live";
-        let r = ui.add(egui::Button::new("Assistant access").selected(m.assistant.is_some())).on_hover_text(tip);
-        test_rect(ui, "view Assistant access", r.rect);
-        if r.clicked() {
-            out.push(Action::AssistantAccess);
-            ui.close();
-        }
+        crate::commands::menu_entry(ui, m.editor, "view.assistant", Some("Assistant access"), Some(m.assistant.is_some()), "view", out);
+        crate::commands::menu_entry(ui, m.editor, "view.icons", None, None, "view", out);
         let vision = ui.menu_button("Colour blindness preview", |ui| {
             for kind in rf_render::ColourVision::ALL {
                 let r = ui.add(egui::Button::new(kind.name()).selected(o.colour_vision == Some(kind)));
@@ -454,20 +419,10 @@ fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             }
         });
         test_rect(ui, "view colour vision", vision.response.rect);
-        let r = ui.add(egui::Button::new("Light theme").selected(theme::is_light()));
-        test_rect(ui, "view Light theme", r.rect);
-        if r.clicked() {
-            out.push(Action::Panel(PanelAction::LightTheme));
-            ui.close();
-        }
+        crate::commands::menu_entry(ui, m.editor, "view.theme", Some("Light theme"), Some(theme::is_light()), "view", out);
         ui.separator();
-        for (label, keys, action) in zoom {
-            let r = ui.add(egui::Button::new(label).shortcut_text(keys));
-            test_rect(ui, &format!("view {label}"), r.rect);
-            if r.clicked() {
-                out.push(action);
-                ui.close();
-            }
+        for id in ["view.zoom_in", "view.zoom_out", "view.zoom_100", "view.fit"] {
+            crate::commands::menu_entry(ui, m.editor, id, None, None, "view", out);
         }
     });
     test_rect(ui, "view", menu.response.rect);
@@ -488,6 +443,7 @@ fn toolbar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             };
             ui.painter().rect_filled(rect, 4.0, bg);
             paint_icon(ui.painter(), rect, t.icon, if active { Color32::WHITE } else { *TEXT });
+            access::info(&resp, egui::Role::Button, t.name, Some(active));
             let tip = if t.shortcut.is_empty() { t.name.to_owned() } else { format!("{} ({})", t.name, t.shortcut) };
             if resp.on_hover_text(tip).clicked() {
                 out.push(Action::Tool(t.tool));
@@ -526,6 +482,7 @@ fn align_row(ui: &mut Ui, ed: &Editor, out: &mut Vec<Action>) {
                 ui.painter().rect_filled(rect, 3.0, HOVER);
             }
             paint_align_icon(ui.painter(), rect, cmd, if enabled { *TEXT } else { TEXT_WEAK.gamma_multiply(0.5) });
+            access::info(&resp, egui::Role::Button, tip, None);
             let tip = if i < 6 { format!("{tip}\nOne layer aligns to its container") } else { format!("{tip}\nNeeds three or more layers") };
             if resp.on_hover_text(tip).clicked() && enabled {
                 out.push(Action::Edit(cmd));
@@ -1062,6 +1019,9 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
     if !pages_panel::rename_field(ui, row.id, text, out) && pages_panel::paint_elided(ui, text, &row.name, strong) {
         resp = resp.on_hover_text(&row.name);
     }
+    access::info(&resp, egui::Role::ListBoxOption, &row.name, Some(selected));
+    access::info(&eye_resp, egui::Role::Button, if row.visible { "Hide layer" } else { "Show layer" }, None);
+    access::info(&lock_resp, egui::Role::Button, if row.locked { "Unlock layer" } else { "Lock layer" }, None);
     // Always visible: dim when shown / unlocked, bright when hidden / locked.
     let (eye_resp, lock_resp) = (eye_resp.on_hover_text(if row.visible { "Hide" } else { "Show" }), lock_resp.on_hover_text(if row.locked { "Unlock" } else { "Lock" }));
     let boost = |hovered: bool| if hovered { 0.8 } else { 0.45 };
@@ -1164,10 +1124,11 @@ fn release_button_focus(ctx: &egui::Context) {
     }
 }
 
-/// Tab outside a text field cycles layers on the canvas; egui would otherwise give the
-/// keyboard to the first button, and every later key would go to the UI.
+/// Tab cycles layers on the canvas while no control has the keyboard; egui would otherwise
+/// give the keyboard to the first button, and every later key would go to the UI. Once F6
+/// has put the keyboard in a panel (`access`), Tab moves between its controls.
 fn keep_tab_for_the_canvas(ctx: &egui::Context, raw: &mut egui::RawInput) {
-    if !ctx.text_edit_focused() {
+    if ctx.memory(|m| m.focused()).is_none() {
         raw.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
     }
 }
@@ -1312,6 +1273,7 @@ impl Gui {
 
     pub fn run(&mut self, window: &Window, model: &Model) -> (FrameOut, Option<Duration>) {
         let mut raw = self.state.take_egui_input(window);
+        access::region_keys(&self.ctx, &mut raw);
         keep_tab_for_the_canvas(&self.ctx, &mut raw);
         let mut frame = None;
         let ime = self.ime_caret;
@@ -1334,6 +1296,7 @@ impl Gui {
     }
 }
 
+pub mod access;
 pub mod colour_picker;
 mod effects_panel;
 pub mod theme;

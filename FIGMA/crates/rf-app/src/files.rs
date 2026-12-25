@@ -156,11 +156,8 @@ pub enum IoCmd {
     ExportTokens(rf_model::CollectionId),
     /// Read JSON design tokens into a collection.
     ImportTokens,
-}
-
-/// The keyboard shortcut for an `IoCmd`, if any.
-pub fn io_shortcut(key: crate::input::KeyIn, mods: crate::input::Mods) -> Option<IoCmd> {
-    (mods.ctrl && mods.shift && !mods.alt && key == crate::input::KeyIn::Char('k')).then_some(IoCmd::PlaceImage)
+    /// Print the selection, or else the current page (`print`).
+    Print,
 }
 
 fn message(parent: Option<&Window>, level: MessageLevel, text: &str, buttons: MessageButtons) -> MessageDialogResult {
@@ -293,9 +290,13 @@ mod tests {
     fn ctrl_shift_k_places_an_image() {
         use crate::input::{KeyIn, Mods};
         let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
-        assert_eq!(io_shortcut(KeyIn::Char('k'), m(true, true, false)), Some(IoCmd::PlaceImage));
-        assert_eq!(io_shortcut(KeyIn::Char('k'), m(true, false, false)), None);
-        assert_eq!(io_shortcut(KeyIn::Char('j'), m(true, true, false)), None);
+        let io = |k, mods| match crate::commands::app_key(k, mods) {
+            Some(crate::ui::Action::Io(c)) => Some(c),
+            _ => None,
+        };
+        assert_eq!(io(KeyIn::Char('k'), m(true, true, false)), Some(IoCmd::PlaceImage));
+        assert_eq!(io(KeyIn::Char('k'), m(true, false, false)), None);
+        assert_eq!(io(KeyIn::Char('j'), m(true, true, false)), None);
     }
 
     #[test]

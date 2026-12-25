@@ -174,6 +174,7 @@ fn page_row(ui: &mut Ui, (id, name): (NodeId, &str), (i, n): (usize, usize), cur
         ui.painter().rect_filled(rect, 2.0, HOVER);
     }
     let text = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.top()), Pos2::new(rect.right() - 4.0, rect.bottom()));
+    super::access::info(&resp, egui::Role::ListBoxOption, name, Some(current));
     let mut resp = resp;
     if !rename_field(ui, id, text, out) && paint_elided(ui, text, name, TEXT.into()) {
         resp = resp.on_hover_text(name);
@@ -251,17 +252,11 @@ pub(super) fn paint_elided(ui: &Ui, r: Rect, text: &str, color: Color32) -> bool
     elided
 }
 
-/// The Help menu: the shortcuts window and the quick-actions palette.
-pub(super) fn help_menu(ui: &mut Ui, out: &mut Vec<Action>) {
-    let items = [("Keyboard shortcuts", "F1", PanelAction::Shortcuts), ("Quick actions", "Ctrl+K", PanelAction::Palette)];
+/// The Help menu: the shortcuts window and the quick-actions palette (from the registry).
+pub(super) fn help_menu(ui: &mut Ui, ed: &rf_editor::Editor, out: &mut Vec<Action>) {
     let menu = ui.menu_button("Help", |ui| {
-        for (label, keys, a) in items {
-            let r = ui.add(egui::Button::new(label).shortcut_text(keys));
-            test_rect(ui, &format!("help {label}"), r.rect);
-            if r.clicked() {
-                out.push(Action::Panel(a));
-                ui.close();
-            }
+        for id in ["help.shortcuts", "view.palette"] {
+            crate::commands::menu_entry(ui, ed, id, None, None, "help", out);
         }
     });
     test_rect(ui, "help", menu.response.rect);

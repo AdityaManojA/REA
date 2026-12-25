@@ -8,6 +8,7 @@
 //! Coordinates: world units (pixels at 100% zoom), origin at the canvas top-left, y grows
 //! downward. `x, y, w, h` are a node's world-space bounding box.
 
+mod commands;
 mod components;
 mod dispatch;
 mod effects;
@@ -44,6 +45,7 @@ use rf_render::{fit_text_box, measure_text};
 use rf_scene::{is_top_level_frame, world_bounds, world_transform};
 use serde::Serialize;
 
+pub use commands::{CommandRow, RunCommandOut, RunCommandParams};
 pub use dispatch::{call_tool, instructions, is_read_only, list_tools, Content, Hints, Mode, ToolOutput, ToolSpec};
 pub use render::{render_rgba, BackendChoice};
 pub use repeat::{RepeatOverride, RepeatParams, Repeated, MAX_REPEAT};

@@ -160,15 +160,21 @@ pub fn paste_svg(input: &mut Input, text: &str, at: Point) -> Option<Report> {
     if !rf_io::looks_like_svg(text) {
         return None;
     }
+    Some(place_svg(input, text, "Pasted SVG", at))
+}
+
+/// Places SVG markup as one group named `name`, centred on `at` (one undo step; selected).
+pub fn place_svg(input: &mut Input, text: &str, name: &str, at: Point) -> Report {
+    input.end_text_edit();
     let mut report = Report::default();
-    match rf_io::import_svg(text, "Pasted SVG") {
+    match rf_io::import_svg(text, name) {
         Ok(imp) => {
             report.placed = place(input, &imp.doc, at).len();
             report.notes.extend(imp.summary());
         }
         Err(e) => report.notes.push(format!("SVG not pasted: {e}")),
     }
-    Some(report)
+    report
 }
 
 /// Pastes RGBA pixels from the clipboard as a PNG image named "Pasted image" (one undo

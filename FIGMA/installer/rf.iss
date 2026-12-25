@@ -45,6 +45,8 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-LICENSES*"; DestDir: "{app}"; Flags: ignoreversion
 ; Licence texts of the embedded fonts: everything under assets\fonts except the font files.
 Source: "..\assets\fonts\*"; DestDir: "{app}\licenses\fonts"; Excludes: "*.ttf,*.otf,*.woff,*.woff2"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; The bundled icon set's licence (Lucide, ISC; icons from Feather, MIT).
+Source: "..\assets\icons\LUCIDE-LICENSE.txt"; DestDir: "{app}\licenses\icons"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\rf"; Filename: "{app}\rf.exe"

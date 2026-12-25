@@ -1,4 +1,8 @@
 use super::*;
+use crate::commands::for_key;
+use crate::files::IoCmd;
+use crate::input::{AppCommand, EditCmd, FileAction, KeyIn, Mods, Tool, ViewToggle};
+use rf_editor::{AlignMode, Axis, ZOrder};
 use crate::ui::PageCmd;
 use egui::{Event, RawInput};
 use rf_render::demo_document;
@@ -47,6 +51,10 @@ fn ids_are_unique_and_commands_need_what_they_act_on() {
 #[test]
 fn shortcuts() {
     let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+    let shortcut = |k, mods| match for_key(k, mods).map(|c| c.action) {
+        Some(Action::Panel(p)) => Some(p),
+        _ => None,
+    };
     assert_eq!(shortcut(KeyIn::Char('k'), m(true, false, false)), Some(PanelAction::Palette));
     assert_eq!(shortcut(KeyIn::Char('/'), m(true, true, false)), Some(PanelAction::Palette), "Shift+7 layouts");
     assert_eq!(shortcut(KeyIn::Char('f'), m(true, false, false)), Some(PanelAction::Find));
@@ -99,15 +107,10 @@ fn table_covers_every_command() {
             ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels | ViewToggle::ColourVision(_) => {}
         }
     }
-    let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace, AppCommand::ZoomIn, AppCommand::ZoomOut, AppCommand::Zoom100, AppCommand::ZoomFit];
+    let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace];
     for a in app {
         let listed = match a {
             AppCommand::Copy | AppCommand::Cut | AppCommand::Paste | AppCommand::PasteInPlace => has(&Action::Command(a)),
-            // The zoom commands are the same as the top bar's zoom actions.
-            AppCommand::ZoomIn => has(&Action::ZoomIn),
-            AppCommand::ZoomOut => has(&Action::ZoomOut),
-            AppCommand::Zoom100 => has(&Action::Zoom100),
-            AppCommand::ZoomFit => has(&Action::Fit),
         };
         assert!(listed, "{a:?}");
     }
@@ -117,13 +120,13 @@ fn table_covers_every_command() {
     wanted.extend(edits.into_iter().map(Action::Edit));
     wanted.extend(views.map(Action::View));
     // Per-node export commands take a node and settings: they are panel controls.
-    for io in [IoCmd::PlaceImage, IoCmd::Import, IoCmd::CopyAsPng, IoCmd::CopyAsSvg] {
+    for io in [IoCmd::PlaceImage, IoCmd::Import, IoCmd::CopyAsPng, IoCmd::CopyAsSvg, IoCmd::Print] {
         match io {
-            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::ExportPenpot | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) | IoCmd::ExportTokens(_) | IoCmd::ImportTokens => {}
+            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::Print | IoCmd::ExportPenpot | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) | IoCmd::ExportTokens(_) | IoCmd::ImportTokens => {}
         }
         wanted.push(Action::Io(io));
     }
-    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts, PanelAction::Variables] {
+    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts, PanelAction::Variables, PanelAction::Icons, PanelAction::SpellToggle, PanelAction::SpellDictionary] {
         wanted.push(Action::Panel(p));
     }
     // Page commands on the current page; the per-page ones (a page row's menu) are not listed.

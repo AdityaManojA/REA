@@ -636,11 +636,13 @@ fn command_keys_map_without_collisions() {
     assert_eq!(app_command(c('x'), CTRL), Some(AppCommand::Cut));
     assert_eq!(app_command(c('v'), CTRL), Some(AppCommand::Paste));
     assert_eq!(app_command(c('v'), m(true, true, false)), Some(AppCommand::PasteInPlace));
-    assert_eq!(app_command(c('0'), CTRL), Some(AppCommand::Zoom100));
-    assert_eq!(app_command(c('1'), CTRL), Some(AppCommand::ZoomFit));
-    assert_eq!(app_command(c('='), CTRL), Some(AppCommand::ZoomIn));
-    assert_eq!(app_command(c('+'), m(true, true, false)), Some(AppCommand::ZoomIn));
-    assert_eq!(app_command(c('-'), CTRL), Some(AppCommand::ZoomOut));
+    use crate::ui::Action;
+    let zoom = |k, mods| crate::commands::app_key(k, mods);
+    assert_eq!(zoom(c('0'), CTRL), Some(Action::Zoom100));
+    assert_eq!(zoom(c('1'), CTRL), Some(Action::Fit));
+    assert_eq!(zoom(c('='), CTRL), Some(Action::ZoomIn));
+    assert_eq!(zoom(c('+'), m(true, true, false)), Some(Action::ZoomIn));
+    assert_eq!(zoom(c('-'), CTRL), Some(Action::ZoomOut));
     assert_eq!(app_command(c('v'), NONE), None);
     assert_eq!(app_command(c('1'), NONE), None, "digits set layer opacity");
     assert_eq!(edit_command(c('a'), ALT), Some(EditCmd::Align(rf_editor::AlignMode::Left)));

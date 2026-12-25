@@ -224,7 +224,6 @@ mod tests {
 
     #[test]
     fn new_shortcuts_reach_the_canvas_unless_a_field_has_focus() {
-        use crate::input::{app_command, edit_command};
         let field = UiWants { pointer: false, keyboard: true };
         let panel = UiWants { pointer: true, keyboard: false };
         let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
@@ -263,7 +262,7 @@ mod tests {
             let e = Routed::Key(k, mods);
             assert!(canvas_gets(e, UiWants::default()) && canvas_gets(e, panel), "{e:?}");
             assert!(!canvas_gets(e, field), "a focused field keeps {e:?}");
-            let handled = app_command(k, mods).is_some() || edit_command(k, mods).is_some() || matches!(k, KeyIn::Tab | KeyIn::Enter);
+            let handled = crate::commands::for_key(k, mods).is_some() || matches!(k, KeyIn::Tab | KeyIn::Enter);
             assert!(handled, "{e:?} does nothing");
         }
     }

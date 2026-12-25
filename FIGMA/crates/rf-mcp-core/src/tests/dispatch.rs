@@ -41,7 +41,9 @@ fn list_tools_names_schemas_and_modes() {
         .map(|tools| tools(Mode::Headless).len())
         .sum();
     assert_eq!(headless.len(), 22 + grouped);
-    assert_eq!(live.len(), 24 + grouped);
+    // The command registry's two tools are the app's, live only.
+    assert_eq!(live.len(), 24 + grouped + 2);
+    assert!(live.contains(&"list_commands") && live.contains(&"run_command") && !headless.contains(&"run_command"));
     assert!(live.ends_with(&["get_viewport", "set_viewport"]) && !headless.contains(&"get_viewport"));
     for t in list_tools(Mode::Live) {
         assert_eq!(t.input_schema["type"], "object", "{}", t.name);
@@ -197,4 +199,16 @@ fn page_tools_list_switch_and_add() {
     assert!(call_tool(&mut ctx, Mode::Headless, "set_page", json!({"id": art})).is_error, "not a page");
     drop(ctx);
     assert_eq!(ed.undo_label(), Some("Assistant: Add page"));
+}
+
+#[test]
+fn command_tools_without_a_registry_are_tool_errors() {
+    let dir = temp_dir();
+    let mut s = Session::open(&dir.join("d.rf"), true).unwrap();
+    let mut h = host();
+    let mut ctx = Ctx::new(&mut s.ed, None, &mut h);
+    for name in ["list_commands", "run_command"] {
+        assert!(call_tool(&mut ctx, Mode::Live, name, json!({"id": "edit.group"})).is_error);
+        assert!(call_tool(&mut ctx, Mode::Headless, name, json!({})).text().contains("unknown tool"));
+    }
 }

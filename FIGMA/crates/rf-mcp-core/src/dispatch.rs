@@ -256,7 +256,7 @@ type Group = (fn(Mode) -> Vec<ToolSpec>, fn(&mut Ctx<'_>, &str, Value) -> Result
 
 /// Tool groups that live entirely in their own module (wave 4): listed after the core tools
 /// and tried before them. Adding a tool to one is a change inside that module.
-const GROUPS: [Group; 8] = [
+const GROUPS: [Group; 9] = [
     (crate::layout::tools, crate::layout::call),
     (crate::styles::tools, crate::styles::call),
     (crate::components::tools, crate::components::call),
@@ -265,6 +265,7 @@ const GROUPS: [Group; 8] = [
     (crate::prototype::tools, crate::prototype::call),
     (crate::present::tools, crate::present::call),
     (crate::figma::tools, crate::figma::call),
+    (crate::commands::tools, crate::commands::call),
 ];
 
 /// Every tool available in `mode`, in a stable order.

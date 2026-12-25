@@ -27,12 +27,15 @@ serde_json = "1"
 # UI panels. egui-wgpu must use vello's wgpu (30) and egui-winit our winit (0.30); default
 # features off so they add no wgpu backends or link-opening support we do not use.
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
-egui-winit = { version = "0.37", default-features = false, features = ["clipboard", "wayland", "x11"] }
+egui-winit = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "wayland", "x11"] }
 egui-wgpu = { version = "0.37", default-features = false }
 # System clipboard for copy/paste of layers between windows (already in the tree through
 # egui-winit). `image-data`: paste images and Copy as PNG (its `image` dependency is
 # already in the tree too).
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+
+# Spell check in text layers (src/spell.rs): Hunspell dictionaries, pure Rust, MPL-2.0.
+spellbook = "0.4"
 
 [dev-dependencies]
 # Decodes exported PNG/JPG files in tests.

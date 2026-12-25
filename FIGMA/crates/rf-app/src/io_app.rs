@@ -68,6 +68,15 @@ impl App {
                 false
             }
             IoCmd::ImportTokens => self.import_tokens(),
+            IoCmd::Print => {
+                let ed = &self.input.editor;
+                let sent = crate::print::write_print_pdf(ed.doc(), ed.current_page(), ed.selection()).and_then(|(pdf, _)| crate::print::send(&pdf));
+                match sent {
+                    Ok(note) => self.input.notice = Some(note.into()),
+                    Err(e) => self.error_dialog(e),
+                }
+                true
+            }
         }
     }
 

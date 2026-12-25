@@ -124,6 +124,11 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Ctrl+F | Find in text and (toggle) layer names, match case, whole word; Enter / Shift+Enter next / previous match (selected, scrolled into view); Replace, Replace all (one undo step) |
 | Ctrl+Alt+S; Version history (quick actions) | Save a named version to `<name>.rf-versions/` beside the file (plus an `auto` one at most every 10 min while unsaved, newest 20 kept); list (UTC times) to preview, restore (one undo step) or delete |
 | PageUp / PageDown; F1 | Previous / next page (each page keeps its own pan and zoom); keyboard shortcuts window |
+| Ctrl+R | Rename the selected layers together: a pattern with the old name, a number or the counter, find and replace; one undo step |
+| Drag just outside a corner (Shift = 15° steps); Shift+O | Rotate the selection about its rotation origin; show the rotation origin (drag it to move it) |
+| Right click on the canvas | Menu of every layer under the pointer: pick one to select it |
+| Ctrl+P | Print the selection, else the current page, as a PDF |
+| F6 / Shift+F6; Esc | Move the keyboard to the next / previous panel; back to the canvas (screen readers see the panels and buttons) |
 | Arrow keys (Shift = ×10) | Nudge 1 world unit |
 | Move, resize, draw (hold Ctrl = no snapping) | Snap edges and centres to siblings, the parent frame, guides and its layout grid within 5 px (magenta lines; equal gaps in a row or column show their size), then to whole units |
 | Alt + hover with a selection | Red distances to the hovered layer or the parent frame |
