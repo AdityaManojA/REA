@@ -30,6 +30,8 @@ mod io_app;
 mod find;
 mod input;
 mod layers;
+#[cfg(test)]
+mod large_file_tests;
 mod libraries;
 mod mcp_server;
 mod palette;
