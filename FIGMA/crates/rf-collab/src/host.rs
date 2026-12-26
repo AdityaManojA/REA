@@ -11,7 +11,7 @@
 //! as a patch (to its sender as the acknowledgement). A change that fails is refused, and its
 //! sender gets the host's state of everything it touched.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
@@ -54,13 +54,25 @@ pub struct HostConfig {
 }
 
 enum Event {
-    /// A newcomer passed the hello.
-    Joined { stream: TcpStream, name: String },
+    /// A newcomer passed the hello (`resume`: the key of their connection before).
+    Joined { stream: TcpStream, name: String, resume: Option<String> },
     Frame { peer: u32, bytes: Vec<u8> },
     Gone { peer: u32 },
     /// A copy of the shared document and its patch number (tests, diagnostics).
     Document(Sender<(Document, u64)>),
+    /// A new in-process link for the host's own side (see [`Host::reattach`]).
+    Reattach(Wake, Sender<Result<Reattached, String>>),
     Stop,
+}
+
+/// What the authority hands back for [`Host::reattach`].
+struct Reattached {
+    from_host: Receiver<Incoming>,
+    doc: String,
+    session: u32,
+    seq: u64,
+    people: Vec<Person>,
+    done: Option<u64>,
 }
 
 enum Out {
@@ -70,7 +82,10 @@ enum Out {
 
 struct Peer {
     person: Person,
-    session: u32,
+    /// Names this connection for a later resume.
+    key: String,
+    /// The last of its changes handled (merged or refused).
+    done: Option<u64>,
     out: Out,
     /// Images this peer has (sent in its snapshot or a patch, or sent by it).
     images: HashSet<ImageId>,
@@ -97,7 +112,9 @@ impl Peer {
         }
     }
 
-    fn close(&self) {
+    /// Cuts the connection at once (dropping the peer instead lets its writer send what is
+    /// queued, a goodbye included, then close).
+    fn cut(&self) {
         if let Out::Tcp { stream, .. } = &self.out {
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -135,7 +152,8 @@ impl Host {
         let me = Person { peer: HOST_PEER, name: wire::clean_name(&cfg.name), colour: COLOURS[0], host: true };
         let host_peer = Peer {
             person: me.clone(),
-            session,
+            key: String::new(),
+            done: None,
             out: Out::Local { queue: to_host, wake },
             images: doc.images().keys().cloned().collect(),
             presence: Presence::default(),
@@ -148,12 +166,12 @@ impl Host {
         threads.push(accept);
         let authority = {
             let events = events.clone();
-            std::thread::Builder::new().name("rf-collab-host".into()).spawn(move || Authority::new(doc, host_peer, events).run(&rx))?
+            std::thread::Builder::new().name("rf-collab-host".into()).spawn(move || Authority::new(doc, host_peer, session, events).run(&rx))?
         };
         threads.push(authority);
         let link_events = events.clone();
         let link = Link::new(Box::new(move |m: &Msg| link_events.send(Event::Frame { peer: HOST_PEER, bytes: m.to_bytes() }).is_ok()), from_host, None);
-        let joined = Joined { link, me: HOST_PEER, session, seq: 0, people: vec![me] };
+        let joined = Joined { link, me: HOST_PEER, session, seq: 0, people: vec![me], key: String::new(), done: None };
         Ok((Host { addr, code, events, stop, threads }, joined))
     }
 
@@ -172,6 +190,20 @@ impl Host {
         let (tx, rx) = channel();
         self.events.send(Event::Document(tx)).ok()?;
         rx.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    /// The host's own side again, through a new in-process link, after it got out of step:
+    /// for [`crate::Participant::rejoin`] with a fresh copy of the shared document. `wake` as
+    /// for [`Host::start`].
+    pub fn reattach(&self, wake: Wake) -> Result<(Joined, Document), String> {
+        let (tx, rx) = channel();
+        let gone = || "The session has ended.".to_string();
+        self.events.send(Event::Reattach(wake, tx)).map_err(|_| gone())?;
+        let r = rx.recv_timeout(Duration::from_secs(60)).map_err(|_| gone())??;
+        let doc = rf_io::document_from_str(&r.doc).map_err(|e| e.to_string())?;
+        let events = self.events.clone();
+        let link = Link::new(Box::new(move |m: &Msg| events.send(Event::Frame { peer: HOST_PEER, bytes: m.to_bytes() }).is_ok()), r.from_host, None);
+        Ok((Joined { link, me: HOST_PEER, session: r.session, seq: r.seq, people: r.people, key: String::new(), done: r.done }, doc))
     }
 
     /// Ends the session: everyone is told and disconnected.
@@ -224,7 +256,7 @@ fn hello(mut stream: TcpStream, ip: IpAddr, events: &Sender<Event>, code: &str, 
     }
     let Ok(bytes) = wire::read_frame(&mut stream, wire::MAX_HELLO) else { return };
     match Msg::parse(&bytes) {
-        Ok(Msg::Hello { v, code: given, name }) if v == wire::VERSION => {
+        Ok(Msg::Hello { v, code: given, name, resume }) if v == wire::VERSION => {
             if !wire::same_code(&given, code) {
                 let mut w = wrong.lock().unwrap_or_else(|e| e.into_inner());
                 let e = w.entry(ip).or_insert((0, Instant::now()));
@@ -232,7 +264,7 @@ fn hello(mut stream: TcpStream, ip: IpAddr, events: &Sender<Event>, code: &str, 
                 return refuse(stream, "Wrong join code.");
             }
             let _ = stream.set_nodelay(true);
-            let _ = events.send(Event::Joined { stream, name: wire::clean_name(&name) });
+            let _ = events.send(Event::Joined { stream, name: wire::clean_name(&name), resume });
         }
         Ok(Msg::Hello { .. }) => refuse(stream, "This rf is a different version from the host's. Use the same version of rf."),
         _ => refuse(stream, "Not an rf collaboration hello."),
@@ -241,36 +273,39 @@ fn hello(mut stream: TcpStream, ip: IpAddr, events: &Sender<Event>, code: &str, 
 
 struct Authority {
     doc: Document,
-    /// The host's own id session: nobody else creates nodes in it.
-    host_session: u32,
     seq: u64,
     peers: Vec<Peer>,
     next_peer: u32,
     /// The next session number to hand out (above every id in the document).
     next_session: u32,
+    /// Connections that ended, by key, with their last change handled (for a resume).
+    left: VecDeque<(String, Option<u64>)>,
     events: Sender<Event>,
 }
 
+/// Ended connections remembered for a resume.
+const REMEMBER_LEFT: usize = 64;
+
 impl Authority {
-    fn new(doc: Document, host: Peer, events: Sender<Event>) -> Self {
-        let (host_session, next_session) = (host.session, host.session.saturating_add(1));
-        Authority { doc, host_session, seq: 0, peers: vec![host], next_peer: HOST_PEER + 1, next_session, events }
+    fn new(doc: Document, host: Peer, host_session: u32, events: Sender<Event>) -> Self {
+        let next_session = host_session.saturating_add(1);
+        Authority { doc, seq: 0, peers: vec![host], next_peer: HOST_PEER + 1, next_session, left: VecDeque::new(), events }
     }
 
     fn run(mut self, rx: &Receiver<Event>) {
         while let Ok(e) = rx.recv() {
             match e {
-                Event::Joined { stream, name } => self.join(stream, name),
+                Event::Joined { stream, name, resume } => self.join(stream, name, resume),
                 Event::Frame { peer, bytes } => self.frame(peer, &bytes),
-                Event::Gone { peer } => self.drop_peer(peer),
+                Event::Gone { peer } => self.drop_peer(peer, None),
                 Event::Document(reply) => _ = reply.send((self.doc.clone(), self.seq)),
+                Event::Reattach(wake, reply) => _ = reply.send(self.reattach(wake)),
                 Event::Stop => break,
             }
         }
         let bye = Msg::Bye { why: "The host ended the session.".into() };
         for p in &self.peers {
             p.send(&bye);
-            p.close();
         }
     }
 
@@ -281,15 +316,24 @@ impl Authority {
     fn broadcast(&mut self, m: &Msg) {
         let bytes = Arc::new(m.to_bytes());
         let gone: Vec<u32> = self.peers.iter().filter(|p| !p.send_bytes(bytes.clone())).map(|p| p.person.peer).collect();
-        gone.into_iter().for_each(|p| self.drop_peer(p));
+        gone.into_iter().for_each(|p| self.drop_peer(p, None));
     }
 
-    fn drop_peer(&mut self, peer: u32) {
+    /// `peer` leaves the session: told `bye`, or cut off without one.
+    fn drop_peer(&mut self, peer: u32, bye: Option<String>) {
         if peer == HOST_PEER {
             return;
         }
         let Some(i) = self.peers.iter().position(|p| p.person.peer == peer) else { return };
-        self.peers.remove(i).close();
+        let p = self.peers.remove(i);
+        match bye {
+            Some(why) => _ = p.send(&Msg::Bye { why }),
+            None => p.cut(),
+        }
+        if self.left.len() >= REMEMBER_LEFT {
+            self.left.pop_front();
+        }
+        self.left.push_back((p.key, p.done));
         let people = self.people();
         self.broadcast(&Msg::People { people });
     }
@@ -309,10 +353,32 @@ impl Authority {
         Ok((v.to_string(), session, images))
     }
 
-    fn join(&mut self, stream: TcpStream, name: String) {
+    /// The host's own side gets a new in-process link and a fresh copy.
+    fn reattach(&mut self, wake: Wake) -> Result<Reattached, String> {
+        let (doc, session, images) = self.snapshot()?;
+        let (to_host, from_host) = channel();
+        let (seq, people) = (self.seq, self.people());
+        let p = self.peers.iter_mut().find(|p| p.person.peer == HOST_PEER).ok_or("no host")?;
+        (p.out, p.images) = (Out::Local { queue: to_host, wake }, images);
+        Ok(Reattached { from_host, doc, session, seq, people, done: p.done })
+    }
+
+    fn join(&mut self, stream: TcpStream, name: String, resume: Option<String>) {
+        // Someone joining again: their old connection (if the host has not noticed it
+        // ended yet) goes, and they learn which of its changes the host handled.
+        let mut done = None;
+        if let Some(k) = resume.filter(|k| !k.is_empty()) {
+            if let Some(old) = self.peers.iter().find(|p| p.key == k).map(|p| p.person.peer) {
+                self.drop_peer(old, Some("You joined again from another connection.".into()));
+            }
+            if let Some(i) = self.left.iter().position(|(key, _)| *key == k) {
+                done = self.left.remove(i).and_then(|(_, d)| d);
+            }
+        }
         if self.peers.len() >= MAX_PEOPLE || self.next_session == u32::MAX {
             return refuse(stream, "The session is full.");
         }
+        let Ok(key) = wire::new_key() else { return refuse(stream, "The host could not make a key.") };
         let (doc, session, images) = match self.snapshot() {
             Ok(s) => s,
             Err(e) => return refuse(stream, &format!("The host could not share its document: {e}")),
@@ -326,10 +392,10 @@ impl Authority {
         let _ = std::thread::Builder::new().name("rf-collab-send".into()).spawn(move || write_loop(writer, &frames));
         let events = self.events.clone();
         let _ = std::thread::Builder::new().name("rf-collab-recv".into()).spawn(move || read_loop(reader, peer, &events));
-        let p = Peer { person: person.clone(), session, out: Out::Tcp { queue, stream }, images, presence: Presence::default() };
+        let p = Peer { person: person.clone(), key: key.clone(), done: None, out: Out::Tcp { queue, stream }, images, presence: Presence::default() };
         self.peers.push(p);
         let people = self.people();
-        let welcome = Msg::Welcome { you: peer, session, seq: self.seq, people: people.clone(), doc };
+        let welcome = Msg::Welcome { you: peer, session, seq: self.seq, people: people.clone(), doc, key, done };
         if let Some(p) = self.peers.last() {
             p.send(&welcome);
             for other in self.peers.iter().filter(|o| o.person.peer != peer && o.presence != Presence::default()) {
@@ -351,23 +417,21 @@ impl Authority {
                     p.send_bytes(bytes.clone());
                 }
             }
-            Ok(Msg::Bye { .. }) => self.drop_peer(peer),
+            Ok(Msg::Bye { .. }) => self.drop_peer(peer, None),
             Ok(_) => {}
             // Something the host cannot read: that person is out of step, and leaves (they can
             // join again, which brings them a fresh copy).
-            Err(why) => {
-                self.peers[i].send(&Msg::Bye { why: format!("The host could not read a message: {why}") });
-                self.drop_peer(peer);
-            }
+            Err(why) => self.drop_peer(peer, Some(format!("The host could not read a message: {why}"))),
         }
     }
 
     /// Merges `c` from `peer`, or refuses it.
     fn change(&mut self, peer: u32, c: &Change) {
-        // Ids belong to sessions: only the host creates nodes in the host's.
-        let host_session = self.host_session;
+        if let Some(p) = self.peers.iter_mut().find(|p| p.person.peer == peer) {
+            p.done = Some(c.id);
+        }
         let mut work = self.doc.clone();
-        let merged = apply_change(&mut work, c, |id| peer == HOST_PEER || id.session != host_session)
+        let merged = apply_change(&mut work, c)
             .and_then(|a| rf_io::validate_document(&work).map(|()| a).map_err(|e| e.to_string()));
         match merged {
             Ok(a) => {
@@ -386,7 +450,7 @@ impl Authority {
                         gone.push(p.person.peer);
                     }
                 }
-                gone.into_iter().for_each(|p| self.drop_peer(p));
+                gone.into_iter().for_each(|p| self.drop_peer(p, None));
             }
             Err(why) => {
                 let doc = &self.doc;
@@ -418,7 +482,9 @@ fn state_of(doc: &Document, c: &Change) -> Patch {
     let mut parents: HashSet<NodeId> = HashSet::new();
     for m in &c.moves {
         ids.insert(m.node);
-        parents.insert(m.parent);
+        // Its children too: a move refused for putting a layer inside itself leaves the
+        // sender's copy wrong about both.
+        parents.extend([m.parent, m.node]);
     }
     for id in &ids {
         if let Some(p) = doc.get(*id).and_then(|n| n.parent) {

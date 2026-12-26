@@ -27,7 +27,7 @@ fn red() -> Paint {
 
 /// The host's side: merges `c` into `doc` and checks it as the host does.
 fn host_apply(doc: &mut Document, c: &Change) -> Applied {
-    let a = apply_change(doc, c, |_| true).unwrap();
+    let a = apply_change(doc, c).unwrap();
     rf_io::validate_document(doc).unwrap();
     a
 }
@@ -206,11 +206,17 @@ fn bad_images_and_duplicate_creations_are_refused() {
     let mut c = diff(&base, ed.doc(), &HashSet::new());
     let dup = c.created[0].clone();
     c.created.push(dup);
-    assert!(apply_change(&mut base.clone(), &c, |_| true).is_err());
+    assert!(apply_change(&mut base.clone(), &c).is_err());
     let mut c = diff(&base, ed.doc(), &HashSet::new());
-    assert!(apply_change(&mut base.clone(), &c, |id| id != n).is_err(), "an id of someone else's session");
+    // Created again (an undo of a removal): its fields are set.
+    let mut again = base.clone();
+    apply_change(&mut again, &c).unwrap();
+    c.created[0].name = "Again".into();
+    apply_change(&mut again, &c).unwrap();
+    assert_eq!(again.get(n).unwrap().name, "Again");
+    rf_io::validate_document(&again).unwrap();
     let png = rf_io::encode_png(1, 1, &[0, 0, 0, 255]).unwrap();
     let blob = rf_model::ImageBlob { format: rf_model::ImageFormat::Png, width: 1, height: 1, bytes: png.into() };
     c.images.insert(ImageId("0".repeat(32)), blob);
-    assert!(apply_change(&mut base.clone(), &c, |_| true).unwrap_err().contains("does not match"));
+    assert!(apply_change(&mut base.clone(), &c).unwrap_err().contains("does not match"));
 }

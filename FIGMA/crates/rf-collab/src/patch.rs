@@ -297,6 +297,34 @@ fn slot(list: &[NodeId], before: Option<NodeId>) -> usize {
     before.and_then(|b| list.iter().position(|c| *c == b)).unwrap_or(list.len())
 }
 
+/// True when `node` is `ancestor` or inside it (or the walk up meets a loop).
+fn within(doc: &Document, node: NodeId, ancestor: NodeId) -> bool {
+    let mut cur = Some(node);
+    for _ in 0..=doc.len() {
+        match cur {
+            Some(c) if c == ancestor => return true,
+            Some(c) => cur = doc.get(c).and_then(|n| n.parent),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// True when `id` hangs from the root.
+fn rooted(doc: &Document, id: NodeId) -> bool {
+    let mut cur = id;
+    for _ in 0..=doc.len() {
+        if cur == doc.root() {
+            return true;
+        }
+        match doc.get(cur).and_then(|n| n.parent) {
+            Some(p) if doc.get(p).is_some_and(|pn| pn.children.contains(&cur)) => cur = p,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Puts `id` under `parent` right before `before` (last, on top, for `None` or a node that
 /// is not a child of it). Returns the old parent, or `None` when nothing happened.
 fn place(doc: &mut Document, id: NodeId, parent: NodeId, before: Option<NodeId>) -> Option<Option<NodeId>> {
@@ -435,10 +463,9 @@ impl Applied {
 }
 
 /// Merges change `c` into `doc` (the host's working copy; validate it before keeping it).
-/// `may_create` says whether a new node may take an id (ids belong to their sender's
-/// session). A node created again (a change sent twice around a reconnection) has its
-/// fields set instead.
-pub fn apply_change(doc: &mut Document, c: &Change, may_create: impl Fn(NodeId) -> bool) -> Result<Applied, String> {
+/// A node created again (a deleted layer brought back by an undo that crossed someone
+/// else's, or a change sent twice around a reconnection) has its fields set instead.
+pub fn apply_change(doc: &mut Document, c: &Change) -> Result<Applied, String> {
     let mut a = Applied::default();
     let mut seen = HashSet::new();
     if let Some(dup) = c.created.iter().map(|n| n.id).find(|id| !seen.insert(*id)) {
@@ -452,8 +479,6 @@ pub fn apply_change(doc: &mut Document, c: &Change, may_create: impl Fn(NodeId) 
             (whole.parent, whole.children) = (cur.parent, cur.children.clone());
             *doc.get_mut(n.id).ok_or("unknown node")? = whole;
             a.fields.insert(n.id);
-        } else if !may_create(n.id) {
-            return Err(format!("node id {:?} belongs to someone else", n.id));
         } else if let Some(p) = parent_of.get(&n.id) {
             todo.push((n.clone(), *p));
         }
@@ -469,6 +494,10 @@ pub fn apply_change(doc: &mut Document, c: &Change, may_create: impl Fn(NodeId) 
         a.fields.insert(f.id);
     }
     for m in &c.moves {
+        if doc.get(m.node).is_some() && within(doc, m.parent, m.node) {
+            // Two people put two layers inside each other at once: the first one stands.
+            return Err(format!("moving {:?} into {:?} would put it inside itself", m.node, m.parent));
+        }
         if let Some(from) = place(doc, m.node, m.parent, m.before) {
             a.touched.nodes.insert(m.node);
             a.touched.parents.insert(m.parent);
@@ -618,6 +647,12 @@ pub fn apply_patch(doc: &mut Document, p: &Patch, pending: &PendingView) -> Resu
     t.parents.retain(|p| doc.get(*p).is_some());
     t.lost.retain(|p| doc.get(*p).is_some());
     t.nodes.retain(|n| doc.get(*n).is_some());
+    // The host's structure and this person's pending moves can be at odds (two people put
+    // two frames inside each other at once): the host refuses the pending move, but this
+    // copy cannot show both.
+    if let Some(id) = t.nodes.iter().chain(&t.parents).find(|id| !rooted(doc, **id)) {
+        return Err(format!("layer {id:?} would end up inside itself"));
+    }
     Ok(t)
 }
 

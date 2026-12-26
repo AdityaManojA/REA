@@ -26,25 +26,30 @@ pub struct Joined {
     /// The host's last patch number when the copy was made.
     pub seq: u64,
     pub people: Vec<Person>,
+    /// Names this connection for joining again after losing it.
+    pub key: String,
+    /// When joining again: the last change of the connection before that the host handled.
+    pub done: Option<u64>,
 }
 
 /// Connects to the host at `addr` with join code `code` and waits for the copy of the
-/// document (checked like a file being opened). Blocks: run it off the UI thread. Errors are
+/// document (checked like a file being opened). `resume`: [`Participant::key`] when joining
+/// again after the connection was lost. Blocks: run it off the UI thread. Errors are
 /// sentences for the user.
-pub fn connect(addr: SocketAddr, code: &str, name: &str, wake: Wake) -> Result<(Joined, Document), String> {
+pub fn connect(addr: SocketAddr, code: &str, name: &str, resume: Option<&str>, wake: Wake) -> Result<(Joined, Document), String> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| format!("Could not reach {addr}: {e}"))?;
     let _ = s.set_nodelay(true);
     let io = |e: std::io::Error| format!("The connection to {addr} failed: {e}");
     s.set_read_timeout(Some(Duration::from_secs(60))).map_err(io)?;
     s.set_write_timeout(Some(Duration::from_secs(30))).map_err(io)?;
-    let hello = Msg::Hello { v: wire::VERSION, code: code.to_string(), name: wire::clean_name(name) };
+    let hello = Msg::Hello { v: wire::VERSION, code: code.to_string(), name: wire::clean_name(name), resume: resume.map(str::to_string) };
     wire::write_frame(&mut s, &hello.to_bytes()).map_err(io)?;
     let bytes = wire::read_frame(&mut s, wire::MAX_FROM_HOST).map_err(io)?;
     match Msg::parse(&bytes)? {
-        Msg::Welcome { you, session, seq, people, doc } => {
+        Msg::Welcome { you, session, seq, people, doc, key, done } => {
             let doc = rf_io::document_from_str(&doc).map_err(|e| format!("The host's document could not be opened: {e}"))?;
             let link = Link::tcp(s, wake).map_err(io)?;
-            Ok((Joined { link, me: you, session, seq, people }, doc))
+            Ok((Joined { link, me: you, session, seq, people, key, done }, doc))
         }
         Msg::Refused { why } => Err(why),
         _ => Err("The host answered something unexpected.".into()),
@@ -75,6 +80,7 @@ pub fn same_document(a: &Document, b: &Document) -> bool {
 pub struct Participant {
     link: Link,
     me: u32,
+    key: String,
     seq: u64,
     people: Vec<Person>,
     others: BTreeMap<u32, Presence>,
@@ -106,6 +112,7 @@ impl Participant {
         Participant {
             link: joined.link,
             me: joined.me,
+            key: joined.key,
             seq: joined.seq,
             people: joined.people,
             others: BTreeMap::new(),
@@ -123,6 +130,11 @@ impl Participant {
 
     pub fn me(&self) -> u32 {
         self.me
+    }
+
+    /// Names this connection: pass it to [`connect`] to join again after losing it.
+    pub fn key(&self) -> &str {
+        &self.key
     }
 
     /// The host's last patch number applied here.
@@ -167,11 +179,11 @@ impl Participant {
         }
         c.id = self.next_id;
         self.next_id += 1;
-        if apply_change(&mut self.base, &c, |_| true).is_err() {
+        if apply_change(&mut self.base, &c).is_err() {
             self.base = doc.clone();
         }
         // Images the changed nodes use, in `base` too (its checks look for them).
-        for n in c.created.iter().map(|n| n.id).chain(c.updated.iter().map(|f| f.id)).filter_map(|id| doc.get(id)) {
+        for n in c.field_nodes().filter_map(|id| doc.get(id)) {
             for i in n.image_refs() {
                 if let (None, Some(b)) = (self.base.image(i), doc.image(i)) {
                     let _ = self.base.add_image(b.clone());
@@ -316,18 +328,21 @@ impl Participant {
     }
 
     /// After the connection ended: takes part again through a new connection to the host
-    /// (`joined` and `doc` from [`connect`]). The editor gets the host's document with this
-    /// person's changes the host may not have (sent but not acknowledged, or made while away)
-    /// merged in again; they go to the host with the next flush. Undo history starts over.
-    /// Returns a notice when those changes could not be merged (the host's copy is used).
+    /// (`joined` and `doc` from [`connect`] with [`Participant::key`], or from
+    /// `Host::reattach`). The editor gets the host's document with this person's changes the
+    /// host does not have (sent but not handled, or made while away) merged in again; they go
+    /// to the host with the next flush. Undo history starts over. Returns a notice when some
+    /// of those changes could not be merged (the host's state is kept for them).
     pub fn rejoin(&mut self, ed: &mut Editor, joined: Joined, fresh: Document) -> Option<String> {
-        let mut changes: Vec<Change> = self.pending.drain(..).collect();
+        // Changes the host handled are in its copy already (or were refused).
+        let done = joined.done;
+        let mut changes: Vec<Change> = self.pending.drain(..).filter(|c| done.is_none_or(|d| c.id > d)).collect();
         changes.push(diff(&self.base, ed.doc(), &HashSet::new()));
         let mut doc = fresh.clone();
         let mut lost = false;
         for c in &changes {
             let mut work = doc.clone();
-            if apply_change(&mut work, c, |_| true).is_ok() {
+            if apply_change(&mut work, c).is_ok() {
                 // Images known to the host when the change was made may not be in its copy.
                 for i in tree(&work).into_iter().filter_map(|id| work.get(id)).flat_map(Node::image_refs).cloned().collect::<Vec<_>>() {
                     if let (None, Some(b)) = (work.image(&i), ed.doc().image(&i)) {
@@ -342,6 +357,7 @@ impl Participant {
             lost = true;
         }
         ed.replace_document(doc);
+        ed.mark_unsaved();
         *self = Participant::new(joined, &fresh);
         lost.then(|| "Some of your changes made while disconnected clashed with the host's document and were dropped.".to_string())
     }

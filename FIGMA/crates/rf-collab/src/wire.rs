@@ -82,11 +82,29 @@ impl Presence {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
-    /// A joining person's first message.
-    Hello { v: u32, code: String, name: String },
+    /// A joining person's first message; `resume`: the key of their connection before, when
+    /// they join again after losing it.
+    Hello {
+        v: u32,
+        code: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<String>,
+    },
     /// The host's answer: who you are, the session number your new ids use, and the whole
-    /// document (the `.rf` file's text) as of patch `seq`.
-    Welcome { you: u32, session: u32, seq: u64, people: Vec<Person>, doc: String },
+    /// document (the `.rf` file's text) as of patch `seq`. `key` names this connection for a
+    /// later `resume`; `done`: the last change of the resumed connection the host handled
+    /// (merged or refused), when it knows.
+    Welcome {
+        you: u32,
+        session: u32,
+        seq: u64,
+        people: Vec<Person>,
+        doc: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        done: Option<u64>,
+    },
     Refused { why: String },
     Change { change: Change },
     /// The host merged a change (`from`'s, numbered `ack` by them).
@@ -124,6 +142,13 @@ pub fn new_join_code() -> std::io::Result<String> {
         }
     }
     Ok(format!("{}-{}", &chars[..4], &chars[4..]))
+}
+
+/// A random key that names a connection (32 hex digits).
+pub fn new_key() -> std::io::Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| std::io::Error::other(format!("no OS random numbers: {e}")))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// A join code as typed: case, spaces and dashes do not matter.
