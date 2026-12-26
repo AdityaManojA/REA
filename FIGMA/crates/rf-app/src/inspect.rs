@@ -24,6 +24,8 @@ pub enum InspectCmd {
     /// Write the single selected layer as HTML + CSS (index.html, styles.css, assets/) into
     /// a folder the user picks.
     ExportCode(CssUnit),
+    /// The same as a React function component with Tailwind classes (`<Name>.jsx`).
+    ExportReact(CssUnit),
     /// Save one asset of a layer into a folder the user picks.
     ExportAsset(NodeId, AssetKind),
     /// Replace a layer's annotations and dev links (one undo step).
@@ -62,11 +64,14 @@ pub fn edits_design(action: &Action) -> bool {
             p,
             PageCmd::Add | PageCmd::Duplicate(_) | PageCmd::Delete(_) | PageCmd::Move(..)
         ),
-        Action::Panel(p) => matches!(p, PanelAction::Replace(_) | PanelAction::VersionRestore(_)),
+        Action::Panel(p) => matches!(
+            p,
+            PanelAction::Replace(_) | PanelAction::RenameLayers(_) | PanelAction::VersionRestore(_) | PanelAction::PlaceIcon(_)
+        ),
         Action::SetVisible { .. }
         | Action::SetLocked { .. }
         | Action::Rename { .. }
-        | Action::SetGrid { .. }
+        | Action::SetGrids { .. }
         | Action::Structure(_) => true,
         Action::TextBegin(_)
         | Action::TextContent { .. }
@@ -140,7 +145,7 @@ pub fn write_asset(
         }
     };
     let path = folder.join(name);
-    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::files::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(vec![path])
 }
 
@@ -162,7 +167,8 @@ impl App {
                 self.clipboard.set(text);
                 self.input.notice = Some("CSS copied".into());
             }
-            InspectCmd::ExportCode(unit) => self.export_code(unit),
+            InspectCmd::ExportCode(unit) => self.export_code(unit, false),
+            InspectCmd::ExportReact(unit) => self.export_code(unit, true),
             InspectCmd::ExportAsset(id, AssetKind::Settings) => {
                 return self.run_io(IoCmd::ExportNode(id))
             }
@@ -183,13 +189,15 @@ impl App {
     }
 
     /// Export code for the single selected layer into a folder the user picks.
-    fn export_code(&mut self, unit: CssUnit) {
+    fn export_code(&mut self, unit: CssUnit, react: bool) {
         let ed = &self.input.editor;
         let &[id] = ed.selection() else {
             self.input.notice = Some("Export code: select one frame or layer".into());
             return;
         };
-        let e = match rf_io::export_code(ed.doc(), id, unit) {
+        let export = if react { rf_io::export_react } else { rf_io::export_code };
+        let name = ed.doc().get(id).map_or_else(String::new, |n| n.name.clone());
+        let e = match export(ed.doc(), id, unit) {
             Ok(e) => e,
             Err(e) => return self.error_dialog(format!("Could not export code:\n\n{e}")),
         };
@@ -197,13 +205,8 @@ impl App {
         let Some(folder) = files::pick_folder(w.as_deref(), "Export code to folder") else {
             return;
         };
-        match rf_io::write_code_export(&e, &folder) {
-            Ok(written) => {
-                let mut text = format!(
-                    "Exported index.html, styles.css and {} assets to {}",
-                    written.len() - 2,
-                    folder.display()
-                );
+        match files::write_code_export(&e, &folder, &name) {
+            Ok(mut text) => {
                 if !e.notes.is_empty() {
                     text.push_str("\n\nNot exported as designed:\n");
                     text.push_str(&e.notes.join("\n"));

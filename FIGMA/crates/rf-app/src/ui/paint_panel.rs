@@ -54,7 +54,7 @@ fn icon(ui: &mut Ui, key: &str, glyph: Glyph, tip: &str, enabled: bool) -> bool 
     if enabled && resp.hovered() {
         ui.painter().rect_filled(r, 3.0, HOVER);
     }
-    let color = if enabled { TEXT } else { TEXT_WEAK.gamma_multiply(0.5) };
+    let color = if enabled { *TEXT } else { TEXT_WEAK.gamma_multiply(0.5) };
     let (c, h) = (r.center(), 3.5);
     let p = ui.painter();
     match glyph {

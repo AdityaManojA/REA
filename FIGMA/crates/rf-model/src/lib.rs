@@ -31,6 +31,10 @@ pub enum NodeKind {
     /// A page: a direct child of the document root holding its own artboards and layers.
     /// Never selected, hit or exported as a node; its first solid fill is its background.
     Page,
+    /// A section: a labelled, filled area directly on a page that holds frames and other
+    /// layers (never another section). Like an artboard its interior is canvas, not a target;
+    /// it never clips, and moving or resizing it leaves its contents' positions to the editor.
+    Section,
 }
 
 /// Background of a page without a solid fill (the canvas colour).
@@ -50,7 +54,7 @@ pub struct Color {
 mod image;
 pub use image::{
     base64_decode, base64_encode, decoded_total, ExportFormat, ExportSetting, ImageBlob, ImageError, ImageFormat, ImageId,
-    ImagePaint, ImageScaleMode, MAX_DECODED_BYTES, MAX_EXPORT_SCALE, MAX_EXPORT_SETTINGS, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
+    ImageAdjust, ImagePaint, ImageScaleMode, MAX_DECODED_BYTES, MAX_EXPORT_SCALE, MAX_EXPORT_SETTINGS, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
     MAX_SUFFIX_CHARS, MAX_TILE_SCALE, MIN_EXPORT_SCALE, MIN_TILE_SCALE,
 };
 mod paint;
@@ -75,15 +79,20 @@ pub use text_style::{MixedStyle, ResolvedStyle, RunStyle, StyleEdit, StyleRun, M
 mod component;
 mod layout;
 mod pairs;
+mod grid;
 mod style;
 mod variable;
 pub use component::{
-    enclosing_mains, in_instance, is_instance, main_reaches, outer_instance, source_of, used_mains, valid_overrides, would_cycle, ComponentLink, OverrideField,
+    bound_values, enclosing_mains, exposed_instances, in_instance, is_instance, main_reaches, outer_instance, owning_instance, prop_value, root_source,
+    source_of, used_mains, valid_overrides, would_cycle, ComponentLink, ComponentProps, OverrideField, PropDef, PropValue, MAX_PROPS, MAX_PROP_NAME_CHARS,
+    MAX_PROP_TEXT_CHARS,
 };
-pub use layout::{AutoLayout, CrossAlign, LayoutDirection, LayoutItem, MainAlign, SizeMode, MAX_LAYOUT_LENGTH};
+pub use layout::{AutoLayout, CrossAlign, GridCell, LayoutDirection, LayoutItem, MainAlign, SizeMode, Track, MAX_FR, MAX_GRID_TRACKS, MAX_LAYOUT_LENGTH};
+pub use grid::{GridAlign, valid_grids, GridKind, LayoutGrid, MAX_GRID_CELL, MAX_LAYOUT_GRIDS, MIN_GRID_CELL};
 pub use style::{Style, StyleId, StyleKind, StyleRefs, StyleValue, TextStyleValue, MAX_STYLES, MAX_STYLE_NAME_CHARS};
 pub use variable::{
-    BindField, CollectionId, Mode, ModeId, PaddingSide, VarKind, VarValue, Variable, VariableCollection, VariableId, MAX_COLLECTIONS,
+    split_group, BindField, CollectionId, ImportValue, ImportVariable, Mode, ModeId, PaddingSide, VarKind, VarScope, VarValue, Variable,
+    VariableCollection, VariableId, MAX_COLLECTIONS,
     MAX_MODES, MAX_VARIABLES, MAX_VARIABLE_NAME_CHARS,
 };
 
@@ -101,6 +110,11 @@ pub use prototype_check::{
 
 // Wave 5: developer handoff (annotations, dev links, ready for handoff).
 mod handoff;
+mod library;
+pub use library::{
+    AssetKind, LibraryData, LibraryImport, LibraryLink, Published, Script, MAX_LIBRARY_IMPORTS, MAX_LIBRARY_LINKS, MAX_SCRIPTS,
+    MAX_SCRIPT_BYTES, MAX_SCRIPT_NAME_CHARS,
+};
 pub use handoff::{
     can_mark_ready, fingerprint, handoff_status, valid_url, Annotation, DevLink, Handoff, HandoffStatus, CALLOUT_PROPERTIES, MAX_ANNOTATIONS,
     MAX_DEV_LINKS, MAX_LINK_TITLE_CHARS, MAX_NOTE_CHARS, MAX_URL_CHARS,
@@ -120,6 +134,10 @@ pub enum NodeProps {
     /// Corner radii: tl, tr, br, bl.
     RoundedRect { radii: [f64; 4] },
     Ellipse,
+    /// An ellipse drawn as an arc, a pie or a donut: from `start` over `sweep` degrees
+    /// (clockwise from the right-hand side, angles on the ellipse's unit circle), with
+    /// `inner_ratio` of its radii cut out of the middle. See [`ellipse_props`].
+    EllipseArc { start: f64, sweep: f64, inner_ratio: f64 },
     Star { points: u32, inner_ratio: f64 },
     RegularPolygon { sides: u32 },
     /// From (0,0) to (size.width, 0); direction comes from the node's transform.
@@ -337,6 +355,42 @@ pub const MAX_POINT_COUNT: u32 = 60;
 /// Inclusive star inner-radius ratio range accepted by the editor and on load.
 pub const MIN_STAR_RATIO: f64 = 0.05;
 pub const MAX_STAR_RATIO: f64 = 0.95;
+/// Inclusive ellipse arc ranges accepted by the editor and on load: start angle and sweep in
+/// degrees, inner-radius ratio.
+pub const MAX_ARC_START: f64 = 360.0;
+pub const MAX_ARC_SWEEP: f64 = 360.0;
+pub const MAX_ARC_RATIO: f64 = 1.0;
+
+/// Start, sweep and inner ratio of an ellipse's props (`(0, 360, 0)` for a whole one);
+/// `None` for other props.
+pub fn ellipse_arc(props: &NodeProps) -> Option<(f64, f64, f64)> {
+    match *props {
+        NodeProps::Ellipse => Some((0.0, MAX_ARC_SWEEP, 0.0)),
+        NodeProps::EllipseArc { start, sweep, inner_ratio } => Some((start, sweep, inner_ratio)),
+        _ => None,
+    }
+}
+
+/// The props of an ellipse with this arc, clamped to the accepted ranges (the start wraps
+/// into 0..360): plain `Ellipse` for the whole ellipse at start 0, so files without arcs stay
+/// as they were.
+pub fn ellipse_props(start: f64, sweep: f64, inner_ratio: f64) -> NodeProps {
+    let start = if start.is_finite() { start.rem_euclid(MAX_ARC_START) } else { 0.0 };
+    let sweep = if sweep.is_finite() { sweep.clamp(0.0, MAX_ARC_SWEEP) } else { MAX_ARC_SWEEP };
+    let inner_ratio = if inner_ratio.is_finite() { inner_ratio.clamp(0.0, MAX_ARC_RATIO) } else { 0.0 };
+    if start == 0.0 && sweep == MAX_ARC_SWEEP && inner_ratio == 0.0 {
+        NodeProps::Ellipse
+    } else {
+        NodeProps::EllipseArc { start, sweep, inner_ratio }
+    }
+}
+
+/// True when an `EllipseArc`'s values are in the accepted ranges.
+pub fn valid_ellipse_arc(start: f64, sweep: f64, inner_ratio: f64) -> bool {
+    (-MAX_ARC_START..=MAX_ARC_START).contains(&start)
+        && (0.0..=MAX_ARC_SWEEP).contains(&sweep)
+        && (0.0..=MAX_ARC_RATIO).contains(&inner_ratio)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -367,10 +421,11 @@ pub struct Node {
     /// load with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub export_settings: Vec<ExportSetting>,
-    /// Frames only: a uniform grid drawn over the frame while editing (never exported).
-    /// Files written before this field existed load with none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout_grid: Option<LayoutGrid>,
+    /// Frames only: the layout grids (square cells, columns, rows) drawn over the frame while
+    /// editing (never exported). Files written before this field existed load with none. Written
+    /// as `layout_grid`: one square grid as the single object older files hold, else a list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "layout_grid", with = "grid::one_or_many")]
+    pub layout_grids: Vec<LayoutGrid>,
     /// Pages only: the page's ruler guides. Files written before pages existed load with none
     /// here (their document-wide guides go to the first page).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -425,6 +480,10 @@ pub struct Node {
     /// (`prototype`). Absent when empty.
     #[serde(default, skip_serializing_if = "Proto::is_empty")]
     pub proto: Proto,
+    /// Component properties: definitions on mains, bindings on their layers, values on
+    /// instances (`component`). Absent when empty.
+    #[serde(default, skip_serializing_if = "ComponentProps::is_empty")]
+    pub comp: ComponentProps,
 }
 
 impl Node {
@@ -458,6 +517,10 @@ pub struct DocData {
     /// Keyed by `Style::id`.
     pub styles: BTreeMap<StyleId, Style>,
     pub variables: Vec<VariableCollection>,
+    /// Libraries published, linked and imported from (wave 11).
+    pub library: LibraryData,
+    /// Saved scripts of MCP tool calls (wave 11).
+    pub scripts: Vec<Script>,
 }
 
 impl DocData {
@@ -512,7 +575,8 @@ impl NewNode {
             | NodeKind::Group
             | NodeKind::Instance
             | NodeKind::Symbol
-            | NodeKind::Page => NodeProps::None,
+            | NodeKind::Page
+            | NodeKind::Section => NodeProps::None,
         };
         NewNode {
             kind,
@@ -566,6 +630,10 @@ struct DocumentRepr {
     styles: Vec<Style>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     variables: Vec<VariableCollection>,
+    #[serde(default, skip_serializing_if = "LibraryData::is_empty")]
+    library: LibraryData,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scripts: Vec<Script>,
 }
 
 impl From<Document> for DocumentRepr {
@@ -583,6 +651,8 @@ impl From<Document> for DocumentRepr {
             images,
             styles: d.data.styles.into_values().collect(),
             variables: d.data.variables,
+            library: d.data.library,
+            scripts: d.data.scripts,
         }
     }
 }
@@ -596,36 +666,15 @@ impl From<DocumentRepr> for Document {
             session: r.session,
             images: r.images,
             // A repeated style id keeps the last one; rf-io rejects such files.
-            data: DocData { styles: r.styles.into_iter().map(|s| (s.id, s)).collect(), variables: r.variables },
+            data: DocData {
+                styles: r.styles.into_iter().map(|s| (s.id, s)).collect(),
+                variables: r.variables,
+                library: r.library,
+                scripts: r.scripts,
+            },
         };
         d.migrate_to_pages(r.guides);
         d
-    }
-}
-
-/// Inclusive cell-size range of a layout grid, world units.
-pub const MIN_GRID_CELL: f64 = 1.0;
-pub const MAX_GRID_CELL: f64 = 10_000.0;
-
-/// A uniform layout grid on a frame: square cells of `cell` world units from the frame's
-/// top-left corner, drawn in `color`. An editing aid: never exported or rendered.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct LayoutGrid {
-    pub cell: f64,
-    pub color: Color,
-}
-
-impl Default for LayoutGrid {
-    /// 10-unit cells in translucent red.
-    fn default() -> Self {
-        LayoutGrid { cell: 10.0, color: Color { r: 1.0, g: 0.0, b: 0.0, a: 0.1 } }
-    }
-}
-
-impl LayoutGrid {
-    pub fn is_valid(&self) -> bool {
-        let c = self.color;
-        (MIN_GRID_CELL..=MAX_GRID_CELL).contains(&self.cell) && [c.r, c.g, c.b, c.a].iter().all(|v| (0.0..=1.0).contains(v))
     }
 }
 
@@ -744,7 +793,7 @@ impl Document {
             opacity: 1.0,
             blend_mode: BlendMode::Normal,
             export_settings: Vec::new(),
-            layout_grid: None,
+            layout_grids: Vec::new(),
             guides: Vec::new(),
             clips_content: n.kind == NodeKind::Frame,
             constraints: Constraints::default(),
@@ -760,6 +809,7 @@ impl Document {
             var_modes: BTreeMap::new(),
             handoff: Handoff::default(),
             proto: Proto::default(),
+            comp: ComponentProps::default(),
         }
     }
 
@@ -995,6 +1045,7 @@ pub fn local_path(node: &Node) -> BezPath {
         NodeProps::Ellipse => {
             Ellipse::new((w / 2.0, h / 2.0), (w / 2.0, h / 2.0), 0.0).to_path(PATH_TOLERANCE)
         }
+        NodeProps::EllipseArc { start, sweep, inner_ratio } => arc_path(w, h, *start, *sweep, *inner_ratio),
         NodeProps::Star {
             points,
             inner_ratio,
@@ -1016,6 +1067,37 @@ pub fn local_path(node: &Node) -> BezPath {
         }
         NodeProps::Vector { path } => path.clone(),
     }
+}
+
+/// An ellipse arc's outline (see `NodeProps::EllipseArc`): a pie, or with an inner ratio a
+/// donut segment; at a full sweep the ellipse, with the inner ellipse as a hole (wound the
+/// other way, so the nonzero rule leaves it empty).
+fn arc_path(w: f64, h: f64, start: f64, sweep: f64, inner_ratio: f64) -> BezPath {
+    let c = Point::new(w / 2.0, h / 2.0);
+    let r = kurbo::Vec2::new(w / 2.0, h / 2.0);
+    let start = if start.is_finite() { start.to_radians() } else { 0.0 };
+    let sweep = if sweep.is_finite() { sweep.clamp(0.0, MAX_ARC_SWEEP) } else { MAX_ARC_SWEEP };
+    let ratio = if inner_ratio.is_finite() { inner_ratio.clamp(0.0, MAX_ARC_RATIO) } else { 0.0 };
+    let at = |radii: kurbo::Vec2, a: f64| c + kurbo::Vec2::new(radii.x * a.cos(), radii.y * a.sin());
+    let mut p = BezPath::new();
+    if sweep >= MAX_ARC_SWEEP {
+        p.extend(Ellipse::new(c, r, 0.0).path_elements(PATH_TOLERANCE));
+        if ratio > 0.0 {
+            p.extend(Ellipse::new(c, r * ratio, 0.0).to_path(PATH_TOLERANCE).reverse_subpaths());
+        }
+        return p;
+    }
+    let sweep = sweep.to_radians();
+    p.move_to(at(r, start));
+    p.extend(kurbo::Arc::new(c, r, start, sweep, 0.0).append_iter(PATH_TOLERANCE));
+    if ratio > 0.0 {
+        p.line_to(at(r * ratio, start + sweep));
+        p.extend(kurbo::Arc::new(c, r * ratio, start + sweep, -sweep, 0.0).append_iter(PATH_TOLERANCE));
+    } else {
+        p.line_to(c);
+    }
+    p.close_path();
+    p
 }
 
 /// Closed polygon with `n` vertices inscribed in the size's ellipse, first vertex at the top.
@@ -1148,6 +1230,36 @@ mod tests {
         let id = d.insert(d.root(), 0, n).unwrap();
         let p = local_path(d.get(id).unwrap());
         assert_eq!(p.elements().len(), 11); // 10 vertices + close
+    }
+
+    #[test]
+    fn ellipse_arcs() {
+        let mut n = NewNode::new(NodeKind::Ellipse, "e", Size::new(20.0, 10.0));
+        let d = &mut Document::new(1);
+        let mut path = |props: NodeProps| {
+            n.props = props;
+            let id = d.insert(d.root(), 0, n.clone()).unwrap();
+            local_path(d.get(id).unwrap())
+        };
+        // A quarter pie from 3 o'clock down to 6 o'clock (y points down).
+        let pie = path(ellipse_props(0.0, 90.0, 0.0));
+        assert!(pie.contains(Point::new(14.0, 7.0)) && !pie.contains(Point::new(6.0, 7.0)) && !pie.contains(Point::new(14.0, 3.0)));
+        let bb = pie.bounding_box();
+        assert!((bb.x0 - 10.0).abs() < 1e-6 && (bb.y0 - 5.0).abs() < 1e-6 && (bb.x1 - 20.0).abs() < 1e-6 && (bb.y1 - 10.0).abs() < 1e-6, "{bb:?}");
+        // Started at 180°: the lower-left quarter.
+        let pie = path(ellipse_props(180.0, 90.0, 0.0));
+        assert!(pie.contains(Point::new(6.0, 3.0)) && !pie.contains(Point::new(6.0, 7.0)));
+        // A donut: the middle is empty, the ring filled.
+        let donut = path(ellipse_props(0.0, 360.0, 0.5));
+        assert!(!donut.contains(Point::new(10.0, 5.0)) && donut.contains(Point::new(17.5, 5.0)));
+        // A half donut segment.
+        let seg = path(ellipse_props(0.0, 180.0, 0.5));
+        assert!(seg.contains(Point::new(10.0, 8.5)) && !seg.contains(Point::new(10.0, 5.5)) && !seg.contains(Point::new(10.0, 1.5)));
+        // The whole ellipse at start 0 is plain `Ellipse`; values are clamped and wrapped.
+        assert_eq!(ellipse_props(0.0, 400.0, -1.0), NodeProps::Ellipse);
+        assert_eq!(ellipse_props(-90.0, 90.0, 2.0), NodeProps::EllipseArc { start: 270.0, sweep: 90.0, inner_ratio: 1.0 });
+        assert_eq!(ellipse_arc(&NodeProps::Ellipse), Some((0.0, 360.0, 0.0)));
+        assert!(valid_ellipse_arc(-90.0, 90.0, 0.5) && !valid_ellipse_arc(0.0, 361.0, 0.0) && !valid_ellipse_arc(0.0, 90.0, f64::NAN));
     }
 
     #[test]
@@ -1382,12 +1494,12 @@ mod tests {
         assert_eq!(fresh.seq, after.seq + 1, "nodes and other ids share one counter");
         let (sid, cid, mid, vid) = (StyleId(d.alloc_id()), CollectionId(d.alloc_id()), ModeId(d.alloc_id()), VariableId(d.alloc_id()));
         let red = Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
-        d.data_mut().styles.insert(sid, Style { id: sid, name: "Red".into(), value: StyleValue::Paint(vec![red]) });
+        d.data_mut().styles.insert(sid, Style { id: sid, name: "Red".into(), value: StyleValue::Paint(vec![red]), bindings: Default::default() });
         d.data_mut().variables.push(VariableCollection {
             id: cid,
             name: "Sizes".into(),
             modes: vec![Mode { id: mid, name: "Default".into() }],
-            variables: vec![Variable { id: vid, name: "gap".into(), kind: VarKind::Number, values: [(mid, VarValue::Number(8.0))].into() }],
+            variables: vec![Variable { id: vid, name: "gap".into(), kind: VarKind::Number, values: [(mid, VarValue::Number(8.0))].into(), aliases: Default::default(), scopes: Vec::new() }],
         });
         let n = d.get_mut(a).unwrap();
         n.layout = Some(AutoLayout { gap: 8.0, ..Default::default() });

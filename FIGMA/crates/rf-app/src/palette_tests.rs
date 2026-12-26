@@ -1,4 +1,8 @@
 use super::*;
+use crate::commands::for_key;
+use crate::files::IoCmd;
+use crate::input::{AppCommand, EditCmd, FileAction, KeyIn, Mods, Tool, ViewToggle};
+use rf_editor::{AlignMode, Axis, ZOrder};
 use crate::ui::PageCmd;
 use egui::{Event, RawInput};
 use rf_render::demo_document;
@@ -47,6 +51,10 @@ fn ids_are_unique_and_commands_need_what_they_act_on() {
 #[test]
 fn shortcuts() {
     let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+    let shortcut = |k, mods| match for_key(k, mods).map(|c| c.action) {
+        Some(Action::Panel(p)) => Some(p),
+        _ => None,
+    };
     assert_eq!(shortcut(KeyIn::Char('k'), m(true, false, false)), Some(PanelAction::Palette));
     assert_eq!(shortcut(KeyIn::Char('/'), m(true, true, false)), Some(PanelAction::Palette), "Shift+7 layouts");
     assert_eq!(shortcut(KeyIn::Char('f'), m(true, false, false)), Some(PanelAction::Find));
@@ -62,7 +70,7 @@ fn shortcuts() {
 fn table_covers_every_command() {
     let cmds = commands();
     let has = |a: &Action| cmds.iter().any(|c| c.action == *a);
-    let tools = [Tool::Select, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text, Tool::Pen];
+    let tools = [Tool::Select, Tool::Frame, Tool::Section, Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Star, Tool::Line, Tool::Text, Tool::Pen];
     let files = [FileAction::New, FileAction::Open, FileAction::Save, FileAction::SaveAs, FileAction::ExportPng];
     let aligns = [AlignMode::Left, AlignMode::HCenter, AlignMode::Right, AlignMode::Top, AlignMode::VMiddle, AlignMode::Bottom];
     let orders = [ZOrder::Forward, ZOrder::Backward, ZOrder::Front, ZOrder::Back];
@@ -74,12 +82,12 @@ fn table_covers_every_command() {
     edits.extend(axes.map(EditCmd::Flip));
     edits.extend(axes.map(EditCmd::Distribute));
     edits.extend(rf_editor::BoolOp::ALL.map(EditCmd::Boolean));
-    edits.extend([EditCmd::Mask, EditCmd::Flatten, EditCmd::OutlineStroke]);
+    edits.extend([EditCmd::Mask, EditCmd::Flatten, EditCmd::OutlineStroke, EditCmd::RotationOrigin]);
     edits.extend([EditCmd::CreateComponent, EditCmd::Detach, EditCmd::GoToMain, EditCmd::ResetOverrides]);
     // Exhaustive: a new variant of any of these enums must be listed above.
     for t in tools {
         match t {
-            Tool::Select | Tool::Frame | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text | Tool::Pen => {}
+            Tool::Select | Tool::Frame | Tool::Section | Tool::Rectangle | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Text | Tool::Pen => {}
         }
     }
     for f in files {
@@ -90,24 +98,19 @@ fn table_covers_every_command() {
     for e in &edits {
         match e {
             EditCmd::Align(_) | EditCmd::Distribute(_) | EditCmd::Flip(_) | EditCmd::Order(_) | EditCmd::Group | EditCmd::Ungroup | EditCmd::Duplicate | EditCmd::Delete => {}
-            EditCmd::Boolean(_) | EditCmd::Mask | EditCmd::Flatten | EditCmd::OutlineStroke => {}
+            EditCmd::Boolean(_) | EditCmd::Mask | EditCmd::Flatten | EditCmd::OutlineStroke | EditCmd::RotationOrigin => {}
             EditCmd::CreateComponent | EditCmd::Detach | EditCmd::GoToMain | EditCmd::ResetOverrides => {}
         }
     }
     for v in views {
         match v {
-            ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels => {}
+            ViewToggle::Rulers | ViewToggle::Guides | ViewToggle::LayoutGrids | ViewToggle::SnapObjects | ViewToggle::SnapPixels | ViewToggle::ColourVision(_) => {}
         }
     }
-    let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace, AppCommand::ZoomIn, AppCommand::ZoomOut, AppCommand::Zoom100, AppCommand::ZoomFit];
+    let app = [AppCommand::Copy, AppCommand::Cut, AppCommand::Paste, AppCommand::PasteInPlace];
     for a in app {
         let listed = match a {
             AppCommand::Copy | AppCommand::Cut | AppCommand::Paste | AppCommand::PasteInPlace => has(&Action::Command(a)),
-            // The zoom commands are the same as the top bar's zoom actions.
-            AppCommand::ZoomIn => has(&Action::ZoomIn),
-            AppCommand::ZoomOut => has(&Action::ZoomOut),
-            AppCommand::Zoom100 => has(&Action::Zoom100),
-            AppCommand::ZoomFit => has(&Action::Fit),
         };
         assert!(listed, "{a:?}");
     }
@@ -117,13 +120,13 @@ fn table_covers_every_command() {
     wanted.extend(edits.into_iter().map(Action::Edit));
     wanted.extend(views.map(Action::View));
     // Per-node export commands take a node and settings: they are panel controls.
-    for io in [IoCmd::PlaceImage, IoCmd::Import, IoCmd::CopyAsPng, IoCmd::CopyAsSvg] {
+    for io in [IoCmd::PlaceImage, IoCmd::Import, IoCmd::CopyAsPng, IoCmd::CopyAsSvg, IoCmd::Print, IoCmd::RecordGif(None)] {
         match io {
-            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) => {}
+            IoCmd::PlaceImage | IoCmd::Import | IoCmd::CopyAsPng | IoCmd::CopyAsSvg | IoCmd::Print | IoCmd::RecordGif(_) | IoCmd::ExportPenpot | IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) | IoCmd::ExportTokens(_) | IoCmd::ImportTokens => {}
         }
         wanted.push(Action::Io(io));
     }
-    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts, PanelAction::Variables] {
+    for p in [PanelAction::Palette, PanelAction::Find, PanelAction::SaveVersion, PanelAction::History, PanelAction::SelectAll, PanelAction::Shortcuts, PanelAction::Variables, PanelAction::Icons, PanelAction::SpellToggle, PanelAction::SpellDictionary] {
         wanted.push(Action::Panel(p));
     }
     // Page commands on the current page; the per-page ones (a page row's menu) are not listed.
@@ -139,7 +142,7 @@ fn table_covers_every_command() {
     wanted.push(Action::Present);
     // Inspect: the mode and the selection's code; per-node handoff edits and assets are panel controls.
     use crate::inspect::InspectCmd;
-    for i in [InspectCmd::Toggle, InspectCmd::CopyCss(rf_io::CssUnit::Px), InspectCmd::ExportCode(rf_io::CssUnit::Px)] {
+    for i in [InspectCmd::Toggle, InspectCmd::CopyCss(rf_io::CssUnit::Px), InspectCmd::ExportCode(rf_io::CssUnit::Px), InspectCmd::ExportReact(rf_io::CssUnit::Px)] {
         wanted.push(Action::Inspect(i));
     }
     for a in &wanted {
@@ -147,11 +150,11 @@ fn table_covers_every_command() {
         let command = match a {
             Action::File(_) | Action::Undo | Action::Redo | Action::Tool(_) | Action::ZoomOut | Action::ZoomIn | Action::Zoom100 | Action::Fit => true,
             Action::Edit(_) | Action::Command(_) | Action::View(_) | Action::Panel(_) | Action::AssistantAccess | Action::Present => true,
-            Action::Inspect(i) => matches!(i, InspectCmd::Toggle | InspectCmd::CopyCss(_) | InspectCmd::ExportCode(_)),
+            Action::Inspect(i) => matches!(i, InspectCmd::Toggle | InspectCmd::CopyCss(_) | InspectCmd::ExportCode(_) | InspectCmd::ExportReact(_)),
             Action::Page(p) => !matches!(p, PageCmd::Go(_) | PageCmd::Duplicate(Some(_)) | PageCmd::Delete(Some(_)) | PageCmd::Move(Some(_), _)),
-            Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..)),
+            Action::Io(c) => !matches!(c, IoCmd::SetExport(..) | IoCmd::ExportNode(_) | IoCmd::ImageMode(..) | IoCmd::ExportTokens(_) | IoCmd::ImportTokens),
             Action::Select { .. } | Action::SetVisible { .. } | Action::SetLocked { .. } | Action::Rename { .. } => false,
-            Action::SetGrid { .. } | Action::Structure(_) => false,
+            Action::SetGrids { .. } | Action::Structure(_) => false,
             Action::LayoutEdit(_) | Action::StyleEdit(_) | Action::ComponentEdit(_) | Action::VariableEdit(_) => false,
             Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } => false,
             Action::Geometry { .. } | Action::Paint { .. } | Action::EndGesture => false,

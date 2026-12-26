@@ -38,6 +38,9 @@ if (Test-Path -LiteralPath $fonts) {
         Copy-Item -LiteralPath $_.FullName -Destination $target
     }
 }
+$icons = Join-Path $stage 'licenses\icons'
+New-Item -ItemType Directory -Force -Path $icons | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'assets\icons\LUCIDE-LICENSE.txt') -Destination $icons
 @"
 rf $version (portable, Windows x64)
 
@@ -52,7 +55,7 @@ If the window stays blank or rf does not start, a log is written to %LOCALAPPDAT
 You can also try a different graphics backend: rf.exe --backend dx12   (or vulkan, gl)
 
 Licences: LICENSE (rf, MIT), THIRD-PARTY-LICENSES.html (Rust crates),
-licenses\fonts\ (licence texts of the embedded fonts).
+licenses\fonts\ (licence texts of the embedded fonts), licenses\icons\ (the Lucide icon set, ISC).
 Source: https://github.com/AdityaManojA/REA
 "@ | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding UTF8
 

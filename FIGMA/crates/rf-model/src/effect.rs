@@ -37,7 +37,7 @@ pub enum Effect {
     },
     InnerShadow { color: Color, offset: Vec2, blur: f64, spread: f64, visible: bool },
     LayerBlur { radius: f64, visible: bool },
-    /// Stored and editable; not drawn yet.
+    /// Blurs what lies behind the node, inside its outline.
     BackgroundBlur { radius: f64, visible: bool },
 }
 

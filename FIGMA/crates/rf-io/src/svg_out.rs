@@ -352,7 +352,10 @@ impl Writer<'_> {
         let Some(ip) = p.image() else { return };
         let Some(blob) = self.doc.image(&ip.image) else { return };
         let (iw, ih) = (f64::from(blob.width), f64::from(blob.height));
-        let href = format!("data:{};base64,{}", blob.format.mime(), base64_encode(&blob.bytes));
+        let href = match rf_render::adjusted_png(self.doc, ip) {
+            Some(png) => format!("data:image/png;base64,{}", base64_encode(&png)),
+            None => format!("data:{};base64,{}", blob.format.mime(), base64_encode(&blob.bytes)),
+        };
         let t = ip.image_to_local(n.size, iw, ih);
         let op = p.opacity();
         let opacity = if op < 1.0 { format!(r#" opacity="{}""#, num(f64::from(op))) } else { String::new() };

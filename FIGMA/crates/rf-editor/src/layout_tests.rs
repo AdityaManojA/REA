@@ -1,7 +1,7 @@
 //! Auto layout (wave 4, part 1): the layout pass, its commands, drags and undo.
 
 use super::*;
-use rf_model::{AutoLayout, Constraint, Constraints, CrossAlign, LayoutDirection, LayoutItem, MainAlign, SizeMode};
+use rf_model::{AutoLayout, Constraint, Constraints, CrossAlign, GridCell, LayoutDirection, LayoutItem, MainAlign, SizeMode, Stroke, StrokeAlign, Track};
 
 fn add(doc: &mut Document, parent: NodeId, kind: NodeKind, x: f64, y: f64, w: f64, h: f64) -> NodeId {
     let mut n = NewNode::new(kind, "n", Size::new(w, h));
@@ -189,7 +189,7 @@ fn wrap_breaks_rows_greedily_and_hugs_their_height() {
     // Fill on the main axis acts as hug under wrap; fill across = the row's height.
     e.set_item(a, LayoutItem { size_h: SizeMode::Fill, size_v: SizeMode::Fill, ..Default::default() });
     at(&e, a, 0.0, 0.0, 50.0, 40.0);
-    // Wrap is ignored in a vertical layout.
+    // A column that hugs its height has no height to wrap in.
     e.set_layout(f, Some(AutoLayout { wrap: true, direction: LayoutDirection::Vertical, ..layout(0.0, 0.0) }));
     at(&e, c, 0.0, 80.0, 40.0, 10.0);
 }
@@ -369,8 +369,8 @@ fn shift_a_wraps_the_selection_in_a_hugging_layout_frame_ordered_by_position() {
     assert_eq!(e.selection(), &[frame]);
     let n = e.doc().get(frame).unwrap();
     assert_eq!(n.children, vec![l, r], "left one first");
-    assert_eq!(n.layout.unwrap().direction, LayoutDirection::Horizontal);
-    assert_eq!(n.layout.unwrap().gap, 50.0);
+    assert_eq!(n.layout.clone().unwrap().direction, LayoutDirection::Horizontal);
+    assert_eq!(n.layout.clone().unwrap().gap, 50.0);
     assert_eq!((n.item.size_h, n.item.size_v), (SizeMode::Hug, SizeMode::Hug));
     assert_eq!(bx(&e, frame), Rect::new(100.0, 50.0, 240.0, 80.0));
     at(&e, l, 0.0, 0.0, 50.0, 30.0);
@@ -401,7 +401,7 @@ fn shift_a_on_a_frame_fits_a_layout_to_its_children() {
     e.select_ids(&[f], false);
     assert_eq!(e.add_layout_selection(), Some(f));
     let n = e.doc().get(f).unwrap();
-    let l = n.layout.unwrap();
+    let l = n.layout.clone().unwrap();
     assert_eq!((l.direction, l.gap, l.padding), (LayoutDirection::Vertical, 10.0, [20.0, 20.0, 140.0, 170.0]));
     assert_eq!(n.children, vec![high, low]);
     assert_eq!(n.size, Size::new(200.0, 300.0), "hugging the same box");
@@ -571,4 +571,168 @@ fn ctrl_dropping_inside_a_layout_makes_the_layer_absolute_there() {
     assert!(e.undo());
     assert!(!item(&e, a).absolute);
     at(&e, a, 0.0, 0.0, 50.0, 20.0);
+}
+
+// ---- wave 8: wrapping columns, baseline, strokes in layout, grids ----
+
+/// `scene` with the frame 300×60.
+fn short_scene() -> (Editor, NodeId, [NodeId; 3]) {
+    let (mut e, f, kids) = scene();
+    e.doc.get_mut(f).unwrap().size = Size::new(300.0, 60.0);
+    (e, f, kids)
+}
+
+#[test]
+fn a_vertical_layout_wraps_into_columns() {
+    let (mut e, f, [a, b, c]) = short_scene();
+    e.set_layout(f, Some(AutoLayout { direction: LayoutDirection::Vertical, wrap: true, cross_gap: 6.0, ..layout(10.0, 0.0) }));
+    // 60 high: a (20) + gap + b (40) = 70 does not fit; b and c (40 + 10 + 10) go next.
+    at(&e, a, 0.0, 0.0, 50.0, 20.0);
+    at(&e, b, 56.0, 0.0, 30.0, 40.0);
+    at(&e, c, 56.0, 50.0, 40.0, 10.0);
+    // Hugging the width: both columns and the gap between them.
+    e.set_item(f, LayoutItem { size_h: SizeMode::Hug, ..Default::default() });
+    assert_eq!(size(&e, f), Size::new(96.0, 60.0));
+    // Space between in each column; cross end puts the columns at the right.
+    e.set_item(f, LayoutItem::default());
+    e.doc.get_mut(f).unwrap().size = Size::new(300.0, 60.0);
+    e.set_layout(f, Some(AutoLayout { direction: LayoutDirection::Vertical, wrap: true, cross_gap: 6.0, main_align: MainAlign::SpaceBetween, cross_align: CrossAlign::End, ..layout(10.0, 0.0) }));
+    at(&e, a, 300.0 - 96.0, 0.0, 50.0, 20.0);
+    at(&e, c, 300.0 - 40.0, 50.0, 40.0, 10.0);
+}
+
+#[test]
+fn dropping_into_a_wrapping_column_uses_the_column_under_the_pointer() {
+    let (mut e, f, [a, b, c]) = short_scene();
+    e.set_layout(f, Some(AutoLayout { direction: LayoutDirection::Vertical, wrap: true, cross_gap: 6.0, ..layout(10.0, 0.0) }));
+    // Columns: a at x 0..50; b (y 0..40) and c (y 50..60) at x 56..96. Drop a between b and c.
+    e.select_ids(&[a], false);
+    e.begin_move();
+    let to = Point::new(100.0 + 70.0, 100.0 + 45.0);
+    e.update_drag(to - centre(&e, a));
+    let hint = e.layout_drop_hint(to).expect("a hint");
+    assert!(hint.height() < 1e-6 && (hint.y0 - 145.0).abs() < 1e-6 && hint.x0 >= 156.0 - 1e-6, "{hint:?}");
+    e.end_drag_at(to);
+    assert_eq!(e.doc().children(f), &[b, a, c]);
+}
+
+#[test]
+fn baseline_alignment_lines_up_first_text_baselines() {
+    let mut d = Document::new(1);
+    let page = d.first_page();
+    let f = add(&mut d, page, NodeKind::Frame, 0.0, 0.0, 300.0, 100.0);
+    let small = text(&mut d, f, "ab", TextAutoResize::WidthAndHeight);
+    let big = text(&mut d, f, "cd", TextAutoResize::WidthAndHeight);
+    if let NodeProps::Text(p) = &mut d.get_mut(big).unwrap().props {
+        p.font_size = 32.0;
+    }
+    let r = add(&mut d, f, NodeKind::RoundedRectangle, 0.0, 0.0, 10.0, 10.0);
+    let mut e = Editor::new(d);
+    e.set_text_measure(fake_measure());
+    e.set_layout(f, Some(AutoLayout { cross_align: CrossAlign::Baseline, ..layout(0.0, 0.0) }));
+    e.set_item(f, LayoutItem { size_v: SizeMode::Hug, ..Default::default() });
+    // Baselines 0.8 em below the em box centred in a 1.2 em line: 14.4 (16 px) and 28.8
+    // (32 px) below the tops; the rectangle sits on the baseline with its bottom.
+    at(&e, big, 20.0, 0.0, 20.0, 20.0);
+    at(&e, small, 0.0, 14.4, 20.0, 20.0);
+    at(&e, r, 40.0, 18.8, 10.0, 10.0);
+    assert!((size(&e, f).height - 34.4).abs() < 1e-9, "the most above plus the most below the baseline");
+    // A nested row's baseline is its first child's.
+    let row = add(&mut e.doc, f, NodeKind::Frame, 0.0, 0.0, 10.0, 10.0);
+    text(&mut e.doc, row, "x", TextAutoResize::WidthAndHeight);
+    e.set_layout(row, Some(layout(0.0, 4.0)));
+    e.set_item(row, LayoutItem { size_h: SizeMode::Hug, size_v: SizeMode::Hug, ..Default::default() });
+    // Its baseline: 4 (padding) + 14.4.
+    let rb = bx(&e, row);
+    assert!((rb.y0 + 18.4 - 28.8).abs() < 1e-9, "{rb:?}");
+}
+
+#[test]
+fn strokes_in_layout_give_children_room_for_their_outer_strokes() {
+    let (mut e, f, [a, b, c]) = scene();
+    let thick = |align| Stroke { align, ..Stroke::new(rf_model::Paint::Solid(rf_model::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), 4.0) };
+    e.doc.get_mut(a).unwrap().strokes = vec![thick(StrokeAlign::Outside)];
+    e.doc.get_mut(b).unwrap().strokes = vec![thick(StrokeAlign::Center)];
+    e.doc.get_mut(c).unwrap().strokes = vec![thick(StrokeAlign::Inside)];
+    e.set_layout(f, Some(layout(10.0, 0.0)));
+    at(&e, b, 60.0, 0.0, 30.0, 40.0);
+    e.set_layout(f, Some(AutoLayout { strokes_in_layout: true, ..layout(10.0, 0.0) }));
+    // a: 4 outside each side; b: 2; c: none.
+    at(&e, a, 4.0, 4.0, 50.0, 20.0);
+    at(&e, b, 4.0 + 50.0 + 4.0 + 10.0 + 2.0, 2.0, 30.0, 40.0);
+    at(&e, c, 58.0 + 10.0 + 34.0 + 10.0, 0.0, 40.0, 10.0);
+    // A hugging frame takes the strokes in too; a filling child keeps its stroke inside the share.
+    e.set_item(f, LayoutItem { size_v: SizeMode::Hug, ..Default::default() });
+    assert_eq!(size(&e, f).height, 44.0);
+    e.set_item(a, LayoutItem { size_v: SizeMode::Fill, ..Default::default() });
+    at(&e, a, 4.0, 4.0, 50.0, 36.0);
+}
+
+#[test]
+fn a_grid_sizes_fixed_hug_and_fr_tracks_and_fills_free_cells_row_by_row() {
+    let (mut e, f, [a, b, c]) = scene();
+    let grid = AutoLayout {
+        direction: LayoutDirection::Grid,
+        columns: vec![Track::Fixed(60.0), Track::Hug, Track::Fr(1.0), Track::Fr(2.0)],
+        ..layout(10.0, 5.0)
+    };
+    // Four columns, one row: a | b | c | empty. 300 wide: fr share of 290 - 60 - 30 - 30 = 170.
+    e.set_layout(f, Some(grid.clone()));
+    at(&e, a, 5.0, 5.0, 50.0, 20.0);
+    at(&e, b, 75.0, 5.0, 30.0, 40.0);
+    at(&e, c, 115.0, 5.0, 40.0, 10.0);
+    // Two columns: c goes to the second row, below a; the row is as tall as c.
+    e.set_layout(f, Some(AutoLayout { columns: vec![Track::Hug, Track::Hug], cross_gap: 6.0, ..grid.clone() }));
+    at(&e, c, 5.0, 5.0 + 40.0 + 6.0, 40.0, 10.0);
+    // Hugging: the tracks and gaps plus padding.
+    e.set_item(f, LayoutItem { size_h: SizeMode::Hug, size_v: SizeMode::Hug, ..Default::default() });
+    assert_eq!(size(&e, f), Size::new(5.0 + 50.0 + 10.0 + 30.0 + 5.0, 5.0 + 40.0 + 6.0 + 10.0 + 5.0));
+    // Fixed rows, centred in the cell, fill stretching over a span.
+    e.set_item(f, LayoutItem::default());
+    e.doc.get_mut(f).unwrap().size = Size::new(300.0, 100.0);
+    let centred = AutoLayout { rows: vec![Track::Fixed(50.0), Track::Fr(1.0)], cross_gap: 10.0, main_align: MainAlign::Center, cross_align: CrossAlign::Center, ..grid.clone() };
+    e.set_layout(f, Some(AutoLayout { columns: vec![Track::Fixed(100.0), Track::Fixed(100.0)], ..centred }));
+    at(&e, a, 5.0 + 25.0, 5.0 + 15.0, 50.0, 20.0);
+    at(&e, c, 5.0 + 30.0, 5.0 + 50.0 + 10.0 + (30.0 - 10.0) / 2.0, 40.0, 10.0);
+    e.set_item(c, LayoutItem { size_h: SizeMode::Fill, cell: Some(GridCell { column: 0, row: 1, column_span: 2, row_span: 1 }), ..Default::default() });
+    at(&e, c, 5.0, 75.0, 210.0, 10.0);
+    assert_eq!(e.grid_cell(c), Some(GridCell { column: 0, row: 1, column_span: 2, row_span: 1 }));
+    assert_eq!(e.grid_cell(b), Some(GridCell::at(1, 0)));
+}
+
+#[test]
+fn grid_cells_skip_taken_cells_and_widen_for_placed_children() {
+    use settle::layout::grid_cells;
+    let placed = Some(GridCell { column: 0, row: 0, column_span: 2, row_span: 1 });
+    let (cells, cols) = grid_cells(&[None, placed, None, None], 2);
+    assert_eq!(cols, 2);
+    assert_eq!(cells, vec![[0, 1, 1, 1], [0, 0, 2, 1], [1, 1, 1, 1], [0, 2, 1, 1]]);
+    let (_, cols) = grid_cells(&[Some(GridCell::at(4, 0))], 0);
+    assert_eq!(cols, 5, "a cell past the columns adds hugging ones");
+    // A grid frame's own layout survives undo, and its children move back.
+    let (mut e, f, [a, ..]) = scene();
+    e.set_layout(f, Some(AutoLayout { direction: LayoutDirection::Grid, columns: vec![Track::Hug], ..layout(0.0, 0.0) }));
+    at(&e, a, 0.0, 0.0, 50.0, 20.0);
+    assert!(e.undo());
+    assert!(e.doc().get(f).unwrap().layout.is_none());
+    at(&e, a, 7.0, 3.0, 50.0, 20.0);
+}
+
+#[test]
+fn a_hugging_grid_track_of_filling_children_fits_them_and_spans_do_not_size_tracks() {
+    let (mut e, f, [a, b, c]) = scene();
+    e.set_layout(f, Some(AutoLayout { direction: LayoutDirection::Grid, columns: vec![Track::Hug, Track::Hug], ..layout(0.0, 0.0) }));
+    // a and c fill the first column: with no other child there, it fits them (a was
+    // stretched to c's 40 when c did not fill yet).
+    e.set_item(a, LayoutItem { size_h: SizeMode::Fill, ..Default::default() });
+    e.set_item(c, LayoutItem { size_h: SizeMode::Fill, ..Default::default() });
+    at(&e, a, 0.0, 0.0, 40.0, 20.0);
+    at(&e, c, 0.0, 40.0, 40.0, 10.0);
+    // b spans both columns of row 1 and is wider than them: the columns keep their sizes
+    // (c moves to the free cell beside a and fits its column alone).
+    e.doc.get_mut(b).unwrap().size = Size::new(200.0, 40.0);
+    e.set_item(b, LayoutItem { cell: Some(GridCell { column: 0, row: 1, column_span: 2, row_span: 1 }), ..Default::default() });
+    e.set_item(a, LayoutItem::default());
+    at(&e, b, 0.0, 20.0, 200.0, 40.0);
+    at(&e, c, 40.0, 0.0, 40.0, 10.0);
 }

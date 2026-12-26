@@ -1,4 +1,6 @@
-//! Variable tools (wave 4, part 4): list_variables, set_variable, bind_variable, set_mode.
+//! Variable tools (wave 4, part 4): list_variables, set_variable, bind_variable, set_mode;
+//! wave 8: aliases, scopes, style colours (bind_style_color) and design-token JSON
+//! (export_variables_json, import_variables_json).
 //!
 //! Collections, modes and variables are named; every name is unique where it is looked up, so
 //! tools take a name or an id ("1:23") and report both. Values are JSON: a colour is
@@ -8,8 +10,9 @@ use std::collections::BTreeMap;
 
 use rf_editor::VariableError;
 use rf_model::{
-    BindField, CollectionId, ModeId, NodeId, PaddingSide, VarKind, VarValue, Variable, VariableCollection, VariableId,
+    BindField, CollectionId, ModeId, NodeId, PaddingSide, StyleId, VarKind, VarScope, VarValue, Variable, VariableCollection, VariableId,
 };
+use rf_io::Tokens;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +31,18 @@ const SET_VARIABLE: &str = concat!(
     "variables start at value, else the type's default: black, 0, \"\", false). Colours \"#RRGGBB\"; opacity variables are 0..1. ",
     "Bound properties update at once. One undo step; returns the ids."
 );
+const BIND_STYLE_COLOR: &str = "Bind the solid colour at index (default 0) of a paint style, or of a shadow of an effect style, to a colour \
+variable, or unbind it (unbind: true; the colour stays). Layers using the style show the variable's value for their own \
+mode, and follow when it changes. style: the style's id (list_styles). variable: name or id (collection: when the name \
+is ambiguous). A hand edit of that colour in the style drops the binding. One undo step.";
+const EXPORT_VARIABLES_JSON: &str = "Export a variable collection as JSON design tokens (W3C Design Tokens format): the modes are the \
+top-level keys, each holding the same tree of tokens ({\"$type\",\"$value\"}); a / in a variable name nests groups, an alias is \
+\"{group.name}\" (\"{Collection.group.name}\" for another collection), and $extensions.rf keeps the collection name, the \
+modes' order (the first is the default) and scopes. Colours are #RRGGBB[AA]. Returns the file's text in json.";
+const IMPORT_VARIABLES_JSON: &str = "Import JSON design tokens (what export_variables_json writes; also plain W3C token files whose \
+top-level keys are modes) into the collection named collection (default: the name in the file; made when missing). \
+Modes and variables are matched by name: values replace the old ones, new modes and variables are added, a type change is \
+refused. Types: color, number, dimension, string, boolean. Bound properties update at once. One undo step; all or nothing.";
 const BIND_VARIABLE: &str = concat!(
     "Bind a property of layers (ids) to a variable, or unbind it. field: fill | stroke (solid paints; index picks which, ",
     "default 0) | width | height | gap | padding_left | padding_top | padding_right | padding_bottom (frames; written when ",
@@ -47,6 +62,9 @@ pub(crate) fn tools(_mode: Mode) -> Vec<ToolSpec> {
         t("set_variable", SET_VARIABLE, schema::<SetVariableParams>(), edit(false, true)),
         t("bind_variable", BIND_VARIABLE, schema::<BindVariableParams>(), edit(false, true)),
         t("set_mode", SET_MODE, schema::<SetModeParams>(), edit(false, true)),
+        t("bind_style_color", BIND_STYLE_COLOR, schema::<BindStyleColorParams>(), edit(false, true)),
+        t("export_variables_json", EXPORT_VARIABLES_JSON, schema::<ExportVariablesParams>(), READ),
+        t("import_variables_json", IMPORT_VARIABLES_JSON, schema::<ImportVariablesParams>(), edit(false, true)),
     ]
 }
 
@@ -61,6 +79,9 @@ pub(crate) fn call(ctx: &mut Ctx<'_>, name: &str, args: Value) -> Result<ToolOut
         "set_variable" => ToolOutput::json(parse::<SetVariableParams>(name, args).and_then(|p| ctx.set_variable(&p))),
         "bind_variable" => ToolOutput::json(parse::<BindVariableParams>(name, args).and_then(|p| ctx.bind_variable(&p))),
         "set_mode" => ToolOutput::json(parse::<SetModeParams>(name, args).and_then(|p| ctx.set_mode(&p))),
+        "bind_style_color" => ToolOutput::json(parse::<BindStyleColorParams>(name, args).and_then(|p| ctx.bind_style_color(&p))),
+        "export_variables_json" => ToolOutput::json(parse::<ExportVariablesParams>(name, args).and_then(|p| ctx.export_variables_json(&p))),
+        "import_variables_json" => ToolOutput::json(parse::<ImportVariablesParams>(name, args).and_then(|p| ctx.import_variables_json(&p))),
         _ => return Err(args),
     })
 }
@@ -113,6 +134,44 @@ pub(crate) struct SetVariableParams {
     value: Option<Value>,
     /// Mode name (or id) to value; only those modes change.
     values: Option<BTreeMap<String, Value>>,
+    /// Mode name (or id) to the variable (name or id) its value follows, or null to give the mode its own value
+    /// back. Same type; a chain may not lead back to this variable.
+    aliases: Option<BTreeMap<String, Option<String>>>,
+    /// The target variables' collection (name or id) when a name exists in several; default: this collection first.
+    alias_collection: Option<String>,
+    /// What the variable may be bound to: fill, stroke, size, spacing, corner_radius, opacity, stroke_width, text, visible,
+    /// effect. [] = anything of its type.
+    scopes: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BindStyleColorParams {
+    /// The paint or effect style's id.
+    style: String,
+    /// Which paint or shadow (default 0).
+    index: Option<usize>,
+    /// The colour variable's name or id; needed unless unbind is true.
+    variable: Option<String>,
+    /// Its collection's name or id, when the name exists in several.
+    collection: Option<String>,
+    unbind: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportVariablesParams {
+    /// The collection's name or id.
+    collection: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImportVariablesParams {
+    /// The token file's text.
+    json: String,
+    /// The collection to import into; default the name in the file.
+    collection: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -216,8 +275,49 @@ pub(crate) struct VariableOut {
     name: String,
     #[serde(rename = "type")]
     kind: VarType,
-    /// Mode name to value.
+    /// Mode name to value (for an aliased mode: the value it resolves to).
     values: BTreeMap<String, Value>,
+    /// Mode name to the variable it follows.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    aliases: BTreeMap<String, AliasOut>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub(crate) struct AliasOut {
+    variable: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub(crate) struct StyleBindingOut {
+    style: String,
+    index: usize,
+    variable: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub(crate) struct StyleColorBound {
+    style: String,
+    index: usize,
+    /// The variable id, absent when unbound.
+    variable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub(crate) struct TokensOut {
+    collection: String,
+    /// The token file's text.
+    json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub(crate) struct TokensImported {
+    collection: String,
+    variables: usize,
+    modes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -249,6 +349,9 @@ pub(crate) struct VariablesOut {
     collections: Vec<CollectionOut>,
     bindings: Vec<BindingOut>,
     frame_modes: Vec<FrameModeOut>,
+    /// Style colours bound to variables.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    style_bindings: Vec<StyleBindingOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -315,6 +418,10 @@ fn verr(e: VariableError) -> ToolError {
         VariableError::TypeMismatch { .. } => "the variable's type must match the property (colour for fills and strokes, number for sizes, string for text, boolean for visible)",
         VariableError::InvalidValue => "use finite numbers and colours with channels in 0..=1",
         VariableError::NotBindable(_) => "choose a property the layer has (get_nodes shows its fills, strokes and kind)",
+        VariableError::OutOfScope(_) => "change the variable's scopes with set_variable (scopes) or pick another variable",
+        VariableError::AliasCycle => "alias a variable that does not (indirectly) follow this one",
+        VariableError::UnknownAlias(_) => "name a variable of the file's collection (group/name) or Collection/group/name",
+        VariableError::NotBindableColor => "list_styles shows the style's paints; only solid paints and shadows have a colour",
     };
     ToolError::new(e.to_string(), hint)
 }
@@ -323,9 +430,19 @@ fn mode_out(c: &VariableCollection) -> Vec<ModeOut> {
     c.modes.iter().map(|m| ModeOut { id: format_id(m.id.0), name: m.name.clone() }).collect()
 }
 
-fn variable_out(c: &VariableCollection, v: &Variable) -> VariableOut {
+fn variable_out(data: &rf_model::DocData, c: &VariableCollection, v: &Variable) -> VariableOut {
     let values = c.modes.iter().filter_map(|m| Some((m.name.clone(), value_out(v.values.get(&m.id)?)))).collect();
-    VariableOut { id: format_id(v.id.0), name: v.name.clone(), kind: VarType::of(v.kind), values }
+    let aliases = c
+        .modes
+        .iter()
+        .filter_map(|m| {
+            let t = v.aliases.get(&m.id)?;
+            let name = data.variable(*t).map(|(tc, tv)| format!("{}/{}", tc.name, tv.name)).unwrap_or_default();
+            Some((m.name.clone(), AliasOut { variable: format_id(t.0), name }))
+        })
+        .collect();
+    let scopes = v.scopes.iter().map(|s| s.name().to_string()).collect();
+    VariableOut { id: format_id(v.id.0), name: v.name.clone(), kind: VarType::of(v.kind), values, aliases, scopes }
 }
 
 impl Ctx<'_> {
@@ -339,7 +456,7 @@ impl Ctx<'_> {
                 id: format_id(c.id.0),
                 name: c.name.clone(),
                 modes: mode_out(c),
-                variables: c.variables.iter().map(|v| variable_out(c, v)).collect(),
+                variables: c.variables.iter().map(|v| variable_out(data, c, v)).collect(),
             })
             .collect();
         let (mut bindings, mut frame_modes) = (Vec::new(), Vec::new());
@@ -357,7 +474,17 @@ impl Ctx<'_> {
                 frame_modes.push(FrameModeOut { node: format_id(id), collection: col.name.clone(), mode });
             }
         }
-        VariablesOut { collections, bindings, frame_modes }
+        let style_bindings = data
+            .styles
+            .values()
+            .flat_map(|st| {
+                st.bindings.iter().map(|(i, v)| {
+                    let name = data.variable(*v).map(|(_, v)| v.name.clone()).unwrap_or_default();
+                    StyleBindingOut { style: format_id(st.id.0), index: *i, variable: format_id(v.0), name }
+                })
+            })
+            .collect();
+        VariablesOut { collections, bindings, frame_modes, style_bindings }
     }
 
     fn collection_ref(&self, r: &str) -> ToolResult<CollectionId> {
@@ -461,6 +588,24 @@ impl Ctx<'_> {
             for (m, value) in sets {
                 s.ed.set_variable_value(v, m, value).map_err(verr)?;
             }
+            for (mode, target) in p.aliases.iter().flatten() {
+                let m = s.mode_ref(c, mode)?;
+                let t = match target {
+                    None => None,
+                    Some(t) => Some(match &p.alias_collection {
+                        Some(ac) => s.variable_ref(Some(ac), t)?,
+                        None => s.variable_ref(Some(&cname), t).or_else(|_| s.variable_ref(None, t))?,
+                    }),
+                };
+                s.ed.set_variable_alias(v, m, t).map_err(verr)?;
+            }
+            if let Some(names) = &p.scopes {
+                let scopes: Vec<VarScope> = names
+                    .iter()
+                    .map(|n| VarScope::from_name(n).ok_or_else(|| ToolError::new(format!("unknown scope {n:?}"), format!("scopes are {:?}", VarScope::ALL.map(VarScope::name)))))
+                    .collect::<ToolResult<_>>()?;
+                s.ed.set_variable_scopes(v, &scopes).map_err(verr)?;
+            }
             let col = s.doc().data().collection(c).ok_or_else(|| ToolError::new("no such collection", "list_variables"))?;
             Ok(VariableSet { collection: format_id(c.0), variable: format_id(v.0), created, modes: mode_out(col) })
         })
@@ -495,5 +640,43 @@ impl Ctx<'_> {
         let c = self.collection_ref(&p.collection)?;
         let mode = p.mode.as_deref().map(|m| self.mode_ref(c, m)).transpose()?;
         self.edit("Set mode", |s| s.ed.set_frame_mode(&ids, c, mode).map(|changed| Changed { changed }).map_err(verr))
+    }
+
+    pub(crate) fn bind_style_color(&mut self, p: &BindStyleColorParams) -> ToolResult<StyleColorBound> {
+        let style = StyleId(parse_id(&p.style).map_err(|_| ToolError::new(format!("malformed style id {:?}", crate::truncate(&p.style, 40)), "style ids look like \"1:23\"; list_styles gives them"))?);
+        let index = p.index.unwrap_or(0);
+        let variable = if p.unbind.unwrap_or(false) {
+            if p.variable.is_some() {
+                return err("unbind and variable are both given", "use one of them");
+            }
+            None
+        } else {
+            let Some(name) = &p.variable else { return err("variable is missing", "name the variable to bind, or pass unbind: true") };
+            Some(self.variable_ref(p.collection.as_deref(), name)?)
+        };
+        self.edit("Bind style colour", |s| {
+            s.ed.bind_style_color(style, index, variable).map_err(verr)?;
+            Ok(StyleColorBound { style: format_id(style.0), index, variable: variable.map(|v| format_id(v.0)) })
+        })
+    }
+
+    pub(crate) fn export_variables_json(&self, p: &ExportVariablesParams) -> ToolResult<TokensOut> {
+        let c = self.collection_ref(&p.collection)?;
+        let data = self.doc().data();
+        let col = data.collection(c).ok_or_else(|| ToolError::new("no such collection", "list_variables"))?;
+        let json = rf_io::export_tokens(col, data).map_err(|e| ToolError::new(e.to_string(), "rename the variables or groups so every name is a token path"))?;
+        Ok(TokensOut { collection: col.name.clone(), json })
+    }
+
+    pub(crate) fn import_variables_json(&mut self, p: &ImportVariablesParams) -> ToolResult<TokensImported> {
+        let Tokens { collection: name, modes, variables: vars } = rf_io::parse_tokens(&p.json).map_err(|e| ToolError::new(e.to_string(), "pass the text of a JSON token file: modes as top-level keys, tokens with $type and $value"))?;
+        let Some(name) = p.collection.clone().or(name) else {
+            return err("the file names no collection", "pass collection");
+        };
+        let name = check_name(&name)?;
+        self.edit("Import variables", |s| {
+            let c = s.ed.import_variables(&name, &modes, &vars).map_err(verr)?;
+            Ok(TokensImported { collection: format_id(c.0), variables: vars.len(), modes })
+        })
     }
 }

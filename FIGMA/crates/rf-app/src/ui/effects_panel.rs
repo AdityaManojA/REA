@@ -110,11 +110,4 @@ fn row(ui: &mut Ui, i: usize, r: &Row, out: &mut Vec<Action>) {
             }
         });
     }
-    if r.kind == Value::Same(EffectKind::BackgroundBlur) {
-        ui.horizontal(|ui| {
-            ui.add_space(20.0);
-            let note = ui.label(RichText::new("Not drawn yet: kept in the file").color(TEXT_WEAK).small());
-            test_rect(ui, &format!("{k} not drawn"), note.rect);
-        });
-    }
 }

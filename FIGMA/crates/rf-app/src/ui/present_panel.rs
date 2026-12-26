@@ -43,10 +43,13 @@ pub fn panels(ui: &mut Ui, m: &PresentModel) -> (Vec<PresentAction>, kurbo::Rect
             .resizable(false)
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -24.0])
             .show(ui.ctx(), |ui| {
-                ui.label("The prototype opens a link (links are not opened from the presenter):");
+                ui.label("The prototype opened a link (use Open if the browser did not show it):");
                 for l in &m.links {
                     ui.horizontal(|ui| {
                         ui.monospace(l);
+                        if ui.button("Open").clicked() {
+                            crate::files::open_url(l);
+                        }
                         if ui.button("Copy").clicked() {
                             ui.ctx().copy_text(l.clone());
                         }

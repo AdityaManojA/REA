@@ -7,6 +7,7 @@ use vello::peniko::Color;
 use vello::wgpu::{self, rwh};
 use vello::{AaConfig, AaSupport, RenderParams, RendererOptions, Scene};
 
+use crate::colour_vision::{ColourVision, Filter};
 use crate::effects::Effects;
 
 /// Which graphics API wgpu may use. `Auto` lets wgpu pick the best available.
@@ -127,6 +128,10 @@ fn open_device(
     backend: BackendChoice,
     surface: Option<&wgpu::Surface<'_>>,
 ) -> Result<(wgpu::Adapter, bool, wgpu::Device, wgpu::Queue), RenderError> {
+    // The browser cannot block on the GPU: it opens the window's device with `Renderer::new_web`.
+    if cfg!(target_arch = "wasm32") {
+        return Err(RenderError::Device("the browser has no off-screen device; draw with the window's".into()));
+    }
     // First the requested backend(s) with a real GPU; if none, once more allowing a software
     // adapter (e.g. WARP on Windows) so the app still starts on machines without a usable GPU.
     let (mut adapter, fallback) = first_adapter(|force_fallback_adapter| {
@@ -169,6 +174,11 @@ impl Gpu {
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, RenderError> {
         let (adapter, fallback, device, queue) = open_device(instance, backend, surface)?;
+        Self::with_device(adapter, fallback, device, queue)
+    }
+
+    /// vello on an opened device.
+    fn with_device(adapter: wgpu::Adapter, fallback: bool, device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, RenderError> {
         let vello = vello::Renderer::new(
             &device,
             RendererOptions {
@@ -261,6 +271,8 @@ pub struct Renderer {
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
     blitter: wgpu::util::TextureBlitter,
+    /// Colour-blindness preview: replaces the blit while on.
+    filter: Option<Filter>,
 }
 
 impl Renderer {
@@ -276,6 +288,28 @@ impl Renderer {
             .create_surface(window.clone())
             .map_err(|e| RenderError::Surface(e.to_string()))?;
         let gpu = Gpu::new(&instance, backend, Some(&surface))?;
+        Self::with_gpu(window, instance, surface, gpu, width, height)
+    }
+
+    /// The browser build: WebGPU only (vello needs compute shaders, which WebGL lacks),
+    /// opened without blocking. `window` is the page's canvas.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn new_web(window: Arc<dyn SurfaceWindow>, width: u32, height: u32) -> Result<Self, RenderError> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::BROWSER_WEBGPU;
+        let instance = wgpu::Instance::new(desc);
+        let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Surface(e.to_string()))?;
+        let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: Some(&surface), ..Default::default() };
+        let adapter = instance.request_adapter(&options).await.map_err(|_| RenderError::Device("the browser offered no WebGPU adapter".into()))?;
+        let wanted = wgpu::Features::CLEAR_TEXTURE;
+        let desc = wgpu::DeviceDescriptor { label: Some("rf"), required_features: adapter.features() & wanted, required_limits: adapter.limits(), ..Default::default() };
+        let (device, queue) = adapter.request_device(&desc).await.map_err(|e| RenderError::Device(e.to_string()))?;
+        let gpu = Gpu::with_device(adapter, false, device, queue)?;
+        Self::with_gpu(window, instance, surface, gpu, width, height)
+    }
+
+    /// Configures `surface` for `gpu` (the rest of `new`).
+    fn with_gpu(window: Arc<dyn SurfaceWindow>, instance: wgpu::Instance, surface: wgpu::Surface<'static>, gpu: Gpu, width: u32, height: u32) -> Result<Self, RenderError> {
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = caps
             .formats
@@ -296,11 +330,31 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let target = gpu.target(config.width, config.height, wgpu::TextureUsages::TEXTURE_BINDING);
+        let target = gpu.target(config.width, config.height, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         let target_view = target.create_view(&Default::default());
         let blitter = wgpu::util::TextureBlitter::new(&gpu.device, format);
         surface.configure(&gpu.device, &config);
-        Ok(Self { window, instance, gpu, surface, config, target, target_view, blitter })
+        Ok(Self { window, instance, gpu, surface, config, target, target_view, blitter, filter: None })
+    }
+
+    /// Shows the canvas as seen with a colour-vision deficiency (`None`: as it is). What
+    /// `render_with`'s callback draws is not affected.
+    pub fn set_colour_vision(&mut self, kind: Option<ColourVision>) {
+        if self.filter.as_ref().map(|f| f.kind) != kind {
+            self.filter = kind.map(|k| Filter::new(&self.gpu.device, self.config.format, k));
+        }
+    }
+
+    /// The canvas colour at physical pixel (`x`, `y`) of the last frame: the scene only,
+    /// without what `render_with`'s callback drew on top. `None` outside the surface or when
+    /// it cannot be read.
+    pub fn read_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        // The browser cannot wait for the GPU (`read_pixel_then`).
+        if cfg!(target_arch = "wasm32") || x >= self.config.width || y >= self.config.height {
+            return None;
+        }
+        let px = read_region(&self.gpu.device, &self.gpu.queue, &self.target, (x, y), (1, 1)).ok()?;
+        px.first_chunk().copied()
     }
 
     /// Human-readable adapter description, e.g. for a startup log line.
@@ -317,7 +371,7 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
-        self.target = self.gpu.target(width, height, wgpu::TextureUsages::TEXTURE_BINDING);
+        self.target = self.gpu.target(width, height, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         self.target_view = self.target.create_view(&Default::default());
         self.surface.configure(&self.gpu.device, &self.config);
     }
@@ -389,7 +443,10 @@ impl Renderer {
         self.gpu.render(scene, &self.target_view, w, h, background)?;
         let surface_view = frame.texture.create_view(&Default::default());
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.blitter.copy(&self.gpu.device, &mut encoder, &self.target_view, &surface_view);
+        match &self.filter {
+            Some(f) => f.draw(&self.gpu.device, &mut encoder, &self.target_view, &surface_view),
+            None => self.blitter.copy(&self.gpu.device, &mut encoder, &self.target_view, &surface_view),
+        }
         let extra = on_top(FrameTarget {
             device: &self.gpu.device,
             queue: &self.gpu.queue,
@@ -401,6 +458,43 @@ impl Renderer {
         self.gpu.queue.present(frame);
         Ok(())
     }
+}
+
+impl Renderer {
+    /// The browser's `render_offscreen`: renders `scene` (build it right before: its effects
+    /// are kept per thread) on the window's device and calls `done` with tightly packed
+    /// RGBA8 rows once the GPU has copied them back (a later event; the browser cannot wait).
+    #[cfg(target_arch = "wasm32")]
+    pub fn render_offscreen_then(&mut self, scene: &Scene, width: u32, height: u32, background: Color, done: impl FnOnce(Result<Vec<u8>, RenderError>) + 'static) {
+        let target = self.gpu.target(width, height, wgpu::TextureUsages::COPY_SRC);
+        if let Err(e) = self.gpu.render(scene, &target.create_view(&Default::default()), width, height, background) {
+            return done(Err(e));
+        }
+        read_then(&self.gpu, &target, (0, 0), (width, height), done);
+    }
+
+    /// The browser's `read_pixel`: `done` gets the pixel in a later event.
+    #[cfg(target_arch = "wasm32")]
+    pub fn read_pixel_then(&self, x: u32, y: u32, done: impl FnOnce(Option<[u8; 4]>) + 'static) {
+        if x >= self.config.width || y >= self.config.height {
+            return done(None);
+        }
+        read_then(&self.gpu, &self.target, (x, y), (1, 1), |px| done(px.ok().and_then(|p| p.first_chunk().copied())));
+    }
+}
+
+/// `read_region` without waiting (for the browser): `done` gets the rows once they are mapped.
+#[cfg(target_arch = "wasm32")]
+fn read_then(gpu: &Gpu, target: &wgpu::Texture, origin: (u32, u32), size: (u32, u32), done: impl FnOnce(Result<Vec<u8>, RenderError>) + 'static) {
+    let (buffer, padded) = copy_out(&gpu.device, &gpu.queue, target, origin, size);
+    let mapped = buffer.clone();
+    buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+        let rows = r.map_err(|e| RenderError::Device(e.to_string())).and_then(|()| {
+            let data = mapped.get_mapped_range(..).map_err(|e| RenderError::Device(e.to_string()))?;
+            Ok(unpad(&data, size.0, size.1, padded))
+        });
+        done(rows);
+    });
 }
 
 /// Renders `scene` without a window and returns tightly packed RGBA8 rows.
@@ -421,29 +515,12 @@ pub fn render_offscreen(
 
 /// Tightly packed RGBA8 rows of `target` (which needs `COPY_SRC`), after all submitted work.
 pub(crate) fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture) -> Result<Vec<u8>, RenderError> {
-    let (width, height) = (target.width(), target.height());
-    let row = width * 4;
-    let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("rf readback"),
-        size: u64::from(padded * height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded),
-                rows_per_image: None,
-            },
-        },
-        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-    );
-    queue.submit([encoder.finish()]);
+    read_region(device, queue, target, (0, 0), (target.width(), target.height()))
+}
+
+/// `read_back` of the `size` block whose top-left pixel is `origin` (both inside `target`).
+pub(crate) fn read_region(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture, origin: (u32, u32), size: (u32, u32)) -> Result<Vec<u8>, RenderError> {
+    let (buffer, padded) = copy_out(device, queue, target, origin, size);
     let (tx, rx) = std::sync::mpsc::channel();
     buffer.map_async(wgpu::MapMode::Read, .., move |r| {
         let _ = tx.send(r);
@@ -457,12 +534,70 @@ pub(crate) fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgp
     let data = buffer
         .get_mapped_range(..)
         .map_err(|e| RenderError::Device(e.to_string()))?;
-    let mut out = Vec::with_capacity((row * height) as usize);
+    Ok(unpad(&data, size.0, size.1, padded))
+}
+
+/// Submits a copy of the `size` block of `target` at `origin` into a new mappable buffer;
+/// returns it and its row pitch in bytes.
+fn copy_out(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture, origin: (u32, u32), size: (u32, u32)) -> (wgpu::Buffer, u32) {
+    let (width, height) = size;
+    let row = width * 4;
+    let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rf readback"),
+        size: u64::from(padded * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: origin.0, y: origin.1, z: 0 }, ..target.as_image_copy() },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+    (buffer, padded)
+}
+
+/// Tightly packed rows of a `width` × `height` RGBA8 copy whose rows are `padded` bytes apart.
+fn unpad(data: &[u8], width: u32, height: u32, padded: u32) -> Vec<u8> {
+    let row = width as usize * 4;
+    let mut out = Vec::with_capacity(row * height as usize);
     for y in 0..height as usize {
         let start = y * padded as usize;
-        out.extend_from_slice(&data[start..start + row as usize]);
+        out.extend_from_slice(&data[start..start + row]);
     }
-    Ok(out)
+    out
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+    use vello::kurbo::{Affine, Rect};
+    use vello::peniko::Fill;
+
+    #[test]
+    fn one_pixel_is_read_from_where_it_was_drawn() {
+        let mut gpu = match Gpu::headless() {
+            Ok(g) => g,
+            Err(RenderError::NoAdapter(_)) => return println!("SKIPPED: no GPU adapter; pixel read-back check not run"),
+            Err(e) => panic!("{e}"),
+        };
+        let target = gpu.target(64, 32, wgpu::TextureUsages::COPY_SRC);
+        let mut scene = Scene::new();
+        scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(10, 200, 30), None, &Rect::new(40.0, 8.0, 48.0, 16.0));
+        gpu.render(&scene, &target.create_view(&Default::default()), 64, 32, Color::WHITE).unwrap();
+        let px = |x, y| read_region(&gpu.device, &gpu.queue, &target, (x, y), (1, 1)).unwrap();
+        assert_eq!(px(44, 12), [10, 200, 30, 255]);
+        assert_eq!(px(2, 2), [255, 255, 255, 255]);
+    }
 }
 
 #[cfg(test)]

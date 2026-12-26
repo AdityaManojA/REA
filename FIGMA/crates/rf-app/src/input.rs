@@ -7,7 +7,7 @@ use rf_model::{Guide, GuideAxis, NodeId};
 use rf_render::{Draft, GuideMark, Overlay};
 use rf_scene::snap::{self, Edges, Snap, SnapTargets};
 use rf_scene::{hit_test_in, is_artboard, is_container, is_page_or_root, node_bounds, select_target_in, world_bounds, Viewport};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 use crate::text;
 
@@ -17,6 +17,8 @@ mod inspect;
 pub use inspect::READ_ONLY;
 mod prototype;
 pub use prototype::Pick;
+mod rotate;
+mod spacing;
 pub use text_input::{ImeIn, TextKey};
 
 /// A press that moves less than this (screen pixels) is a click.
@@ -49,6 +51,8 @@ pub const PALETTE: [[u8; 3]; 6] = [
 pub enum Tool {
     Select,
     Frame,
+    /// Draws a section on the page.
+    Section,
     Rectangle,
     Ellipse,
     Polygon,
@@ -98,51 +102,31 @@ pub enum FileAction {
     ExportPng,
 }
 
-/// Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N, Ctrl+Shift+E.
+/// The file command of a key (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N, Ctrl+Shift+E), from
+/// the command registry.
 pub fn file_action(key: KeyIn, mods: Mods) -> Option<FileAction> {
-    if !mods.ctrl {
-        return None;
-    }
-    match (key, mods.shift) {
-        (KeyIn::Char('s'), false) => Some(FileAction::Save),
-        (KeyIn::Char('s'), true) => Some(FileAction::SaveAs),
-        (KeyIn::Char('o'), false) => Some(FileAction::Open),
-        (KeyIn::Char('n'), false) => Some(FileAction::New),
-        (KeyIn::Char('e'), true) => Some(FileAction::ExportPng),
+    match crate::commands::for_key(key, mods)?.action {
+        crate::ui::Action::File(a) => Some(a),
         _ => None,
     }
 }
 
-/// A command the app runs itself, because it needs the clipboard or the canvas size.
+/// A command the app runs itself, because it needs the clipboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppCommand {
     Copy,
     Cut,
     Paste,
     PasteInPlace,
-    ZoomIn,
-    ZoomOut,
-    Zoom100,
-    ZoomFit,
 }
 
-/// Ctrl+C / X / V, Ctrl+Shift+V; Ctrl+0 (100%), Ctrl+1 (fit), Ctrl+= or Ctrl++ / Ctrl+-.
+/// The clipboard command of a key (Ctrl+C / X / V, Ctrl+Shift+V), from the command registry.
+#[cfg(test)]
 pub fn app_command(key: KeyIn, mods: Mods) -> Option<AppCommand> {
-    if !mods.ctrl || mods.alt {
-        return None;
+    match crate::commands::for_key(key, mods)?.action {
+        crate::ui::Action::Command(c) => Some(c),
+        _ => None,
     }
-    Some(match (key, mods.shift) {
-        (KeyIn::Char('c'), false) => AppCommand::Copy,
-        (KeyIn::Char('x'), false) => AppCommand::Cut,
-        (KeyIn::Char('v'), false) => AppCommand::Paste,
-        (KeyIn::Char('v'), true) => AppCommand::PasteInPlace,
-        (KeyIn::Char('0'), false) => AppCommand::Zoom100,
-        (KeyIn::Char('1'), false) => AppCommand::ZoomFit,
-        // '+' is Shift+'=' on many layouts.
-        (KeyIn::Char('=' | '+'), _) => AppCommand::ZoomIn,
-        (KeyIn::Char('-'), false) => AppCommand::ZoomOut,
-        _ => return None,
-    })
 }
 
 /// An editing command from a key, the Edit menu or the align buttons (`Input::run`).
@@ -162,6 +146,8 @@ pub enum EditCmd {
     Mask,
     Flatten,
     OutlineStroke,
+    /// Show or hide the rotation origin handle.
+    RotationOrigin,
     /// The selection becomes a main component (`components_panel`).
     CreateComponent,
     /// The selected instances become plain frames.
@@ -172,41 +158,15 @@ pub enum EditCmd {
     ResetOverrides,
 }
 
-/// Alt+A / D / W / S align left / right / top / bottom, Alt+H / Alt+V horizontal centres /
-/// vertical middles, Alt+Shift+H / V distribute; Shift+H / V flip; Ctrl+] / Ctrl+[ forward /
-/// backward, ] / [ front / back; Ctrl+G group, Ctrl+Shift+G ungroup; Ctrl+D duplicate;
-/// Ctrl+Alt+U / I / X union / intersect / exclude, Ctrl+Alt+M mask, Ctrl+E flatten,
-/// Ctrl+Shift+O outline stroke.
+/// The editing command of a key (align, distribute, flip, order, group, duplicate,
+/// booleans, mask, flatten, outline stroke, components), from the command registry.
+/// Delete is a canvas key (it also removes a selected guide), not looked up here.
 pub fn edit_command(key: KeyIn, mods: Mods) -> Option<EditCmd> {
-    let KeyIn::Char(c) = key else { return None };
-    Some(match (c, mods.ctrl, mods.shift, mods.alt) {
-        ('a', false, false, true) => EditCmd::Align(AlignMode::Left),
-        ('d', false, false, true) => EditCmd::Align(AlignMode::Right),
-        ('w', false, false, true) => EditCmd::Align(AlignMode::Top),
-        ('s', false, false, true) => EditCmd::Align(AlignMode::Bottom),
-        ('h', false, false, true) => EditCmd::Align(AlignMode::HCenter),
-        ('v', false, false, true) => EditCmd::Align(AlignMode::VMiddle),
-        ('h', false, true, true) => EditCmd::Distribute(Axis::Horizontal),
-        ('v', false, true, true) => EditCmd::Distribute(Axis::Vertical),
-        ('h', false, true, false) => EditCmd::Flip(Axis::Horizontal),
-        ('v', false, true, false) => EditCmd::Flip(Axis::Vertical),
-        (']', true, false, false) => EditCmd::Order(ZOrder::Forward),
-        ('[', true, false, false) => EditCmd::Order(ZOrder::Backward),
-        (']', false, false, false) => EditCmd::Order(ZOrder::Front),
-        ('[', false, false, false) => EditCmd::Order(ZOrder::Back),
-        ('g', true, false, false) => EditCmd::Group,
-        ('g', true, true, false) => EditCmd::Ungroup,
-        ('d', true, false, false) => EditCmd::Duplicate,
-        ('u', true, false, true) => EditCmd::Boolean(BoolOp::Union),
-        ('i', true, false, true) => EditCmd::Boolean(BoolOp::Intersect),
-        ('x', true, false, true) => EditCmd::Boolean(BoolOp::Exclude),
-        ('m', true, false, true) => EditCmd::Mask,
-        ('e', true, false, false) => EditCmd::Flatten,
-        ('o', true, true, false) => EditCmd::OutlineStroke,
-        ('k', true, false, true) => EditCmd::CreateComponent,
-        ('b', true, false, true) => EditCmd::Detach,
-        _ => return None,
-    })
+    match crate::commands::for_key(key, mods)?.action {
+        crate::ui::Action::Edit(EditCmd::Delete) => None,
+        crate::ui::Action::Edit(c) => Some(c),
+        _ => None,
+    }
 }
 
 /// View settings from the View menu and its shortcuts; kept for the session only.
@@ -217,11 +177,13 @@ pub struct ViewOpts {
     pub grids: bool,
     pub snap_objects: bool,
     pub snap_pixels: bool,
+    /// Colour-blindness preview of the canvas.
+    pub colour_vision: Option<rf_render::ColourVision>,
 }
 
 impl Default for ViewOpts {
     fn default() -> Self {
-        ViewOpts { rulers: true, guides: true, grids: true, snap_objects: true, snap_pixels: true }
+        ViewOpts { rulers: true, guides: true, grids: true, snap_objects: true, snap_pixels: true, colour_vision: None }
     }
 }
 
@@ -232,18 +194,10 @@ pub enum ViewToggle {
     LayoutGrids,
     SnapObjects,
     SnapPixels,
+    /// That colour-blindness preview, or none when it is already on.
+    ColourVision(rf_render::ColourVision),
 }
 
-/// Shift+R rulers, Ctrl+; guides, Ctrl+' layout grids.
-pub fn view_toggle(key: KeyIn, mods: Mods) -> Option<ViewToggle> {
-    let KeyIn::Char(c) = key else { return None };
-    match (c, mods.ctrl, mods.shift, mods.alt) {
-        ('r', false, true, false) => Some(ViewToggle::Rulers),
-        (';', true, false, false) => Some(ViewToggle::Guides),
-        ('\'', true, false, false) => Some(ViewToggle::LayoutGrids),
-        _ => None,
-    }
-}
 
 /// What a label on the canvas measures (its colour).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +210,8 @@ pub enum LabelKind {
     Guide,
     /// A flow's starting point (wave 6, Prototype tab).
     Flow,
+    /// A section's name, drawn as plain text with its bottom-left corner at the label's point.
+    Section,
 }
 
 /// A number drawn on the canvas next to the overlay (by the UI painter, so it stays crisp).
@@ -316,10 +272,18 @@ enum Press {
     Draw(ShapeKind),
     /// Frame tool: an artboard, or a nested frame inside one.
     Frame,
+    /// Section tool: a section on the page.
+    Section,
     /// Text tool: a click makes an auto-width box, a drag sets the wrap width.
     Text,
     /// A new guide out of a ruler (`index` None) or an existing guide being dragged.
     Guide { axis: GuideAxis, index: Option<usize> },
+    /// An auto-layout frame's padding or gap handle (`input/spacing.rs`), from `value`.
+    Spacing { frame: NodeId, which: spacing::Spacing, value: f64 },
+    /// Turning the selection about `centre`; `initial` is its rotation at the press, degrees.
+    Rotate { centre: Point, initial: f64 },
+    /// Moving the rotation origin handle.
+    Origin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -367,6 +331,8 @@ pub struct Input {
     pub inspect: bool,
     /// Inspect mode: the layer under the pointer.
     hover: Option<NodeId>,
+    /// The rotation origin handle, while it is shown (`input/rotate.rs`).
+    origin: Option<rotate::Origin>,
     /// The Prototype tab is shown: connections on the canvas (`input/prototype.rs`).
     pub prototype: bool,
     proto: prototype::ProtoState,
@@ -397,6 +363,7 @@ impl Input {
             text: text_input::CanvasText::default(),
             inspect: false,
             hover: None,
+            origin: None,
             prototype: false,
             proto: prototype::ProtoState::default(),
         }
@@ -411,6 +378,7 @@ impl Input {
             ViewToggle::LayoutGrids => o.grids = !o.grids,
             ViewToggle::SnapObjects => o.snap_objects = !o.snap_objects,
             ViewToggle::SnapPixels => o.snap_pixels = !o.snap_pixels,
+            ViewToggle::ColourVision(k) => o.colour_vision = (o.colour_vision != Some(k)).then_some(k),
         }
         if !o.guides {
             self.guide_sel = None;
@@ -451,6 +419,7 @@ impl Input {
         let size = match press {
             Press::Guide { axis, .. } => return Some(format!("Guide {}", length_text(self.guide_pos(axis)))),
             Press::Move { .. } | Press::Resize(_) => self.editor.selection_bounds()?.size(),
+            Press::Rotate { .. } | Press::Origin => return self.notice.clone(),
             _ => Rect::from_points(self.world(start), at).size(),
         };
         Some(format!("X {:.0}  Y {:.0}   {:.0} × {:.0}", at.x, at.y, size.width, size.height))
@@ -488,6 +457,10 @@ impl Input {
                 o.guides.push(GuideMark { axis: g.axis, position: g.position, active: sel == Some(i) });
             }
         }
+        o.origin = match self.gesture {
+            Gesture::Left { press: Press::Rotate { centre, .. }, dragging: true, .. } => Some(centre),
+            _ => self.origin_handle(),
+        };
         if self.opts.grids {
             o.grids = self.layout_grids();
         }
@@ -497,7 +470,7 @@ impl Input {
                 Press::Marquee => o.marquee = Some(rect),
                 // Exactly the box pointer_up will create.
                 Press::Draw(ShapeKind::Ellipse) => o.draft = Some(Draft::Ellipse(self.draw_rect(start, self.cursor))),
-                Press::Draw(ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star) | Press::Frame => {
+                Press::Draw(ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star) | Press::Frame | Press::Section => {
                     o.draft = Some(Draft::Rectangle(self.draw_rect(start, self.cursor)));
                 }
                 Press::Text => o.draft = Some(Draft::Rectangle(self.text_rect(start, self.cursor))),
@@ -514,6 +487,9 @@ impl Input {
                         labels.push(Label { at: g.line.midpoint(), text: length_text(g.value), kind: LabelKind::Gap });
                     }
                 }
+                // Drawn by `spacing_marks`.
+                Press::Spacing { .. } => {}
+                Press::Rotate { .. } | Press::Origin => {}
                 Press::Guide { axis, .. } => {
                     let position = self.guide_pos(axis);
                     o.guides.push(GuideMark { axis, position, active: true });
@@ -527,7 +503,7 @@ impl Input {
                 }
             }
             let line_angle = press == Press::Draw(ShapeKind::Line) && self.mods.shift;
-            if matches!(press, Press::Draw(_) | Press::Frame | Press::Text) && !line_angle {
+            if matches!(press, Press::Draw(_) | Press::Frame | Press::Section | Press::Text) && !line_angle {
                 o.snap_lines = self.snap_point(self.world(self.cursor)).1.lines;
             }
         }
@@ -538,6 +514,8 @@ impl Input {
         if self.inspect {
             self.inspect_marks(&mut o, &mut labels);
         }
+        self.spacing_marks(&mut o, &mut labels);
+        self.section_labels(&mut labels);
         if self.prototype && !self.inspect {
             o.proto = Some(self.proto_marks(&mut labels));
         }
@@ -549,6 +527,17 @@ impl Input {
             o.vector = Some(v);
         }
         (o, labels)
+    }
+
+    /// The name of every section of the page, above its top-left corner.
+    fn section_labels(&self, labels: &mut Vec<Label>) {
+        let doc = self.editor.doc();
+        for &id in doc.children(self.editor.current_page()) {
+            let Some(n) = doc.get(id).filter(|n| n.kind == rf_model::NodeKind::Section && n.visible) else { continue };
+            if let Some(b) = world_bounds(doc, id) {
+                labels.push(Label { at: b.origin(), text: n.name.clone(), kind: LabelKind::Section });
+            }
+        }
     }
 
     /// Alt held (always in Inspect mode) over another node (or the selection's parent
@@ -570,22 +559,28 @@ impl Input {
         other.and_then(|id| node_bounds(doc, id)).map_or_else(Vec::new, |b| snap::measure(sel, b))
     }
 
-    /// Layout grids of the visible frames that have one, over their world bounds.
+    /// Layout grids of the visible frames that have any, over their world bounds.
     fn layout_grids(&self) -> Vec<rf_render::GridMark> {
         let doc = self.editor.doc();
         let visible = self.visible_world();
-        rf_scene::draw_order_in(doc, self.editor.current_page())
-            .into_iter()
-            .filter_map(|id| {
-                let g = doc.get(id)?.layout_grid?;
-                let frame = world_bounds(doc, id)?;
-                if visible.is_some_and(|v| v.intersect(frame).area() <= 0.0) {
-                    return None;
-                }
+        let mut out = Vec::new();
+        for id in rf_scene::draw_order_in(doc, self.editor.current_page()) {
+            let Some(n) = doc.get(id).filter(|n| !n.layout_grids.is_empty()) else { continue };
+            let Some(frame) = world_bounds(doc, id) else { continue };
+            if visible.is_some_and(|v| v.intersect(frame).area() <= 0.0) {
+                continue;
+            }
+            for g in &n.layout_grids {
                 let c = g.color;
-                Some(rf_render::GridMark { frame, cell: g.cell, color: vello::peniko::Color::new([c.r, c.g, c.b, c.a]) })
-            })
-            .collect()
+                let shape = match g.kind {
+                    rf_model::GridKind::Cells => rf_render::GridShape::Cells(g.cell),
+                    rf_model::GridKind::Columns => rf_render::GridShape::Columns(g.tracks(frame.x0, frame.width())),
+                    rf_model::GridKind::Rows => rf_render::GridShape::Rows(g.tracks(frame.y0, frame.height())),
+                };
+                out.push(rf_render::GridMark { frame, shape, color: vello::peniko::Color::new([c.r, c.g, c.b, c.a]) });
+            }
+        }
+        out
     }
 
     /// Ruler zero: the top-left corner of the artboard holding the whole selection when
@@ -625,10 +620,10 @@ impl Input {
                 t.add_guide(*g);
             }
         }
-        // The layout grid of the frame the drag happens in.
-        if let (true, Some(g)) = (self.opts.grids, doc.get(parent).and_then(|n| n.layout_grid)) {
-            if let Some(frame) = world_bounds(doc, parent) {
-                t.add_grid(frame, g.cell);
+        // The layout grids of the frame the drag happens in.
+        if let (true, Some(n), Some(frame)) = (self.opts.grids, doc.get(parent), world_bounds(doc, parent)) {
+            for g in &n.layout_grids {
+                t.add_grid(frame, g);
             }
         }
         t
@@ -925,9 +920,20 @@ impl Input {
         }
     }
 
+    /// Every layer under `screen`, front-most first (hidden and locked ones left out).
+    pub fn layers_at(&mut self, screen: Point) -> Vec<NodeId> {
+        self.end_text_edit();
+        rf_scene::hit_all_in(self.editor.doc(), self.editor.current_page(), self.world(screen), self.px_to_world(HIT_PX))
+    }
+
     /// Last cursor position, logical pixels.
     pub fn cursor(&self) -> Point {
         self.cursor
+    }
+
+    /// A canvas gesture (a drag, a marquee, a pan) is in progress.
+    pub fn gesture_active(&self) -> bool {
+        self.gesture != Gesture::Idle
     }
 
     fn world(&self, screen: Point) -> Point {
@@ -971,6 +977,7 @@ impl Input {
         let press = match tool {
             None => Press::Guide { axis: self.ruler_axis(screen).unwrap_or(GuideAxis::X), index: None },
             Some(Tool::Frame) => Press::Frame,
+            Some(Tool::Section) => Press::Section,
             Some(Tool::Rectangle) => Press::Draw(ShapeKind::Rectangle),
             Some(Tool::Ellipse) => Press::Draw(ShapeKind::Ellipse),
             Some(Tool::Polygon) => Press::Draw(ShapeKind::Polygon),
@@ -980,7 +987,7 @@ impl Input {
             // The pen's presses are taken by `vector_down`.
             Some(Tool::Select | Tool::Pen) => self.select_press(world, mods),
         };
-        if matches!(press, Press::Draw(_) | Press::Frame | Press::Text) {
+        if matches!(press, Press::Draw(_) | Press::Frame | Press::Section | Press::Text) {
             // A new shape goes into the artboard under its press point, else the top level.
             let (doc, page) = (self.editor.doc(), self.editor.current_page());
             let parent = snap::artboard_at_in(doc, page, world).unwrap_or(page);
@@ -991,6 +998,9 @@ impl Input {
     }
 
     fn select_press(&mut self, world: Point, mods: Mods) -> Press {
+        if self.over_origin(world) {
+            return Press::Origin;
+        }
         let handle = self
             .editor
             .selection_bounds()
@@ -998,8 +1008,14 @@ impl Input {
         if let Some(h) = handle {
             return Press::Resize(h);
         }
+        if let Some((frame, which, value)) = self.spacing_at(world) {
+            return Press::Spacing { frame, which, value };
+        }
         if let Some(i) = self.guide_at(world) {
             return Press::Guide { axis: self.editor.guides()[i].axis, index: Some(i) };
+        }
+        if let Some(b) = self.rotate_zone(world) {
+            return Press::Rotate { centre: self.rotation_centre(b), initial: self.selection_angle() };
         }
         match self.target(world, mods.ctrl) {
             Some(id) if self.editor.selection().contains(&id) => Press::Move { reclick: true },
@@ -1058,6 +1074,8 @@ impl Input {
                         Press::Move { .. } if mods.alt || self.mods.alt => self.editor.begin_move_duplicate(),
                         Press::Move { .. } => self.editor.begin_move(),
                         Press::Resize(h) => self.editor.begin_resize(h),
+                        Press::Spacing { .. } => self.editor.begin_paint_edit(),
+                        Press::Rotate { centre, .. } => self.editor.begin_rotate(centre),
                         _ => {}
                     }
                     if matches!(press, Press::Move { .. } | Press::Resize(_)) && self.editor.is_dragging() {
@@ -1070,6 +1088,15 @@ impl Input {
                 }
                 if matches!(press, Press::Resize(_)) {
                     text::fit_heights(&mut self.editor);
+                }
+                if let Press::Spacing { frame, which, value } = press {
+                    self.spacing_drag(frame, which, value, start, screen);
+                }
+                if let Press::Rotate { centre, initial } = press {
+                    self.rotate_drag(centre, initial, self.world(start), self.world(screen));
+                }
+                if press == Press::Origin {
+                    self.set_origin(self.world(screen));
                 }
                 true
             }
@@ -1103,6 +1130,8 @@ impl Input {
                     (Press::Move { .. }, true) if self.mods.ctrl => self.editor.end_drag_free_at(b),
                     (Press::Move { .. }, true) => self.editor.end_drag_at(b),
                     (Press::Resize(_), true) => self.editor.end_drag(),
+                    (Press::Rotate { centre, .. }, true) => self.end_rotate(centre),
+                    (Press::Spacing { .. }, true) => self.editor.end_paint_edit(),
                     (Press::Move { reclick: true }, false) => self.select_at(a, mods),
                     // Ctrl: any depth; otherwise the children of the entered container.
                     (Press::Marquee, true) if mods.ctrl => self.editor.select_in_rect(Rect::from_points(a, b), mods.shift),
@@ -1122,6 +1151,10 @@ impl Input {
                     }
                     (Press::Frame, true) => {
                         self.editor.add_frame(self.draw_rect(start, screen));
+                        self.tool = Tool::Select;
+                    }
+                    (Press::Section, true) => {
+                        self.editor.add_section(self.draw_rect(start, screen));
                         self.tool = Tool::Select;
                     }
                     (Press::Guide { axis, index }, _) => self.finish_guide(axis, index, dragging, screen),
@@ -1260,6 +1293,7 @@ impl Input {
             EditCmd::Mask => self.notice = ed.toggle_mask_selection().err().map(|e| e.to_string()),
             EditCmd::Flatten => self.notice = ed.flatten_selection().err().map(|e| e.to_string()),
             EditCmd::OutlineStroke => self.notice = ed.outline_stroke_selection().err().map(|e| e.to_string()),
+            EditCmd::RotationOrigin => self.toggle_origin(),
             EditCmd::CreateComponent | EditCmd::Detach | EditCmd::GoToMain | EditCmd::ResetOverrides => self.component_command(cmd),
         }
     }
@@ -1278,6 +1312,10 @@ impl Input {
         self.vector_cancel();
         if self.editor.is_dragging() {
             self.editor.cancel_drag();
+        }
+        if let Gesture::Left { press: Press::Spacing { .. }, dragging: true, .. } = self.gesture {
+            // The values set so far stay, as one undo step.
+            self.editor.end_paint_edit();
         }
         self.gesture = Gesture::Idle;
         self.snap = None;
@@ -1307,20 +1345,6 @@ impl Input {
         if let Some(redraw) = self.vector_key(key, mods) {
             return redraw;
         }
-        if let Some(t) = view_toggle(key, mods) {
-            self.toggle(t);
-            return true;
-        }
-        if let Some(cmd) = edit_command(key, mods) {
-            self.run(cmd);
-            return true;
-        }
-        if key == KeyIn::Char('a') && (mods.ctrl, mods.shift, mods.alt) == (false, true, false) {
-            if self.editor.add_layout_selection().is_none() && !self.editor.selection().is_empty() {
-                self.notice = Some("Auto layout: select one frame, or layers in the same parent".into());
-            }
-            return true;
-        }
         let step = if mods.shift { 10.0 } else { 1.0 };
         match key {
             KeyIn::Escape => {
@@ -1345,19 +1369,50 @@ impl Input {
             KeyIn::Right => self.editor.nudge(Vec2::new(step, 0.0)),
             KeyIn::Up => self.editor.nudge(Vec2::new(0.0, -step)),
             KeyIn::Down => self.editor.nudge(Vec2::new(0.0, step)),
-            KeyIn::Char('z') if mods.ctrl && mods.shift => _ = self.editor.redo(),
-            KeyIn::Char('z') if mods.ctrl => _ = self.editor.undo(),
-            KeyIn::Char('y') if mods.ctrl => _ = self.editor.redo(),
-            KeyIn::Char('a') if mods.ctrl => self.editor.select_all(),
-            KeyIn::PageUp => return self.step_page(-1),
-            KeyIn::PageDown => return self.step_page(1),
-            // F1 (the shortcuts window) is the app's.
-            KeyIn::F1 => return false,
-            KeyIn::Char(_) if mods.ctrl || mods.alt => return false,
-            KeyIn::Char(c) => return self.char_key(c),
+            // Layer opacity: 1 = 10% ... 9 = 90%, 0 = 100%.
+            KeyIn::Char(c @ '0'..='9') if !mods.ctrl && !mods.alt => {
+                let d = c as u32 - '0' as u32;
+                self.editor.set_opacity(if d == 0 { 1.0 } else { d as f32 / 10.0 });
+                return true;
+            }
+            // Everything else is a command of the registry, or nothing.
+            _ => {
+                let Some(cmd) = crate::commands::for_key(key, mods) else { return false };
+                return self.command(&cmd.action).unwrap_or(false);
+            }
         }
         self.sync_page_view();
         true
+    }
+
+    /// Runs a canvas command of the registry (`commands::is_canvas_command`): from a key,
+    /// or MCP's `run_command`. `None` for other commands (the app's); else whether
+    /// something visible changed.
+    pub fn command(&mut self, action: &crate::ui::Action) -> Option<bool> {
+        use crate::palette::PanelAction;
+        use crate::ui::{Action, LayoutEdit, PageCmd};
+        match action {
+            Action::Edit(cmd) => self.run(*cmd),
+            Action::View(t) => self.toggle(*t),
+            Action::Undo => _ = self.editor.undo(),
+            Action::Redo => _ = self.editor.redo(),
+            Action::Panel(PanelAction::SelectAll) => self.editor.select_all(),
+            Action::Page(PageCmd::Prev) => return Some(self.step_page(-1)),
+            Action::Page(PageCmd::Next) => return Some(self.step_page(1)),
+            Action::LayoutEdit(LayoutEdit::Add) => {
+                if self.editor.add_layout_selection().is_none() && !self.editor.selection().is_empty() {
+                    self.notice = Some("Auto layout: select one frame, or layers in the same parent".into());
+                }
+            }
+            Action::Tool(t) => {
+                if self.gesture == Gesture::Idle {
+                    self.tool = *t;
+                }
+            }
+            _ => return None,
+        }
+        self.sync_page_view();
+        Some(true)
     }
 
     /// Shows page `page` (see `Editor::set_current_page`) with the view it had when it was
@@ -1401,29 +1456,6 @@ impl Input {
     pub fn reset_page_views(&mut self) {
         self.views.clear();
         self.view_page = self.editor.current_page();
-    }
-
-    fn char_key(&mut self, c: char) -> bool {
-        let tool = match c {
-            'v' => Tool::Select,
-            'f' => Tool::Frame,
-            'r' => Tool::Rectangle,
-            'o' => Tool::Ellipse,
-            'l' => Tool::Line,
-            't' => Tool::Text,
-            'p' => Tool::Pen,
-            '0'..='9' => {
-                // Layer opacity: 1 = 10% ... 9 = 90%, 0 = 100%.
-                let d = c as u32 - '0' as u32;
-                self.editor.set_opacity(if d == 0 { 1.0 } else { d as f32 / 10.0 });
-                return true;
-            }
-            _ => return false,
-        };
-        if self.gesture == Gesture::Idle {
-            self.tool = tool;
-        }
-        true
     }
 
     /// `delta` in logical pixels; with Ctrl it zooms about the cursor instead of panning.

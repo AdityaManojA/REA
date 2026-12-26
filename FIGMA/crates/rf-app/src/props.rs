@@ -8,7 +8,8 @@
 //! - Text styles (font size, alignment, family, weight, italic, line height, spacing, case,
 //!   decoration, vertical alignment, auto-resize mode) run inside a text-edit session (one
 //!   undo step per change unless a typing session is already open).
-//! - Corner radii, polygon/star counts and star ratio run in the property-edit session too.
+//! - Corner radii, polygon/star counts, star ratio and ellipse arcs run in the property-edit
+//!   session too.
 
 use kurbo::{Rect, Vec2};
 use rf_editor::{Editor, Handle};
@@ -39,6 +40,17 @@ pub enum Value<T> {
     None,
     Same(T),
     Mixed,
+}
+
+impl<T> Value<T> {
+    /// `f` applied to a `Same` value.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Value<U> {
+        match self {
+            Value::None => Value::None,
+            Value::Same(v) => Value::Same(f(v)),
+            Value::Mixed => Value::Mixed,
+        }
+    }
 }
 
 /// `Same` when every item is equal, `Mixed` when two differ, `None` when there are none.
@@ -74,6 +86,10 @@ pub struct Summary {
     pub point_count: Value<u32>,
     /// Inner-radius ratio over stars only.
     pub star_ratio: Value<f64>,
+    /// Arc start and sweep (degrees) and inner-radius ratio, over ellipses only.
+    pub arc_start: Value<f64>,
+    pub arc_sweep: Value<f64>,
+    pub arc_ratio: Value<f64>,
     /// The node and what its text section shows when exactly one text node is selected.
     pub text: Option<(NodeId, text::TextView)>,
 }
@@ -122,6 +138,9 @@ pub fn summarize(ed: &Editor) -> Option<Summary> {
             NodeProps::Star { inner_ratio, .. } => Some(inner_ratio),
             _ => None,
         })),
+        arc_start: common(nodes.iter().filter_map(|n| rf_model::ellipse_arc(&n.props)).map(|a| a.0)),
+        arc_sweep: common(nodes.iter().filter_map(|n| rf_model::ellipse_arc(&n.props)).map(|a| a.1)),
+        arc_ratio: common(nodes.iter().filter_map(|n| rf_model::ellipse_arc(&n.props)).map(|a| a.2)),
         text: match nodes[..] {
             [n] => text::text_view(ed, n.id).map(|v| (n.id, v)),
             _ => None,
@@ -146,10 +165,15 @@ pub enum PaintEdit {
     PointCount(u32),
     /// Inner-radius ratio of the stars in the selection.
     StarRatio(f64),
+    /// Arc start, sweep (degrees) or inner-radius ratio of the ellipses in the selection;
+    /// `None` keeps that value.
+    EllipseArc(Option<f64>, Option<f64>, Option<f64>),
     /// Degrees, absolute, each node about its own centre.
     Rotation(f64),
     /// A page's background colour (shown with nothing selected).
     PageBackground(NodeId, Color),
+    /// The colour adjustments of fill `.0` (an image paint) of the selection.
+    ImageAdjust(usize, rf_model::ImageAdjust),
 }
 
 /// A text-style change for the single selected text node.
@@ -430,8 +454,20 @@ fn apply_paint(ed: &mut Editor, edit: PaintEdit) {
         PaintEdit::Radii(r) => ed.set_corner_radii(r),
         PaintEdit::PointCount(n) => ed.set_point_count(n),
         PaintEdit::StarRatio(r) => ed.set_star_ratio(r),
+        PaintEdit::EllipseArc(start, sweep, ratio) => ed.set_ellipse_arc(start, sweep, ratio),
         PaintEdit::Rotation(d) => ed.set_rotation(d),
         PaintEdit::PageBackground(page, c) => _ = ed.set_page_background(page, c),
+        PaintEdit::ImageAdjust(index, adjust) => {
+            if adjust.is_valid() {
+                ed.edit_fills(|fills| {
+                    let mut f = fills.to_vec();
+                    if let Some(ip) = f.get(index).and_then(|p| p.image().cloned()) {
+                        f[index] = f[index].with_base(rf_model::Paint::Image(rf_model::ImagePaint { adjust, ..ip }));
+                    }
+                    f
+                });
+            }
+        }
     }
 }
 
@@ -633,6 +669,24 @@ mod tests {
         let b = ed.selection_bounds().unwrap();
         assert!((b.x0 - 10.0).abs() < 1e-9 && (b.y1 - 30.0).abs() < 1e-9, "{b:?}");
         assert_eq!(ed.doc().get(a).unwrap().transform, Affine::translate((10.0, 10.0)));
+    }
+
+    #[test]
+    fn image_adjust_drag_is_one_step_and_ignores_other_fills() {
+        let (mut ed, a, _) = setup();
+        let img = rf_model::ImagePaint::new(rf_model::ImageId::of(b"x"), rf_model::ImageScaleMode::Fill);
+        let fills = vec![Paint::Solid(rgb(1.0, 0.0, 0.0)), Paint::Image(img)];
+        ed.edit_fills(|_| fills.clone());
+        let mut p = Props::default();
+        for v in [0.1, 0.3, 0.5] {
+            p.set_paint(&mut ed, PaintEdit::ImageAdjust(1, rf_model::ImageAdjust { exposure: v, ..Default::default() }), true);
+        }
+        p.set_paint(&mut ed, PaintEdit::ImageAdjust(0, rf_model::ImageAdjust { exposure: 1.0, ..Default::default() }), true);
+        p.end(&mut ed);
+        let fills = &ed.doc().get(a).unwrap().fills;
+        assert_eq!(fills[1].image().unwrap().adjust.exposure, 0.5);
+        assert_eq!(fills[0], Paint::Solid(rgb(1.0, 0.0, 0.0)));
+        assert_eq!(undo_depth(&mut ed), 2, "set the fills, then one adjust drag");
     }
 
     #[test]

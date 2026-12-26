@@ -636,11 +636,13 @@ fn command_keys_map_without_collisions() {
     assert_eq!(app_command(c('x'), CTRL), Some(AppCommand::Cut));
     assert_eq!(app_command(c('v'), CTRL), Some(AppCommand::Paste));
     assert_eq!(app_command(c('v'), m(true, true, false)), Some(AppCommand::PasteInPlace));
-    assert_eq!(app_command(c('0'), CTRL), Some(AppCommand::Zoom100));
-    assert_eq!(app_command(c('1'), CTRL), Some(AppCommand::ZoomFit));
-    assert_eq!(app_command(c('='), CTRL), Some(AppCommand::ZoomIn));
-    assert_eq!(app_command(c('+'), m(true, true, false)), Some(AppCommand::ZoomIn));
-    assert_eq!(app_command(c('-'), CTRL), Some(AppCommand::ZoomOut));
+    use crate::ui::Action;
+    let zoom = |k, mods| crate::commands::app_key(k, mods);
+    assert_eq!(zoom(c('0'), CTRL), Some(Action::Zoom100));
+    assert_eq!(zoom(c('1'), CTRL), Some(Action::Fit));
+    assert_eq!(zoom(c('='), CTRL), Some(Action::ZoomIn));
+    assert_eq!(zoom(c('+'), m(true, true, false)), Some(Action::ZoomIn));
+    assert_eq!(zoom(c('-'), CTRL), Some(Action::ZoomOut));
     assert_eq!(app_command(c('v'), NONE), None);
     assert_eq!(app_command(c('1'), NONE), None, "digits set layer opacity");
     assert_eq!(edit_command(c('a'), ALT), Some(EditCmd::Align(rf_editor::AlignMode::Left)));
@@ -667,3 +669,55 @@ mod snapping;
 mod structure;
 /// Auto layout on the canvas: Shift+A, drag to reorder, Ctrl-drop.
 mod layout;
+
+#[test]
+fn dragging_from_outside_a_corner_rotates_about_the_centre_in_one_step() {
+    let (mut i, a, _) = setup();
+    i.editor.select_ids(&[a], false);
+    // The square is 100..150; its centre (125,125). From outside the bottom-right corner to
+    // outside the bottom-left one is a quarter turn clockwise.
+    drag(&mut i, (160.0, 160.0), (90.0, 160.0), NONE);
+    let turn = |i: &Input| {
+        let c = i.editor.doc().get(a).unwrap().transform.as_coeffs();
+        c[1].atan2(c[0]).to_degrees()
+    };
+    assert!((turn(&i) - 90.0).abs() < 1e-6, "{}", turn(&i));
+    let b = world_bounds(i.editor.doc(), a).unwrap();
+    assert!((b.center() - Point::new(125.0, 125.0)).hypot() < 1e-6, "{b:?}");
+    i.key(KeyIn::Char('z'), CTRL);
+    assert!(turn(&i).abs() < 1e-9 && !i.editor.can_undo());
+    // Shift snaps to 15 degree steps.
+    drag(&mut i, (160.0, 160.0), (150.0, 172.0), SHIFT);
+    assert!((turn(&i) - 15.0).abs() < 1e-6, "{}", turn(&i));
+}
+
+#[test]
+fn the_origin_handle_moves_the_centre_of_rotation_until_the_selection_changes() {
+    let (mut i, a, b) = setup();
+    i.editor.select_ids(&[a], false);
+    assert_eq!(i.origin_handle(), None);
+    i.key(KeyIn::Char('o'), SHIFT);
+    assert_eq!(i.origin_handle(), Some(Point::new(125.0, 125.0)));
+    // Drag it to the top-left corner, then turn half way round that corner.
+    drag(&mut i, (125.0, 125.0), (100.0, 100.0), NONE);
+    assert_eq!(i.origin_handle(), Some(Point::new(100.0, 100.0)));
+    assert!(!i.editor.can_undo(), "moving the origin is not an edit");
+    drag(&mut i, (160.0, 160.0), (40.0, 40.0), NONE);
+    let r = world_bounds(i.editor.doc(), a).unwrap();
+    assert!((r.x1 - 100.0).abs() < 1e-6 && (r.y1 - 100.0).abs() < 1e-6, "{r:?}");
+    let kept = i.origin_handle().unwrap();
+    assert!((kept - Point::new(100.0, 100.0)).hypot() < 1e-6, "{kept:?}");
+    i.editor.select_ids(&[b], false);
+    assert_eq!(i.origin_handle(), None);
+}
+
+#[test]
+fn every_layer_under_the_pointer_is_listed_front_first() {
+    let (mut i, a, b) = setup();
+    assert_eq!(i.layers_at((120.0, 120.0).into()), [a]);
+    // b moved over a: both, b (drawn later) first.
+    i.editor.select_ids(&[b], false);
+    i.editor.nudge(Vec2::new(-190.0, 0.0));
+    assert_eq!(i.layers_at((120.0, 120.0).into()), [b, a]);
+    assert!(i.layers_at((10.0, 10.0).into()).is_empty());
+}

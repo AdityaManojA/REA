@@ -15,50 +15,91 @@ mod assistant_panel;
 #[cfg(test)]
 mod appearance_stroke_tests;
 mod canvas;
+mod colour_space;
+mod contrast;
 mod effects;
 mod clip;
+#[cfg(not(target_arch = "wasm32"))]
+mod collab_app;
+/// The browser has no local network sessions (see `collab_web.rs`).
+#[cfg(target_arch = "wasm32")]
+#[path = "collab_web.rs"]
+mod collab_app;
+mod commands;
 mod export;
 mod files;
+mod icons;
 mod import;
+mod import_figma;
 mod inspect;
 mod io_app;
 mod find;
 mod input;
 mod layers;
+#[cfg(test)]
+mod large_file_tests;
+mod libraries;
 mod mcp_server;
 mod palette;
 mod present;
+#[cfg(not(target_arch = "wasm32"))]
+mod print;
 mod props;
+mod recovery;
+mod rename;
+mod record_app;
 mod snapshots;
+mod spell;
 mod rulers;
+mod select_menu;
+mod settings;
+mod scripts_panel;
 mod shortcuts;
 mod text;
 mod ui;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+/// `std::time` on the desktop; the browser's clock in WebAssembly, where std's panics.
+mod time {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use std::time::*;
+    #[cfg(target_arch = "wasm32")]
+    pub use web_time::*;
+}
 
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use crate::time::{Duration, Instant};
 
 use canvas::{canvas_gets, Routed};
 use files::Unsaved;
-use input::{app_command, file_action, AppCommand, Button, FileAction, Input, KeyIn, Mods};
+use input::{AppCommand, Button, FileAction, Input, KeyIn, Mods};
 use kurbo::{Point, Rect, Vec2};
 use props::Props;
 use rf_editor::Editor;
-use rf_render::{build_overlay, build_page_scene, demo_document, page_background, BackendChoice, Renderer};
+use rf_render::{build_overlay, build_visible_scene, demo_document, page_background, BackendChoice, Renderer};
 use rf_scene::Viewport;
 use ui::{Action, Gui};
 use vello::Scene;
 use winit::application::ApplicationHandler;
+#[cfg(not(target_arch = "wasm32"))]
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::event_loop::EventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Icon, Window, WindowId};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::window::Icon;
+use winit::window::{Window, WindowId};
 
+#[cfg(not(target_arch = "wasm32"))]
 const USAGE: &str = "usage: rf [--backend auto|vulkan|dx12|gl] [FILE.rf]";
 /// Window and taskbar icon: 64x64 RGBA made by `assets/icon/make_icon.py`.
+#[cfg(not(target_arch = "wasm32"))]
 const ICON_RGBA: &[u8] = include_bytes!("../../../assets/icon/rf-64.rgba");
 /// Canvas area before the first UI frame has measured it (only its origin matters).
 const NO_PANELS: Rect = Rect::new(0.0, 0.0, 1200.0, 800.0);
@@ -92,6 +133,10 @@ struct App {
     /// When the last automatic version snapshot was due (see `snapshots::auto_due`).
     last_auto: Instant,
     clipboard: clip::Clipboard,
+    /// Auto-save for crash recovery; does nothing until `main` opens it.
+    recovery: recovery::Recovery,
+    /// Theme and panel widths; saved nowhere until `main` loads them.
+    settings: settings::Settings,
     /// Files dropped on the window, imported together after the event batch.
     dropped: Vec<PathBuf>,
     /// Assistant access (the live MCP server); off until the user turns it on.
@@ -102,6 +147,10 @@ struct App {
     proxy: Option<EventLoopProxy<mcp_server::UserEvent>>,
     /// The prototype presenter, while it is open (it replaces the canvas and panels).
     present: Option<present::Presenter>,
+    /// Linked library files (wave 11), checked for changes now and then.
+    libraries: libraries::Libraries,
+    /// The shared session on the local network, while there is one (wave 13).
+    collab: collab_app::Collab,
 }
 
 /// The editor on the demo document, measuring text with rf-render (for the settle pass).
@@ -134,16 +183,22 @@ impl App {
             path: None,
             dialog_shown: false,
             clipboard: clip::Clipboard::new(),
+            recovery: recovery::Recovery::default(),
+            settings: settings::Settings::default(),
             dropped: Vec::new(),
             assistant: mcp_server::Assistant::default(),
             chat: assistant_panel::Chat::new(App::chat_wake(None)),
             proxy: None,
             present: None,
+            libraries: libraries::Libraries::default(),
+            collab: collab_app::Collab::default(),
         }
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, msg: String) {
         rlog!("rf: failing: {msg}");
+        #[cfg(target_arch = "wasm32")]
+        web::show_message(&format!("rf stopped: {msg}"));
         self.error = Some(msg);
         event_loop.exit();
     }
@@ -155,7 +210,7 @@ impl App {
     }
 
     fn mods(&self) -> Mods {
-        Mods { shift: self.modifiers.shift_key(), ctrl: self.modifiers.control_key(), alt: self.modifiers.alt_key() }
+        Mods { shift: self.modifiers.shift_key(), ctrl: command_key(self.modifiers), alt: self.modifiers.alt_key() }
     }
 
     /// The window as a dialog parent. Every dialog goes through here so `after_dialogs` knows.
@@ -195,9 +250,10 @@ impl App {
                 }
             }
         };
-        match rf_io::save_document(self.input.editor.doc(), &path) {
+        match files::save_document(self.input.editor.doc(), &path) {
             Ok(()) => {
                 self.input.editor.mark_saved();
+                self.recovery.clear(Instant::now());
                 self.path = Some(path);
                 true
             }
@@ -224,6 +280,9 @@ impl App {
     }
 
     fn install(&mut self, doc: rf_model::Document, path: Option<PathBuf>) {
+        // Another document is not the shared one.
+        self.collab_end();
+        self.recovery.clear(Instant::now());
         self.props = Props::default();
         self.input.editor.replace_document(doc);
         self.input.view = canvas::initial_view(self.canvas);
@@ -246,6 +305,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn export_png(&mut self) {
         let w = self.dialog_parent();
         let page = self.input.editor.current_page();
@@ -343,7 +403,7 @@ impl App {
             Action::Paint { edit, dragging } => self.props.set_paint(ed, edit, dragging),
             Action::View(t) => self.input.toggle(t),
             Action::Panel(a) => return self.panel(a),
-            Action::SetGrid { id, grid } => _ = ed.set_layout_grid(id, grid),
+            Action::SetGrids { id, grids } => _ = ed.set_layout_grids(id, grids),
             Action::Structure(e) => _ = e.apply(ed),
             Action::LayoutEdit(e) => {
                 let dragging = e.dragging();
@@ -376,7 +436,7 @@ impl App {
         true
     }
 
-    /// Runs a clipboard or zoom command; true when something visible changed.
+    /// Runs a clipboard command; true when something visible changed.
     fn command(&mut self, c: AppCommand) -> bool {
         let view = self.input.view;
         let cursor = self.input.cursor();
@@ -391,10 +451,6 @@ impl App {
             AppCommand::Cut => return clip::copy(&mut self.input, &mut self.clipboard, true),
             AppCommand::Paste => return clip::paste(&mut self.input, &mut self.clipboard, false, place),
             AppCommand::PasteInPlace => return clip::paste(&mut self.input, &mut self.clipboard, true, place),
-            AppCommand::ZoomIn => return self.apply(Action::ZoomIn),
-            AppCommand::ZoomOut => return self.apply(Action::ZoomOut),
-            AppCommand::Zoom100 => return self.apply(Action::Zoom100),
-            AppCommand::ZoomFit => return self.apply(Action::Fit),
         }
         false
     }
@@ -403,6 +459,7 @@ impl App {
         if self.present.is_some() {
             return self.render_present(event_loop);
         }
+        self.poll_libraries();
         let (doc_name, doc_title) = (self.doc_name(), self.window_title());
         let (Some(renderer), Some(gui), Some(window)) = (&mut self.renderer, &mut self.gui, &self.window) else {
             return;
@@ -412,6 +469,9 @@ impl App {
         // An edit the editor refused (inside an instance, a component containing itself).
         if let Some(why) = self.input.editor.take_refusal() {
             self.input.notice = Some(why);
+        }
+        if ui::colour_picker::picking(gui.ctx()) {
+            self.input.notice = Some("Eyedropper: click a colour on the canvas, Esc cancels".into());
         }
         let focus_text = std::mem::take(&mut self.input.focus_text);
         let (overlay, labels) = self.input.overlay_and_labels();
@@ -440,6 +500,7 @@ impl App {
         };
         gui.ime_caret = self.input.text_caret_rect();
         let (frame, repaint) = gui.run(window, &model);
+        self.settings.keep_widths(gui.ctx());
         if frame.canvas.width() > 0.0 && frame.canvas != self.canvas {
             self.input.view = canvas::reanchor(self.input.view, self.canvas, frame.canvas);
             self.canvas = frame.canvas;
@@ -449,11 +510,18 @@ impl App {
         let physical = Viewport { pan: view.pan * self.scale, zoom: view.zoom * self.scale };
         self.scene.reset();
         let (doc, page) = (self.input.editor.doc(), self.input.editor.current_page());
-        build_page_scene(doc, page, &physical, &mut self.scene);
-        build_overlay(&overlay, &physical, &mut self.scene);
-        if let Some(marks) = self.input.text_marks(Instant::now()) {
-            rf_render::build_text_edit_overlay(doc, &marks, &physical, self.scale, &mut self.scene);
+        let size = window.inner_size();
+        let shown = Rect::new(0.0, 0.0, f64::from(size.width), f64::from(size.height));
+        build_visible_scene(doc, page, &physical, shown, &mut self.scene);
+        // The eyedropper reads the frame as drawn, so selection marks stay out of it.
+        let picking = ui::colour_picker::picking(gui.ctx());
+        if !picking {
+            build_overlay(&overlay, &physical, &mut self.scene);
+            if let Some(marks) = self.input.text_marks(Instant::now()) {
+                rf_render::build_text_edit_overlay(doc, &marks, &physical, self.scale, &mut self.scene);
+            }
         }
+        renderer.set_colour_vision(self.input.opts.colour_vision);
         let drawn = renderer.render_with(&self.scene, page_background(doc, page), |t| gui.painter.paint(t.device, t.queue, t.encoder, t.view, t.size));
         if let Err(e) = drawn {
             return self.fail(event_loop, e.to_string());
@@ -461,6 +529,8 @@ impl App {
         let title = doc_title;
         if title != self.title {
             window.set_title(&title);
+            #[cfg(target_arch = "wasm32")]
+            web::set_title(&title);
             self.title = title;
         }
         self.repaint_at = repaint.and_then(|d| Instant::now().checked_add(d));
@@ -478,6 +548,27 @@ impl App {
         if changed || after_dialog || focus_text {
             self.redraw();
         }
+    }
+
+    /// Puts the UI on the window's renderer and shows the window; fails without a renderer.
+    fn attach(&mut self, event_loop: &ActiveEventLoop, window: Arc<Window>, renderer: Result<Renderer, rf_render::RenderError>) {
+        match renderer {
+            Ok(r) => {
+                rlog!("rf: rendering with {}", r.adapter_info());
+                let mut gui = Gui::new(&window, r.device(), r.surface_format());
+                self.settings.publish(gui.ctx());
+                if let Some(p) = &self.proxy {
+                    gui.init_access(event_loop, &window, p.clone());
+                }
+                self.gui = Some(gui);
+                self.renderer = Some(r);
+            }
+            Err(e) => return self.fail(event_loop, e.to_string()),
+        }
+        window.set_visible(true);
+        window.request_redraw();
+        self.window = Some(window);
+        self.offer_recovery();
     }
 
     fn ui_wants(&self) -> canvas::UiWants {
@@ -500,6 +591,7 @@ impl App {
 /// The text field's own actions, which work on the open text session instead of ending it.
 fn is_text_action(action: &Action) -> bool {
     matches!(action, Action::TextBegin(_) | Action::TextContent { .. } | Action::TextCommit | Action::TextStyle { .. } | Action::EndGesture)
+        || matches!(action, Action::Panel(palette::PanelAction::SpellFix { .. } | palette::PanelAction::SpellLearn(_)))
 }
 
 /// Wheel delta in logical pixels. A notched wheel scrolls `LINE_PX` per notch, vertically,
@@ -511,6 +603,27 @@ fn scroll_delta(delta: MouseScrollDelta, scale: f64, shift: bool) -> Vec2 {
         MouseScrollDelta::LineDelta(x, y) => Vec2::new(x as f64, y as f64) * LINE_PX,
         MouseScrollDelta::PixelDelta(p) => Vec2::new(p.x, p.y) / scale,
     }
+}
+
+/// rf's Ctrl: the Control key, and on macOS Command too (where Mac shortcuts are).
+fn command_key(m: ModifiersState) -> bool {
+    m.control_key() || (cfg!(target_os = "macos") && m.super_key())
+}
+
+/// The key a shortcut reads. macOS: Option changes what a letter types (Option+A is "å"), so
+/// with Option held a letter is read as itself (winit already does so with Control or Command).
+#[cfg(target_os = "macos")]
+fn shortcut_key(event: &KeyEvent, alt: bool) -> Key {
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+    match event.key_without_modifiers() {
+        Key::Character(c) if alt && c.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => Key::Character(c),
+        _ => event.logical_key.clone(),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn shortcut_key(event: &KeyEvent, _alt: bool) -> Key {
+    event.logical_key.clone()
 }
 
 /// Maps a winit key to the input state machine's key, if it is one we use.
@@ -537,9 +650,19 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
     /// run them here, on the UI thread.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: mcp_server::UserEvent) {
         let changed = match event {
+            #[cfg(not(target_arch = "wasm32"))]
             mcp_server::UserEvent::Assistant => self.pump_assistant(),
             mcp_server::UserEvent::Chat => self.step_chat(),
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_server::UserEvent::Access(e) => self.gui.as_mut().is_some_and(|g| g.on_access(e)),
+            // Handled in `about_to_wait`, which runs next.
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_server::UserEvent::Collab => false,
+            #[cfg(target_arch = "wasm32")]
+            mcp_server::UserEvent::Web => self.web_done(_event_loop),
         };
+        // The assistant may have edited the document.
+        self.collab.touch();
         if changed {
             self.redraw();
         }
@@ -549,27 +672,47 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         if self.window.is_some() {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let attrs = Window::default_attributes()
             .with_title("rf")
             .with_window_icon(Icon::from_rgba(ICON_RGBA.to_vec(), 64, 64).ok())
-            .with_inner_size(LogicalSize::new(1200.0, 800.0));
+            .with_inner_size(LogicalSize::new(1200.0, 800.0))
+            // Shown once screen-reader support is connected (AccessKit needs that order).
+            .with_visible(false);
+        // Linux: the app id that names rf.desktop, so desktops on Wayland (which ignore the
+        // window icon) show rf's icon and name for the window. X11 gets the same class.
+        #[cfg(target_os = "linux")]
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "rf", "rf");
+        #[cfg(target_arch = "wasm32")]
+        let attrs = web::window_attributes();
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("could not create a window: {e}")),
         };
         rlog!("rf: window created");
         self.scale = window.scale_factor();
-        let size = window.inner_size();
-        match Renderer::new(window.clone(), size.width, size.height, self.backend) {
-            Ok(r) => {
-                rlog!("rf: rendering with {}", r.adapter_info());
-                self.gui = Some(Gui::new(&window, r.device(), r.surface_format()));
-                self.renderer = Some(r);
-            }
-            Err(e) => return self.fail(event_loop, e.to_string()),
+        // The browser opens the GPU asynchronously: `web_done` attaches the renderer.
+        #[cfg(target_arch = "wasm32")]
+        {
+            web::open_renderer(window.clone());
+            self.window = Some(window);
         }
-        window.request_redraw();
-        self.window = Some(window);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let size = window.inner_size();
+            let r = Renderer::new(window.clone(), size.width, size.height, self.backend);
+            self.attach(event_loop, window, r);
+        }
+    }
+
+    /// The system ends rf without a close request (macOS: Quit in the app menu, or logging
+    /// out) when rf itself did not ask to exit: unsaved work is kept as a recovery copy, which
+    /// the next start offers to restore. (The browser keeps no recovery copies.)
+    #[cfg(not(target_arch = "wasm32"))]
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        if !event_loop.exiting() {
+            self.keep_recovery_copy();
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -577,18 +720,28 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             self.after_dialogs();
             self.redraw();
         }
-        match self.repaint_at {
-            Some(t) if t <= Instant::now() => {
-                self.repaint_at = None;
-                self.redraw();
-                event_loop.set_control_flow(ControlFlow::Wait);
-            }
+        let autosave = self.auto_save();
+        let (shared, collab) = self.collab_tick();
+        if shared {
+            self.redraw();
+        }
+        if self.repaint_at.is_some_and(|t| t <= Instant::now()) {
+            self.repaint_at = None;
+            self.redraw();
+        }
+        // An overdue copy still being written is looked at again shortly.
+        let autosave = autosave.map(|t| t.max(Instant::now() + Duration::from_secs(1)));
+        match self.repaint_at.into_iter().chain(autosave).chain(collab).min() {
             Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Input may have changed the document (pointer moves only during a drag).
+        if !matches!(event, WindowEvent::RedrawRequested | WindowEvent::CursorMoved { .. }) || self.input.gesture_active() {
+            self.collab.touch();
+        }
         let ui_repaint = match (&mut self.gui, &self.window) {
             // egui asks to repaint on every redraw: passing that on would never stop drawing.
             _ if matches!(event, WindowEvent::RedrawRequested) => false,
@@ -611,7 +764,16 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             }
             return;
         }
+        if let Some(changed) = self.eyedropper_event(&event) {
+            if changed {
+                self.redraw();
+            }
+            return;
+        }
         let changed = match event {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                self.route(Routed::PointerDown) && self.open_select_menu()
+            }
             WindowEvent::CloseRequested => {
                 if self.confirm_discard() {
                     event_loop.exit();
@@ -650,25 +812,14 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                     }
                     false
                 } else {
-                    match key_in(&event.logical_key) {
+                    match key_in(&shortcut_key(&event, self.modifiers.alt_key())) {
                         Some(k) if pressed && !self.route(Routed::Key(k, self.mods())) => false,
-                        Some(k) if pressed && palette::shortcut(k, self.mods()).is_some() => match palette::shortcut(k, self.mods()) {
-                            Some(a) if !event.repeat => self.apply(Action::Panel(a)),
-                            _ => false,
-                        },
-                        Some(k) if pressed && files::io_shortcut(k, self.mods()).is_some() => {
-                            // One press opens one dialog.
-                            !event.repeat && files::io_shortcut(k, self.mods()).is_some_and(|c| self.run_io(c))
-                        }
-                        Some(k) if pressed => match (file_action(k, self.mods()), app_command(k, self.mods())) {
-                            // Held keys repeat; one press must open one dialog.
-                            (Some(_), _) if event.repeat => false,
-                            (Some(a), _) => {
-                                self.run_file_action(a);
-                                true
-                            }
-                            (None, Some(c)) => self.apply(Action::Command(c)),
-                            (None, None) => self.input.key(k, self.mods()),
+                        // App commands of the registry (dialogs, panels, clipboard, zoom);
+                        // one press opens one dialog. Canvas commands go to the canvas.
+                        Some(k) if pressed => match commands::app_key(k, self.mods()) {
+                            Some(a) if event.repeat && !commands::repeats(&a) => false,
+                            Some(a) => self.apply(a),
+                            None => self.input.key(k, self.mods()),
                         },
                         _ => false,
                     }
@@ -682,12 +833,17 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                 true
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                let right = button == MouseButton::Right;
                 let button = match button {
                     MouseButton::Left => Some(Button::Left),
                     MouseButton::Middle => Some(Button::Middle),
                     _ => None,
                 };
                 let at = self.input.cursor();
+                // A right-click on a misspelt word being edited: spelling suggestions.
+                if right && state == ElementState::Pressed && self.route(Routed::PointerDown) && self.spell_menu(at) {
+                    self.redraw();
+                }
                 match (state, button) {
                     (_, None) => false,
                     (ElementState::Pressed, Some(b)) => {
@@ -702,9 +858,9 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                 self.input.pointer_move(p)
             }
             WindowEvent::MouseWheel { delta, .. } if self.route(Routed::Wheel) => {
-                let shift = self.modifiers.shift_key() && !self.modifiers.control_key();
-                let d = scroll_delta(delta, self.scale, shift);
-                self.input.wheel(d, self.modifiers.control_key())
+                let ctrl = command_key(self.modifiers);
+                let d = scroll_delta(delta, self.scale, self.modifiers.shift_key() && !ctrl);
+                self.input.wheel(d, ctrl)
             }
             WindowEvent::PinchGesture { delta, .. } if self.route(Routed::Wheel) => self.input.pinch(delta),
             WindowEvent::DroppedFile(_) if self.input.inspect => {
@@ -727,12 +883,14 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
 
 /// Command line: the backend and the file to open (the first argument that is not a flag;
 /// this is what a double-clicked `.rf` file passes).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, PartialEq)]
 struct Cli {
     backend: BackendChoice,
     open: Option<PathBuf>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     let mut cli = Cli { backend: BackendChoice::Auto, open: None };
     let mut args = args.into_iter();
@@ -757,6 +915,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     Ok(cli)
 }
 
+/// In the browser the page's script starts the app (`web::start`).
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    web::start();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> ExitCode {
     logging::init();
     logging::install_panic_hook();
@@ -767,7 +932,7 @@ fn main() -> ExitCode {
                 rlog!("rf: {msg}");
             }
             rlog!("{USAGE}");
-            if logging::WINDOWED {
+            if logging::windowed() {
                 logging::show_dialog(&format!("{}{USAGE}", if msg.is_empty() { String::new() } else { format!("{msg}\n\n") }));
             }
             return if msg.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) };
@@ -796,22 +961,34 @@ fn main() -> ExitCode {
                 // Not fatal: the editor starts with its default document.
                 let text = format!("Could not open {}:\n\n{e}", path.display());
                 rlog!("rf: error: {}", text.replace('\n', " "));
-                if logging::WINDOWED {
+                if logging::windowed() {
                     logging::show_dialog(&text);
                 }
             }
         }
     }
+    if let Some(path) = settings::default_path() {
+        app.settings = settings::Settings::load(path);
+    }
+    if let Some(dir) = app_panels::recovery_dir() {
+        app.recovery = recovery::Recovery::open(&dir);
+    }
     if let Err(e) = event_loop.run_app(&mut app) {
+        app.keep_recovery_copy();
         logging::fatal(&format!("The event loop failed: {e}"));
         return ExitCode::FAILURE;
     }
-    match app.error {
+    match app.error.take() {
         Some(e) => {
+            app.keep_recovery_copy();
             logging::fatal(&e);
             ExitCode::FAILURE
         }
-        None => ExitCode::SUCCESS,
+        None => {
+            // The document was saved or given up on in `confirm_discard`.
+            app.recovery.close();
+            ExitCode::SUCCESS
+        }
     }
 }
 
@@ -819,6 +996,14 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn control_is_rfs_ctrl_and_on_macos_command_is_too() {
+        assert!(command_key(ModifiersState::CONTROL));
+        assert!(command_key(ModifiersState::CONTROL | ModifiersState::SHIFT));
+        assert_eq!(command_key(ModifiersState::SUPER), cfg!(target_os = "macos"));
+        assert!(!command_key(ModifiersState::ALT | ModifiersState::SHIFT));
+    }
 
     #[test]
     fn the_editor_measures_text_with_rf_render_also_after_opening_a_file() {
@@ -872,14 +1057,14 @@ mod tests {
     fn zoom_and_clipboard_commands_run_through_the_app() {
         let mut app = App::new(BackendChoice::Auto);
         app.input.view.zoom_about(Point::new(100.0, 100.0), 3.0);
-        assert!(app.apply(Action::Command(AppCommand::Zoom100)));
+        assert!(app.apply(Action::Zoom100));
         assert!((app.input.view.zoom - 1.0).abs() < 1e-12, "Ctrl+0");
-        assert!(app.apply(Action::Command(AppCommand::ZoomFit)));
+        assert!(app.apply(Action::Fit));
         let want = canvas::fit(canvas::document_bounds(app.input.editor.doc(), app.input.editor.current_page()).unwrap(), app.canvas).unwrap();
         assert_eq!(app.input.view, want, "Ctrl+1");
-        app.apply(Action::Command(AppCommand::ZoomIn));
+        app.apply(Action::ZoomIn);
         assert!((app.input.view.zoom - want.zoom * canvas::ZOOM_STEP).abs() < 1e-9);
-        app.apply(Action::Command(AppCommand::ZoomOut));
+        app.apply(Action::ZoomOut);
         assert!((app.input.view.zoom - want.zoom).abs() < 1e-9);
         // Copy + paste (the in-process clipboard in tests): one new layer, one undo step.
         let id = layers::rows(app.input.editor.doc(), app.input.editor.current_page())[0].id;

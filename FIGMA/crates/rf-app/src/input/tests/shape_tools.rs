@@ -126,3 +126,28 @@ fn the_draft_shows_the_constrained_box_and_follows_modifier_changes() {
     assert_eq!(i.overlay().draft, Some(Draft::Ellipse(Rect::new(100.0, 100.0, 130.0, 130.0))));
     i.cancel();
 }
+
+#[test]
+fn section_tool_draws_a_section_on_the_page_takes_the_layers_inside_and_names_it_on_the_canvas() {
+    let mut i = empty();
+    i.set_tool(Tool::Rectangle);
+    drag(&mut i, (120.0, 120.0), (180.0, 160.0), NONE);
+    let r = only_new(&i);
+    i.set_tool(Tool::Section);
+    assert!(i.title().contains("Section"));
+    drag(&mut i, (100.0, 100.0), (400.0, 300.0), NONE);
+    assert_eq!(i.tool, Tool::Select);
+    let s = only_new(&i);
+    let doc = i.editor.doc();
+    assert_eq!((doc.get(s).unwrap().kind, doc.get(s).unwrap().name.as_str()), (NodeKind::Section, "Section 1"));
+    assert_eq!(wb(&i, s), Rect::new(100.0, 100.0, 400.0, 300.0));
+    assert_eq!(doc.get(r).unwrap().parent, Some(s), "the rectangle inside it moved in");
+    // Its name is drawn above its top-left corner.
+    let (_, labels) = i.overlay_and_labels();
+    let l = labels.iter().find(|l| l.kind == LabelKind::Section).expect("a section label");
+    assert_eq!((l.text.as_str(), l.at), ("Section 1", Point::new(100.0, 100.0)));
+    // The interior is canvas: a press inside starts a marquee, not a move of the section.
+    i.pointer_down(Point::new(350.0, 280.0), Button::Left, NONE);
+    i.pointer_up(Point::new(350.0, 280.0), Button::Left);
+    assert!(i.editor.selection().is_empty());
+}

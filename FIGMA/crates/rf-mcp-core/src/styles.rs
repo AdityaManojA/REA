@@ -2,7 +2,7 @@
 //! `style` field of `update` (with `styles` in `get_nodes`).
 //!
 //! A style is a named, shared value kept on the document: paints (used for fills or strokes),
-//! text settings or effects. Nodes link to styles; applying writes the value into the node, an
+//! text settings, effects or layout grids. Nodes link to styles; applying writes the value into the node, an
 //! edit of the style rewrites every node that uses it (on every page) in one undo step, and
 //! editing a linked property of a node by hand detaches the link.
 
@@ -15,19 +15,19 @@ use serde_json::Value;
 use crate::dispatch::{edit, schema, Mode, ToolOutput, ToolSpec, READ};
 use crate::{
     case_from_model, case_to_model, check_name, check_range, effects, err, format_id, format_line_height, parse_id, parse_line_height, paints, round3,
-    Case, Ctx, EffectIo, PaintIn, TextIn, ToolError, ToolResult, MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_SPACING, MIN_FONT_SIZE,
+    Case, Ctx, EffectIo, LayoutGridIo, PaintIn, TextIn, ToolError, ToolResult, MAX_FAMILY_CHARS, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MAX_SPACING, MIN_FONT_SIZE,
     MIN_FONT_WEIGHT,
 };
 
-const LIST_STYLES: &str = "List the document's shared styles {id, name, kind, paints | text | effects, used_by}. kind: paint (a list \
-    of paints, applied as a node's fills or as the paints of its strokes), text (font, spacing and line settings) or effect (shadows and \
-    blurs). A '/' in a name groups styles (\"Brand/Primary\"). kind filters the list. Apply one with update {id, style: {fill | stroke | \
-    text | effect: styleId}}; get_nodes shows a node's `styles`.";
+const LIST_STYLES: &str = "List the document's shared styles {id, name, kind, paints | text | effects | layout_grids, used_by}. kind: paint (a list \
+    of paints, applied as a node's fills or as the paints of its strokes), text (font, spacing and line settings), effect (shadows and \
+    blurs) or grid (a frame's layout grids). A '/' in a name groups styles (\"Brand/Primary\"). kind filters the list. Apply one with update {id, style: {fill | stroke | \
+    text | effect | grid: styleId}}; get_nodes shows a node's `styles`.";
 const CREATE_STYLE: &str = "Create a shared style named name, either from a node's current values: from (node id) + slot (fill | stroke | \
-    text | effect), which also links that node to it; or from an explicit value: exactly one of paints (colours or gradients, 1..=16), text \
+    text | effect | grid), which also links that node to it; or from an explicit value: exactly one of paints (colours or gradients, 1..=16), text \
     {font_size, family, weight, italic, line_height, letter_spacing, paragraph_spacing, case, underline, strikethrough}, effects (as in \
-    update). Properties a text style leaves out are not changed when it is applied. One undo step; returns the id.";
-const UPDATE_STYLE: &str = "Change a style: name and/or its value (paints, text or effects, matching its kind; for text only the fields given \
+    update), layout_grids (as in update, 1..=8; for frames). Properties a text style leaves out are not changed when it is applied. One undo step; returns the id.";
+const UPDATE_STYLE: &str = "Change a style: name and/or its value (paints, text, effects or layout_grids, matching its kind; for text only the fields given \
     change). Every node using it, on every page, is updated in the same single undo step. Nodes that were edited by hand have already \
     left the style.";
 const DELETE_STYLE: &str = "Delete a style. The nodes using it keep their current values and lose the link. One undo step.";
@@ -39,6 +39,7 @@ pub enum StyleKindIo {
     Paint,
     Text,
     Effect,
+    Grid,
 }
 
 fn kind_io(k: StyleKind) -> StyleKindIo {
@@ -46,6 +47,7 @@ fn kind_io(k: StyleKind) -> StyleKindIo {
         StyleKind::Paint => StyleKindIo::Paint,
         StyleKind::Text => StyleKindIo::Text,
         StyleKind::Effect => StyleKindIo::Effect,
+        StyleKind::Grid => StyleKindIo::Grid,
     }
 }
 
@@ -57,6 +59,7 @@ pub enum SlotIo {
     Stroke,
     Text,
     Effect,
+    Grid,
 }
 
 fn slot_model(s: SlotIo) -> StyleSlot {
@@ -65,6 +68,7 @@ fn slot_model(s: SlotIo) -> StyleSlot {
         SlotIo::Stroke => StyleSlot::Stroke,
         SlotIo::Text => StyleSlot::Text,
         SlotIo::Effect => StyleSlot::Effect,
+        SlotIo::Grid => StyleSlot::Grid,
     }
 }
 
@@ -94,11 +98,15 @@ pub struct StyleRefsIn {
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<String>")]
     pub effect: Option<Option<String>>,
+    /// A layout grid style (frames only).
+    #[serde(default, deserialize_with = "nullable")]
+    #[schemars(with = "Option<String>")]
+    pub grid: Option<Option<String>>,
 }
 
 impl StyleRefsIn {
-    fn slots(&self) -> [(StyleSlot, &Option<Option<String>>); 4] {
-        [(StyleSlot::Fill, &self.fill), (StyleSlot::Stroke, &self.stroke), (StyleSlot::Text, &self.text), (StyleSlot::Effect, &self.effect)]
+    fn slots(&self) -> [(StyleSlot, &Option<Option<String>>); 5] {
+        [(StyleSlot::Fill, &self.fill), (StyleSlot::Stroke, &self.stroke), (StyleSlot::Text, &self.text), (StyleSlot::Effect, &self.effect), (StyleSlot::Grid, &self.grid)]
     }
 }
 
@@ -113,12 +121,14 @@ pub struct StyleRefsOut {
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<String>,
 }
 
 /// `None` when the node is linked to no style.
 pub(crate) fn refs_out(r: &StyleRefs) -> Option<StyleRefsOut> {
     let id = |s: Option<StyleId>| s.map(|s| format_id(s.0));
-    (!r.is_empty()).then(|| StyleRefsOut { fill: id(r.fill), stroke: id(r.stroke), text: id(r.text), effect: id(r.effect) })
+    (!r.is_empty()).then(|| StyleRefsOut { fill: id(r.fill), stroke: id(r.stroke), text: id(r.text), effect: id(r.effect), grid: id(r.grid) })
 }
 
 /// Character and paragraph settings of a text style; absent fields are not part of the style.
@@ -171,6 +181,8 @@ pub struct CreateStyleParams {
     pub paints: Option<Vec<PaintIn>>,
     pub text: Option<TextStyleIo>,
     pub effects: Option<Vec<EffectIo>>,
+    /// An explicit layout grid style, 1..=8 grids (not with from).
+    pub layout_grids: Option<Vec<LayoutGridIo>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -184,6 +196,8 @@ pub struct UpdateStyleParams {
     pub text: Option<TextStyleIo>,
     /// Replaces the effects of an effect style.
     pub effects: Option<Vec<EffectIo>>,
+    /// Replaces the grids of a layout grid style.
+    pub layout_grids: Option<Vec<LayoutGridIo>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -203,6 +217,8 @@ pub struct StyleOut {
     pub text: Option<TextStyleIo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<Vec<EffectIo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_grids: Option<Vec<LayoutGridIo>>,
     /// Nodes linked to it, on every page.
     pub used_by: usize,
 }
@@ -270,8 +286,8 @@ fn style_err(e: StyleError) -> ToolError {
         StyleError::WrongKind { .. } => "list_styles shows each style's kind; fills and strokes take paint styles",
         StyleError::BadName => "names have 1..=200 characters",
         StyleError::TooMany => "delete a style first",
-        StyleError::NothingToStyle(_) => "give the node a fill, stroke or effect first, or pass a value",
-        StyleError::NotApplicable(_) => "text styles apply to text nodes only",
+        StyleError::NothingToStyle(_) => "give the node a fill, stroke, effect or layout grid first, or pass a value",
+        StyleError::NotApplicable(_) => "text styles apply to text nodes only and layout grid styles to frames",
     };
     ToolError::new(e.to_string(), hint)
 }
@@ -352,12 +368,14 @@ fn style_out(ctx: &Ctx<'_>, s: &Style) -> StyleOut {
         paints: None,
         text: None,
         effects: None,
+        layout_grids: None,
         used_by: users(ctx, s.id),
     };
     match &s.value {
         StyleValue::Paint(p) => out.paints = Some(p.iter().map(|p| paints::paint_out_in(ctx.doc(), p)).collect()),
         StyleValue::Text(t) => out.text = Some(text_out(t)),
         StyleValue::Effect(e) => out.effects = Some(effects::effects_out(e)),
+        StyleValue::Grid(g) => out.layout_grids = Some(crate::grids::grids_out(g)),
     }
     out
 }
@@ -370,10 +388,20 @@ impl Ctx<'_> {
 
     /// The one value given by `paints`, `text`, `effects` as a model value (`base`: the style's
     /// current value, which a text change builds on); `None` when none is given.
-    fn style_value(&mut self, paints: &Option<Vec<PaintIn>>, text: &Option<TextStyleIo>, effects: &Option<Vec<EffectIo>>, base: Option<&StyleValue>) -> ToolResult<Option<StyleValue>> {
-        let given = usize::from(paints.is_some()) + usize::from(text.is_some()) + usize::from(effects.is_some());
+    fn style_value(
+        &mut self,
+        paints: &Option<Vec<PaintIn>>,
+        text: &Option<TextStyleIo>,
+        effects: &Option<Vec<EffectIo>>,
+        grids: &Option<Vec<LayoutGridIo>>,
+        base: Option<&StyleValue>,
+    ) -> ToolResult<Option<StyleValue>> {
+        let given = usize::from(paints.is_some()) + usize::from(text.is_some()) + usize::from(effects.is_some()) + usize::from(grids.is_some());
         if given > 1 {
-            return err("more than one of paints, text and effects", "a style holds one kind of value");
+            return err("more than one of paints, text, effects and layout_grids", "a style holds one kind of value");
+        }
+        if grids.is_some() {
+            return Ok(crate::grids::grids_param(grids)?.map(StyleValue::Grid));
         }
         if let Some(p) = paints {
             return Ok(self.fills_with_images(&None, &Some(p.clone()))?.map(StyleValue::Paint));
@@ -390,13 +418,13 @@ impl Ctx<'_> {
 
     pub fn create_style(&mut self, p: &CreateStyleParams) -> ToolResult<StyleCreated> {
         let name = check_name(&p.name)?;
-        let value = self.style_value(&p.paints, &p.text, &p.effects, None)?;
+        let value = self.style_value(&p.paints, &p.text, &p.effects, &p.layout_grids, None)?;
         let from = match (&p.from, p.slot, &value) {
             (Some(n), Some(slot), None) => Some((self.node(n, false)?, slot_model(slot))),
             (None, None, Some(_)) => None,
             (Some(_), None, _) | (None, Some(_), _) => return err("from and slot go together", "e.g. {\"from\":\"1:5\",\"slot\":\"fill\"}"),
-            (Some(_), Some(_), Some(_)) => return err("from cannot be combined with a value", "pass from + slot, or one of paints, text, effects"),
-            (None, None, None) => return err("nothing to make a style from", "pass from + slot, or one of paints, text, effects"),
+            (Some(_), Some(_), Some(_)) => return err("from cannot be combined with a value", "pass from + slot, or one of paints, text, effects, layout_grids"),
+            (None, None, None) => return err("nothing to make a style from", "pass from + slot, or one of paints, text, effects, layout_grids"),
         };
         let id = self.edit("Create style", |s| match (from, value) {
             (Some((node, slot)), _) => s.ed.create_style(node, slot, &name).map_err(style_err),
@@ -411,9 +439,9 @@ impl Ctx<'_> {
         let id = style_id(&p.id)?;
         let old = self.doc().data().style(id).cloned().ok_or_else(|| style_err(StyleError::UnknownStyle))?;
         let name = p.name.as_deref().map(check_name).transpose()?;
-        let value = self.style_value(&p.paints, &p.text, &p.effects, Some(&old.value))?;
+        let value = self.style_value(&p.paints, &p.text, &p.effects, &p.layout_grids, Some(&old.value))?;
         if name.is_none() && value.is_none() {
-            return err("nothing to update", "pass name, or one of paints, text, effects");
+            return err("nothing to update", "pass name, or one of paints, text, effects, layout_grids");
         }
         if let Some(v) = &value {
             if v.kind() != old.value.kind() {
@@ -444,7 +472,7 @@ impl Ctx<'_> {
     }
 
     /// Refuses `update` fields that set the same property as a style being linked.
-    pub(crate) fn check_style_conflicts(&self, style: &StyleRefsIn, fills: bool, strokes: bool, effects: bool, text: Option<&TextIn>) -> ToolResult<()> {
+    pub(crate) fn check_style_conflicts(&self, style: &StyleRefsIn, fills: bool, strokes: bool, effects: bool, grids: bool, text: Option<&TextIn>) -> ToolResult<()> {
         for (slot, given) in style.slots() {
             if !matches!(given, Some(Some(_))) {
                 continue;
@@ -453,6 +481,7 @@ impl Ctx<'_> {
                 StyleSlot::Fill => fills,
                 StyleSlot::Stroke => strokes,
                 StyleSlot::Effect => effects,
+                StyleSlot::Grid => grids,
                 StyleSlot::Text => text.is_some_and(|t| {
                     t.font_size.is_some()
                         || t.family.is_some()

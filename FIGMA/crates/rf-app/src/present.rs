@@ -8,7 +8,7 @@
 //! screen space of the prototype through the presenter's view.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 use kurbo::{Point, Rect, Vec2};
 use rf_editor::Editor;
@@ -237,6 +237,7 @@ impl Presenter {
     fn collect_links(&mut self) {
         for l in self.player.take_links() {
             if !self.links.contains(&l) {
+                crate::files::open_url(&l);
                 self.links.push(l);
             }
         }
@@ -333,14 +334,14 @@ impl crate::App {
         true
     }
 
-    /// Ctrl+Alt+Enter, outside the presenter.
+    /// Ctrl+Alt+Enter (macOS: Command works as Ctrl), outside the presenter.
     pub(crate) fn is_present_key(&self, e: &winit::event::KeyEvent) -> bool {
         use winit::keyboard::{Key, NamedKey};
         self.present.is_none()
             && e.state == winit::event::ElementState::Pressed
             && !e.repeat
             && e.logical_key == Key::Named(NamedKey::Enter)
-            && self.modifiers.control_key()
+            && crate::command_key(self.modifiers)
             && self.modifiers.alt_key()
     }
 
@@ -444,7 +445,9 @@ impl crate::App {
         };
         self.scene.reset();
         let shown = p.display();
-        rf_render::build_page_scene(&shown.doc, shown.page, &physical, &mut self.scene);
+        let size = window.inner_size();
+        let screen = Rect::new(0.0, 0.0, f64::from(size.width), f64::from(size.height));
+        rf_render::build_visible_scene(&shown.doc, shown.page, &physical, screen, &mut self.scene);
         let bg = p.background();
         let bg = vello::peniko::Color::new([bg.r, bg.g, bg.b, bg.a]);
         let drawn = renderer.render_with(&self.scene, bg, |t| {

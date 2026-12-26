@@ -12,7 +12,7 @@ use crate::arrange::IdMap;
 use crate::Op;
 
 /// Every node of `doc`'s tree.
-fn all_nodes(doc: &Document) -> impl Iterator<Item = &Node> {
+pub(crate) fn all_nodes(doc: &Document) -> impl Iterator<Item = &Node> {
     let mut stack = vec![doc.root()];
     std::iter::from_fn(move || {
         let n = doc.get(stack.pop()?)?;
@@ -79,9 +79,9 @@ pub(crate) fn used_data(src: &Document, clip: &Document) -> DocData {
 /// Where a clipboard's style and variable ids land in the target document; a missing entry
 /// drops the reference.
 #[derive(Default)]
-struct Remap {
-    styles: BTreeMap<StyleId, StyleId>,
-    collections: BTreeMap<CollectionId, CollectionId>,
+pub(crate) struct Remap {
+    pub(crate) styles: BTreeMap<StyleId, StyleId>,
+    pub(crate) collections: BTreeMap<CollectionId, CollectionId>,
     modes: BTreeMap<ModeId, ModeId>,
     variables: BTreeMap<VariableId, VariableId>,
 }
@@ -170,12 +170,12 @@ fn map_style(dst: &mut Document, clip: &Document, data: &mut DocData, remap: &mu
         remap.styles.insert(s, s);
     } else if data.styles.len() < MAX_STYLES {
         let id = StyleId(dst.alloc_id());
-        data.styles.insert(id, rf_model::Style { id, ..theirs.clone() });
+        data.styles.insert(id, rf_model::Style { id, bindings: Default::default(), ..theirs.clone() });
         remap.styles.insert(s, id);
     }
 }
 
-fn map_collection(dst: &mut Document, clip: &Document, data: &mut DocData, remap: &mut Remap, c: CollectionId) {
+pub(crate) fn map_collection(dst: &mut Document, clip: &Document, data: &mut DocData, remap: &mut Remap, c: CollectionId) {
     if remap.collections.contains_key(&c) {
         return;
     }
@@ -209,6 +209,11 @@ fn map_collection(dst: &mut Document, clip: &Document, data: &mut DocData, remap
         remap.variables.insert(v.id, new);
         v.id = new;
         v.values = std::mem::take(&mut v.values).into_iter().filter_map(|(m, val)| Some((*remap.modes.get(&m)?, val))).collect();
+    }
+    // Aliases inside the collection follow; those into other collections are dropped (the
+    // stored values stay).
+    for v in &mut col.variables {
+        v.aliases = std::mem::take(&mut v.aliases).into_iter().filter_map(|(m, t)| Some((*remap.modes.get(&m)?, *remap.variables.get(&t)?))).collect();
     }
     data.variables.push(col);
 }

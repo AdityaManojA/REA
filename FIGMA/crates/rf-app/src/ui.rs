@@ -2,13 +2,13 @@
 //! out one frame and returns what the user asked for as `Action`s, which the app applies
 //! after the frame; `Gui` connects egui to the window and draws it onto the surface.
 
-use std::time::Duration;
+use crate::time::Duration;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
 };
 use kurbo::Point;
-use rf_editor::{AlignMode, Axis, Editor, ZOrder};
+use rf_editor::{AlignMode, Axis, Editor};
 use rf_model::{Color, NodeId, TextAlign, TextProps};
 use vello::wgpu;
 use winit::window::Window;
@@ -16,19 +16,15 @@ use winit::window::Window;
 use crate::canvas::UiWants;
 use crate::files::IoCmd;
 use crate::input::{AppCommand, EditCmd, FileAction, Tool, ViewToggle};
-use crate::layers::{rows, Row};
+use crate::layers::Row;
+use crate::settings;
 use rf_model::NodeKind;
 use crate::props::{summarize, Field, PaintEdit, Summary, TextEdit, Value};
 
 // ---- look ----
 
 const ACCENT: Color32 = Color32::from_rgb(24, 119, 242); // = rf_render::SELECTION_BLUE
-const PANEL: Color32 = Color32::from_rgb(44, 44, 46);
-const PANEL_DARK: Color32 = Color32::from_rgb(36, 36, 38);
-const WIDGET: Color32 = Color32::from_rgb(58, 58, 61);
-const HOVER: Color32 = Color32::from_rgb(70, 70, 74);
-const TEXT: Color32 = Color32::from_rgb(226, 226, 230);
-const TEXT_WEAK: Color32 = Color32::from_rgb(150, 150, 156);
+pub(crate) use theme::{HOVER, TEXT, TEXT_WEAK, WIDGET};
 
 const TOOLBAR_W: f32 = 44.0;
 const TOOL_BUTTON: f32 = 32.0;
@@ -37,24 +33,7 @@ const ROW_H: f32 = 20.0;
 const INDENT: f32 = 12.0;
 
 fn apply_theme(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = PANEL_DARK;
-    v.faint_bg_color = PANEL_DARK;
-    v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, TEXT);
-    v.hyperlink_color = ACCENT;
-    v.widgets.inactive.weak_bg_fill = WIDGET;
-    v.widgets.inactive.bg_fill = WIDGET;
-    v.widgets.hovered.weak_bg_fill = HOVER;
-    v.widgets.hovered.bg_fill = HOVER;
-    v.widgets.active.weak_bg_fill = ACCENT;
-    v.widgets.active.bg_fill = ACCENT;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(30, 30, 32));
-    ctx.set_visuals_of(egui::Theme::Dark, v);
+    theme::apply(ctx);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(6.0, 2.0);
@@ -78,6 +57,7 @@ pub struct ToolButton {
 pub enum Icon {
     Arrow,
     Frame,
+    Section,
     Rectangle,
     Ellipse,
     Polygon,
@@ -90,6 +70,7 @@ pub enum Icon {
 pub const TOOLS: &[ToolButton] = &[
     ToolButton { tool: Tool::Select, name: "Select", shortcut: "V", icon: Icon::Arrow },
     ToolButton { tool: Tool::Frame, name: "Frame", shortcut: "F", icon: Icon::Frame },
+    ToolButton { tool: Tool::Section, name: "Section", shortcut: "", icon: Icon::Section },
     ToolButton { tool: Tool::Rectangle, name: "Rectangle", shortcut: "R", icon: Icon::Rectangle },
     ToolButton { tool: Tool::Ellipse, name: "Ellipse", shortcut: "O", icon: Icon::Ellipse },
     ToolButton { tool: Tool::Polygon, name: "Polygon", shortcut: "", icon: Icon::Polygon },
@@ -115,6 +96,12 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
                 p.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], s);
                 p.line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], s);
             }
+        }
+        Icon::Section => {
+            // A box with its label tab above the top-left corner.
+            let body = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.25), r.right_bottom());
+            p.rect_stroke(body, 1.0, s, StrokeKind::Middle);
+            p.line_segment([r.left_top(), Pos2::new(r.left() + r.width() * 0.45, r.top())], s);
         }
         Icon::Rectangle => _ = p.rect_stroke(r, 1.0, s, StrokeKind::Middle),
         Icon::Ellipse => _ = p.circle_stroke(r.center(), r.width() / 2.0, s),
@@ -182,8 +169,8 @@ pub enum Action {
     EndGesture,
     /// A View menu toggle.
     View(ViewToggle),
-    /// Sets or removes a frame's layout grid.
-    SetGrid { id: NodeId, grid: Option<rf_model::LayoutGrid> },
+    /// Replaces a frame's layout grids.
+    SetGrids { id: NodeId, grids: Vec<rf_model::LayoutGrid> },
     /// Quick actions, find and replace, version snapshots.
     Panel(crate::palette::PanelAction),
     /// Turn Assistant access (the live MCP server) on or off.
@@ -247,23 +234,32 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
     let mut out = Vec::new();
     egui::Panel::top("rf-top").resizable(false).show(ui, |ui| top_bar(ui, m, &mut out));
     egui::Panel::left("rf-tools").resizable(false).exact_size(TOOLBAR_W).show(ui, |ui| toolbar(ui, m, &mut out));
-    egui::Panel::right("rf-side")
+    let side = egui::Panel::right("rf-side")
         .resizable(true)
-        .default_size(RIGHT_PANEL_W)
+        .default_size(settings::width(ui.ctx(), "rf-side", RIGHT_PANEL_W))
         .size_range(200.0..=480.0)
         .show(ui, |ui| pages_panel::side_panel(ui, m, &mut out));
+    settings::record_width(ui.ctx(), "rf-side", side.response.rect.width());
     if let Some(chat) = m.chat.filter(|c| c.open) {
-        egui::Panel::right("rf-chat")
+        let panel = egui::Panel::right("rf-chat")
             .resizable(true)
-            .default_size(crate::assistant_panel::WIDTH)
+            .default_size(settings::width(ui.ctx(), "rf-chat", crate::assistant_panel::WIDTH))
             .size_range(260.0..=560.0)
             .show(ui, |ui| crate::assistant_panel::show(ui, chat, m.editor, &mut out));
+        settings::record_width(ui.ctx(), "rf-chat", panel.response.rect.width());
     }
     crate::palette::show(ui.ctx(), m.editor, &mut out);
+    crate::select_menu::show(ui.ctx(), m.editor, &mut out);
     crate::find::show(ui.ctx(), m.editor, &mut out);
+    crate::rename::show(ui.ctx(), m.editor, &mut out);
     crate::snapshots::show(ui.ctx(), &mut out);
     crate::shortcuts::show(ui.ctx(), &mut out);
+    crate::icons::show(ui.ctx(), &mut out);
+    crate::spell::show(ui.ctx(), &mut out);
     variables_panel::window(ui.ctx(), m.editor, &mut out);
+    crate::libraries::show(ui.ctx(), m.editor, &mut out);
+    crate::scripts_panel::show(ui.ctx(), m.editor, &mut out);
+    crate::collab_app::show(ui.ctx(), &mut out);
     if !ui.input(|i| i.pointer.any_down()) {
         out.push(Action::EndGesture);
     }
@@ -272,7 +268,10 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         let e = Rect::from_min_max(Pos2::new(e.x0 as f32, e.y0 as f32), Pos2::new(e.x1 as f32, e.y1 as f32));
         ui.painter_at(r).rect_stroke(e.expand(2.0), 2.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.5)), StrokeKind::Outside);
     }
+    crate::collab_app::paint(&ui.painter_at(r), m);
     crate::rulers::paint(&ui.painter_at(r), r, &m.marks);
+    let page = m.editor.doc().get(m.editor.current_page()).map_or("", |p| p.name.as_str());
+    access::canvas_node(ui, r, page, m.editor.selection().len());
     let canvas = kurbo::Rect::new(r.min.x.into(), r.min.y.into(), r.max.x.into(), r.max.y.into());
     FrameOut { actions: out, canvas }
 }
@@ -297,7 +296,7 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         }
         let io = [
             ("Place image…", "PNG, JPEG, WebP or GIF (first frame) as image-filled rectangles (Ctrl+Shift+K); or drop files on the canvas", IoCmd::PlaceImage),
-            ("Import…", "SVG as editable layers, or images", IoCmd::Import),
+            ("Import…", "SVG, web pages (HTML, rf's React export), Sketch, Penpot, PDF, AI, PSD or DXF as editable layers, images, or a Figma file's JSON (REST API) as new pages", IoCmd::Import),
         ];
         for (label, tip, cmd) in io {
             let r = ui.button(label).on_hover_text(tip);
@@ -306,6 +305,12 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
                 out.push(Action::Io(cmd));
             }
         }
+        // Less frequent file commands, kept off the bar so it fits narrow windows.
+        let more = ui.menu_button("More", |ui| {
+            crate::commands::menu_entry(ui, m.editor, "file.export_penpot", None, None, "file", out);
+            crate::commands::menu_entry(ui, m.editor, "file.print", None, None, "file", out);
+        });
+        test_rect(ui, "file more", more.response.rect);
         ui.separator();
         let undo_tip = m.editor.undo_label().map_or_else(|| "Ctrl+Z".to_string(), |l| format!("Undo {l} (Ctrl+Z)"));
         if ui.add_enabled(m.editor.can_undo(), egui::Button::new("Undo")).on_hover_text(undo_tip).clicked() {
@@ -317,7 +322,7 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         }
         edit_menu(ui, m, out);
         view_menu(ui, m, out);
-        pages_panel::help_menu(ui, out);
+        pages_panel::help_menu(ui, m.editor, out);
         let r = ui.button("Present").on_hover_text("Play the page's prototype from the selected frame, else its first flow (Ctrl+Alt+Enter)");
         test_rect(ui, "present", r.rect);
         if r.clicked() {
@@ -367,127 +372,61 @@ fn top_bar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     ui.add_space(2.0);
 }
 
-/// The Edit menu: clipboard, duplicate and delete, grouping, stacking and flips.
+/// The Edit menu: clipboard, duplicate and delete, grouping, stacking and flips. Labels,
+/// keys and enabled states come from the command registry.
 fn edit_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
-    let any = !m.editor.selection().is_empty();
-    let items: [(&str, &str, Action, bool); 14] = [
-        ("Cut", "Ctrl+X", Action::Command(AppCommand::Cut), any),
-        ("Copy", "Ctrl+C", Action::Command(AppCommand::Copy), any),
-        ("Paste", "Ctrl+V", Action::Command(AppCommand::Paste), true),
-        ("Paste in place", "Ctrl+Shift+V", Action::Command(AppCommand::PasteInPlace), true),
-        ("Duplicate", "Ctrl+D", Action::Edit(EditCmd::Duplicate), any),
-        ("Delete", "Del", Action::Edit(EditCmd::Delete), any),
-        ("Group", "Ctrl+G", Action::Edit(EditCmd::Group), any),
-        ("Ungroup", "Ctrl+Shift+G", Action::Edit(EditCmd::Ungroup), any),
-        ("Bring to front", "]", Action::Edit(EditCmd::Order(ZOrder::Front)), any),
-        ("Bring forward", "Ctrl+]", Action::Edit(EditCmd::Order(ZOrder::Forward)), any),
-        ("Send backward", "Ctrl+[", Action::Edit(EditCmd::Order(ZOrder::Backward)), any),
-        ("Send to back", "[", Action::Edit(EditCmd::Order(ZOrder::Back)), any),
-        ("Flip horizontal", "Shift+H", Action::Edit(EditCmd::Flip(Axis::Horizontal)), any),
-        ("Flip vertical", "Shift+V", Action::Edit(EditCmd::Flip(Axis::Vertical)), any),
+    let groups: [&[&str]; 5] = [
+        &["edit.cut", "edit.copy", "edit.paste", "edit.paste_in_place"],
+        &["edit.duplicate", "edit.delete"],
+        &["edit.group", "edit.ungroup"],
+        &["arrange.front", "arrange.forward", "arrange.backward", "arrange.back", "arrange.flip_h", "arrange.flip_v"],
+        &["edit.copy_png", "edit.copy_svg", "edit.copy_css"],
     ];
     let menu = ui.menu_button("Edit", |ui| {
-        for (i, (label, keys, action, enabled)) in items.into_iter().enumerate() {
-            if matches!(i, 4 | 6 | 8 | 12) {
+        for (i, ids) in groups.into_iter().enumerate() {
+            if i > 0 {
                 ui.separator();
             }
-            let r = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys));
-            test_rect(ui, &format!("edit {label}"), r.rect);
-            if r.clicked() {
-                out.push(action);
-                ui.close();
+            for id in ids {
+                crate::commands::menu_entry(ui, m.editor, id, None, None, "edit", out);
             }
-        }
-        ui.separator();
-        for (label, cmd) in [("Copy as PNG", IoCmd::CopyAsPng), ("Copy as SVG", IoCmd::CopyAsSvg)] {
-            let r = ui.add_enabled(any, egui::Button::new(label));
-            test_rect(ui, &format!("edit {label}"), r.rect);
-            if r.clicked() {
-                out.push(Action::Io(cmd));
-                ui.close();
-            }
-        }
-        let r = ui.add_enabled(any, egui::Button::new("Copy as CSS"));
-        test_rect(ui, "edit Copy as CSS", r.rect);
-        if r.clicked() {
-            out.push(Action::Inspect(crate::inspect::InspectCmd::CopyCss(rf_io::CssUnit::Px)));
-            ui.close();
         }
     });
     test_rect(ui, "edit", menu.response.rect);
-}
-
-/// Layout grid of a single selected frame: on or off, and its cell size. One undo step per
-/// change: a drag on the size applies when it ends, a typed size when it is committed.
-fn layout_grid_row(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
-    let &[id] = m.editor.selection() else { return };
-    let Some(n) = m.editor.doc().get(id).filter(|n| n.kind == NodeKind::Frame) else { return };
-    let grid = n.layout_grid;
-    ui.horizontal(|ui| {
-        let mut on = grid.is_some();
-        let r = ui.checkbox(&mut on, "Layout grid").on_hover_text("Uniform grid over the frame (Ctrl+' shows or hides all)");
-        test_rect(ui, "grid on", r.rect);
-        if r.changed() {
-            out.push(Action::SetGrid { id, grid: on.then(rf_model::LayoutGrid::default) });
-        }
-        let Some(g) = grid else { return };
-        let key = egui::Id::unique(("rf-grid-cell", id));
-        let mut cell = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(g.cell);
-        let range = rf_model::MIN_GRID_CELL..=rf_model::MAX_GRID_CELL;
-        let r = ui.add(DragValue::new(&mut cell).range(range).speed(0.25).max_decimals(2).update_while_editing(false));
-        test_rect(ui, "grid cell", r.rect);
-        if r.dragged() {
-            ui.data_mut(|d| d.insert_temp(key, cell));
-        } else {
-            ui.data_mut(|d| d.remove::<f64>(key));
-            if (r.drag_stopped() || r.changed()) && cell != g.cell {
-                out.push(Action::SetGrid { id, grid: Some(rf_model::LayoutGrid { cell, ..g }) });
-            }
-        }
-    });
 }
 
 /// The View menu: rulers, guides, grids and snapping (checkable), and zoom.
 fn view_menu(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
     let o = m.marks.opts;
     let toggles = [
-        ("Rulers", "Shift+R", ViewToggle::Rulers, o.rulers),
-        ("Guides", "Ctrl+;", ViewToggle::Guides, o.guides),
-        ("Layout grids", "Ctrl+'", ViewToggle::LayoutGrids, o.grids),
-        ("Snap to objects", "Ctrl held: off", ViewToggle::SnapObjects, o.snap_objects),
-        ("Snap to pixel grid", "", ViewToggle::SnapPixels, o.snap_pixels),
-    ];
-    let zoom = [
-        ("Zoom in", "Ctrl+=", Action::ZoomIn),
-        ("Zoom out", "Ctrl+-", Action::ZoomOut),
-        ("Zoom to 100%", "Ctrl+0", Action::Zoom100),
-        ("Zoom to fit", "Ctrl+1", Action::Fit),
+        ("view.rulers", "Rulers", o.rulers),
+        ("view.guides", "Guides", o.guides),
+        ("view.grids", "Layout grids", o.grids),
+        ("view.snap_objects", "Snap to objects", o.snap_objects),
+        ("view.snap_pixels", "Snap to pixel grid", o.snap_pixels),
     ];
     let menu = ui.menu_button("View", |ui| {
-        for (label, keys, t, on) in toggles {
-            let r = ui.add(egui::Button::new(label).selected(on).shortcut_text(keys));
-            test_rect(ui, &format!("view {label}"), r.rect);
-            if r.clicked() {
-                out.push(Action::View(t));
-                ui.close();
-            }
+        for (id, label, on) in toggles {
+            crate::commands::menu_entry(ui, m.editor, id, Some(label), Some(on), "view", out);
         }
         ui.separator();
-        let tip = "Let an AI assistant on this computer (an MCP client) read and edit this document live";
-        let r = ui.add(egui::Button::new("Assistant access").selected(m.assistant.is_some())).on_hover_text(tip);
-        test_rect(ui, "view Assistant access", r.rect);
-        if r.clicked() {
-            out.push(Action::AssistantAccess);
-            ui.close();
-        }
-        ui.separator();
-        for (label, keys, action) in zoom {
-            let r = ui.add(egui::Button::new(label).shortcut_text(keys));
-            test_rect(ui, &format!("view {label}"), r.rect);
-            if r.clicked() {
-                out.push(action);
-                ui.close();
+        crate::commands::menu_entry(ui, m.editor, "view.assistant", Some("Assistant access"), Some(m.assistant.is_some()), "view", out);
+        crate::commands::menu_entry(ui, m.editor, "view.icons", None, None, "view", out);
+        let vision = ui.menu_button("Colour blindness preview", |ui| {
+            for kind in rf_render::ColourVision::ALL {
+                let r = ui.add(egui::Button::new(kind.name()).selected(o.colour_vision == Some(kind)));
+                test_rect(ui, &format!("view vision {kind:?}"), r.rect);
+                if r.clicked() {
+                    out.push(Action::View(ViewToggle::ColourVision(kind)));
+                    ui.close();
+                }
             }
+        });
+        test_rect(ui, "view colour vision", vision.response.rect);
+        crate::commands::menu_entry(ui, m.editor, "view.theme", Some("Light theme"), Some(theme::is_light()), "view", out);
+        ui.separator();
+        for id in ["view.zoom_in", "view.zoom_out", "view.zoom_100", "view.fit"] {
+            crate::commands::menu_entry(ui, m.editor, id, None, None, "view", out);
         }
     });
     test_rect(ui, "view", menu.response.rect);
@@ -502,12 +441,13 @@ fn toolbar(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
             let bg = if active {
                 ACCENT
             } else if resp.hovered() {
-                HOVER
+                *HOVER
             } else {
                 Color32::TRANSPARENT
             };
             ui.painter().rect_filled(rect, 4.0, bg);
-            paint_icon(ui.painter(), rect, t.icon, if active { Color32::WHITE } else { TEXT });
+            paint_icon(ui.painter(), rect, t.icon, if active { Color32::WHITE } else { *TEXT });
+            access::info(&resp, egui::Role::Button, t.name, Some(active));
             let tip = if t.shortcut.is_empty() { t.name.to_owned() } else { format!("{} ({})", t.name, t.shortcut) };
             if resp.on_hover_text(tip).clicked() {
                 out.push(Action::Tool(t.tool));
@@ -545,7 +485,8 @@ fn align_row(ui: &mut Ui, ed: &Editor, out: &mut Vec<Action>) {
             if enabled && resp.hovered() {
                 ui.painter().rect_filled(rect, 3.0, HOVER);
             }
-            paint_align_icon(ui.painter(), rect, cmd, if enabled { TEXT } else { TEXT_WEAK.gamma_multiply(0.5) });
+            paint_align_icon(ui.painter(), rect, cmd, if enabled { *TEXT } else { TEXT_WEAK.gamma_multiply(0.5) });
+            access::info(&resp, egui::Role::Button, tip, None);
             let tip = if i < 6 { format!("{tip}\nOne layer aligns to its container") } else { format!("{tip}\nNeeds three or more layers") };
             if resp.on_hover_text(tip).clicked() && enabled {
                 out.push(Action::Edit(cmd));
@@ -612,7 +553,7 @@ fn number(ui: &mut Ui, value: f64, mixed: bool, speed: f64, min: f64, on_change:
 /// A colour swatch with a picker; changes while the pointer is down continue one gesture.
 fn colour(ui: &mut Ui, c: Color, edit: impl FnOnce(Color) -> PaintEdit) -> Option<Action> {
     let mut c32 = to_c32(c);
-    let resp = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend);
+    let resp = colour_picker::button(ui, &mut c32);
     let dragging = ui.input(|i| i.pointer.any_down());
     (resp.changed() && c32 != to_c32(c)).then(|| Action::Paint { edit: edit(from_c32(c32)), dragging })
 }
@@ -661,8 +602,33 @@ fn properties(ui: &mut Ui, m: &Model, s: &Summary, focus_text: bool, out: &mut V
     effects_panel::section(ui, &s.effects, out);
 }
 
-/// Independent corner radii (behind a toggle) and polygon / star counts and ratio.
+/// Independent corner radii (behind a toggle), ellipse arcs and polygon / star counts and ratio.
 fn shape_section(ui: &mut Ui, s: &Summary, out: &mut Vec<Action>) {
+    if s.arc_start != Value::None {
+        // Start in degrees; sweep and ratio in percent, as Figma shows them.
+        ui.horizontal_wrapped(|ui| {
+            let fields = [
+                ("start", "Start°", s.arc_start, 1.0),
+                ("sweep", "Sweep %", s.arc_sweep.map(|v| v / 3.6), 0.5),
+                ("ratio", "Ratio %", s.arc_ratio.map(|v| v * 100.0), 0.5),
+            ];
+            for (i, (key, label, value, speed)) in fields.into_iter().enumerate() {
+                let edit = move |v: f64| match i {
+                    0 => PaintEdit::EllipseArc(Some(v), None, None),
+                    1 => PaintEdit::EllipseArc(None, Some(v * 3.6), None),
+                    _ => PaintEdit::EllipseArc(None, None, Some(v / 100.0)),
+                };
+                ui.label(egui::RichText::new(label).color(TEXT_WEAK));
+                let (v, mixed) = match value {
+                    Value::Same(v) => (v, false),
+                    _ => (0.0, true),
+                };
+                let min = if i == 0 { f64::MIN } else { 0.0 };
+                let r = number_with_rect(ui, v, mixed, speed, min, |v, dragging| Action::Paint { edit: edit(v), dragging }, out);
+                test_rect(ui, &format!("arc {key}"), r);
+            }
+        });
+    }
     if let Value::Same(radii) = s.radii {
         let key = egui::Id::unique("rf-independent-corners");
         let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
@@ -780,7 +746,7 @@ fn text_colour_row(ui: &mut Ui, id: NodeId, view: &crate::text::TextView, out: &
         if view.editing {
             let start = view.fill.unwrap_or(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
             let mut c32 = to_c32(start);
-            let r = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend);
+            let r = colour_picker::button(ui, &mut c32);
             test_rect(ui, "text colour", r.rect);
             if r.changed() && c32 != to_c32(start) {
                 out.push(Action::TextStyle { id, edit: TextEdit::Fill(Some(from_c32(c32))), dragging: false });
@@ -1026,12 +992,14 @@ type Renaming = (NodeId, String, bool);
 /// One row of the layers list; its response (dragging it moves the layer).
 fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, ROW_H), Sense::click_and_drag());
+    let rect = ui.allocate_space(egui::vec2(width, ROW_H)).1;
+    let [row_id, eye_id, lock_id] = layer_row_ids(ui, row.id);
+    let resp = ui.interact(rect, row_id, Sense::click_and_drag());
     let lock = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(12.0, 12.0));
     let eye = lock.translate(egui::vec2(-18.0, 0.0));
     // Added after the row, so they take the clicks over it.
-    let eye_resp = ui.interact(eye.expand(3.0), ui.scope_id().with(("rf-eye", row.id)), Sense::click());
-    let lock_resp = ui.interact(lock.expand(3.0), ui.scope_id().with(("rf-lock", row.id)), Sense::click());
+    let eye_resp = ui.interact(eye.expand(3.0), eye_id, Sense::click());
+    let lock_resp = ui.interact(lock.expand(3.0), lock_id, Sense::click());
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 2.0, ACCENT.gamma_multiply(0.55));
@@ -1039,7 +1007,7 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
         p.rect_filled(rect, 2.0, HOVER);
     }
     // Hidden nodes: the whole row dimmed.
-    let (strong, weak) = if row.visible { (TEXT, TEXT_WEAK) } else { (TEXT_WEAK.gamma_multiply(0.7), TEXT_WEAK.gamma_multiply(0.5)) };
+    let (strong, weak) = if row.visible { (*TEXT, *TEXT_WEAK) } else { (TEXT_WEAK.gamma_multiply(0.7), TEXT_WEAK.gamma_multiply(0.5)) };
     let mut x = rect.left() + 4.0 + row.depth as f32 * INDENT;
     let icon = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), egui::vec2(11.0, 11.0));
     if row.mask {
@@ -1057,11 +1025,14 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
     if !pages_panel::rename_field(ui, row.id, text, out) && pages_panel::paint_elided(ui, text, &row.name, strong) {
         resp = resp.on_hover_text(&row.name);
     }
+    access::info(&resp, egui::Role::ListBoxOption, &row.name, Some(selected));
+    access::info(&eye_resp, egui::Role::Button, if row.visible { "Hide layer" } else { "Show layer" }, None);
+    access::info(&lock_resp, egui::Role::Button, if row.locked { "Unlock layer" } else { "Lock layer" }, None);
     // Always visible: dim when shown / unlocked, bright when hidden / locked.
     let (eye_resp, lock_resp) = (eye_resp.on_hover_text(if row.visible { "Hide" } else { "Show" }), lock_resp.on_hover_text(if row.locked { "Unlock" } else { "Lock" }));
     let boost = |hovered: bool| if hovered { 0.8 } else { 0.45 };
     paint_eye(ui.painter(), eye, row.visible, boost(eye_resp.hovered()));
-    paint_lock(ui.painter(), lock, if row.locked { TEXT } else { TEXT_WEAK.gamma_multiply(boost(lock_resp.hovered())) });
+    paint_lock(ui.painter(), lock, if row.locked { *TEXT } else { TEXT_WEAK.gamma_multiply(boost(lock_resp.hovered())) });
     if eye_resp.clicked() {
         out.push(Action::SetVisible { id: row.id, visible: !row.visible });
     } else if lock_resp.clicked() {
@@ -1073,6 +1044,15 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
         pages_panel::start_rename(ui, row.id, &row.name);
     }
     resp.context_menu(|ui| {
+        let r = ui.button("Rename layers…");
+        test_rect(ui, "layer rename", r.rect);
+        if r.clicked() {
+            if !selected {
+                out.push(Action::Select { id: row.id, add: false });
+            }
+            out.push(Action::Panel(crate::palette::PanelAction::Rename));
+            ui.close();
+        }
         let r = ui.button(if row.mask { "Remove mask" } else { "Use as mask" });
         test_rect(ui, "layer mask", r.rect);
         if r.clicked() {
@@ -1086,8 +1066,15 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
     resp
 }
 
+/// The widget ids of layer `id`'s row and of its eye and lock buttons: the same wherever the
+/// list is scrolled (it builds only the rows in view).
+fn layer_row_ids(ui: &Ui, id: NodeId) -> [egui::Id; 3] {
+    let s = ui.scope_id();
+    [s.with(("rf-layer-row", id)), s.with(("rf-eye", id)), s.with(("rf-lock", id))]
+}
+
 fn paint_eye(p: &egui::Painter, r: Rect, visible: bool, dim: f32) {
-    let color = if visible { TEXT_WEAK.gamma_multiply(dim) } else { TEXT };
+    let color = if visible { TEXT_WEAK.gamma_multiply(dim) } else { *TEXT };
     let s = Stroke::new(1.0, color);
     let c = r.center();
     let (w, h) = (r.width() / 2.0, r.height() * 0.3);
@@ -1121,6 +1108,11 @@ fn paint_kind_icon(p: &egui::Painter, r: Rect, kind: NodeKind, color: Color32) {
             }
         }
         NodeKind::Group => _ = p.rect_stroke(r, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside),
+        NodeKind::Section => {
+            // A box with a label tab above its top-left corner.
+            p.rect_stroke(Rect::from_min_max(Pos2::new(r.left(), r.top() + 3.0), r.right_bottom()), 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+            p.line_segment([r.left_top(), Pos2::new(r.left() + r.width() * 0.5, r.top())], s);
+        }
         _ => _ = p.rect_stroke(r.shrink(1.0), 1.5, s, egui::StrokeKind::Inside),
     }
 }
@@ -1145,10 +1137,11 @@ fn release_button_focus(ctx: &egui::Context) {
     }
 }
 
-/// Tab outside a text field cycles layers on the canvas; egui would otherwise give the
-/// keyboard to the first button, and every later key would go to the UI.
+/// Tab cycles layers on the canvas while no control has the keyboard; egui would otherwise
+/// give the keyboard to the first button, and every later key would go to the UI. Once F6
+/// has put the keyboard in a panel (`access`), Tab moves between its controls.
 fn keep_tab_for_the_canvas(ctx: &egui::Context, raw: &mut egui::RawInput) {
-    if !ctx.text_edit_focused() {
+    if ctx.memory(|m| m.focused()).is_none() {
         raw.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
     }
 }
@@ -1293,6 +1286,7 @@ impl Gui {
 
     pub fn run(&mut self, window: &Window, model: &Model) -> (FrameOut, Option<Duration>) {
         let mut raw = self.state.take_egui_input(window);
+        access::region_keys(&self.ctx, &mut raw);
         keep_tab_for_the_canvas(&self.ctx, &mut raw);
         let mut frame = None;
         let ime = self.ime_caret;
@@ -1315,8 +1309,12 @@ impl Gui {
     }
 }
 
+pub mod access;
+pub mod colour_picker;
 mod effects_panel;
+pub mod theme;
 mod export_panel;
+mod grid_panel;
 mod paint_panel;
 mod pages_panel;
 pub use pages_panel::PageCmd;
@@ -1324,6 +1322,7 @@ mod stroke_panel;
 mod structure_panel;
 pub use structure_panel::StructureEdit;
 // Wave 4 sections; each owns its file.
+mod component_props_panel;
 mod components_panel;
 mod inspect_panel;
 mod layout_panel;

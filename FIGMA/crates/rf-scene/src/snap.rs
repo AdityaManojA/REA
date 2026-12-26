@@ -5,7 +5,7 @@
 //! rectangles (x and y swapped), so both axes behave identically.
 
 use kurbo::{Line, Point, Rect, Vec2};
-use rf_model::{Document, Guide, GuideAxis, NodeId, NodeKind};
+use rf_model::{Document, GridKind, Guide, GuideAxis, LayoutGrid, NodeId, NodeKind};
 
 use crate::{is_artboard, is_page_or_root, node_bounds};
 
@@ -64,8 +64,18 @@ impl SnapTargets {
         }
     }
 
-    /// Lines of a uniform layout grid with `cell`-sized cells filling `frame`.
-    pub fn add_grid(&mut self, frame: Rect, cell: f64) {
+    /// Lines of a layout grid on `frame`: square cells fill it; columns and rows add both
+    /// edges of each track.
+    pub fn add_grid(&mut self, frame: Rect, grid: &LayoutGrid) {
+        if grid.kind != GridKind::Cells {
+            let (tracks, out) = match grid.kind {
+                GridKind::Columns => (grid.tracks(frame.x0, frame.width()), &mut self.x),
+                _ => (grid.tracks(frame.y0, frame.height()), &mut self.y),
+            };
+            out.extend(tracks.into_iter().flat_map(|(a, b)| [a, b]).map(|pos| Target { pos, span: None }));
+            return;
+        }
+        let cell = grid.cell;
         if !(cell.is_finite() && cell > 0.0) {
             return;
         }
@@ -117,7 +127,7 @@ fn under(doc: &Document, id: NodeId, set: &[NodeId]) -> bool {
 pub fn collect_targets(doc: &Document, parent: NodeId, dragged: &[NodeId], visible: Option<Rect>) -> SnapTargets {
     let mut t = SnapTargets::default();
     let Some(p) = doc.get(parent) else { return t };
-    if !is_page_or_root(doc, parent) && p.kind == NodeKind::Frame {
+    if !is_page_or_root(doc, parent) && matches!(p.kind, NodeKind::Frame | NodeKind::Section) {
         if let Some(b) = node_bounds(doc, parent) {
             t.add_edges(b);
         }
@@ -143,7 +153,7 @@ pub fn artboard_at(doc: &Document, world: Point) -> Option<NodeId> {
 /// The top-most visible artboard of `page` containing `world`, if any (where a new shape
 /// will go).
 pub fn artboard_at_in(doc: &Document, page: NodeId, world: Point) -> Option<NodeId> {
-    doc.children(page).iter().rev().copied().find(|id| {
+    crate::draw_order_in(doc, page).into_iter().rev().find(|id| {
         doc.get(*id).is_some_and(|n| n.visible) && is_artboard(doc, *id) && crate::world_bounds(doc, *id).is_some_and(|b| b.contains(world))
     })
 }

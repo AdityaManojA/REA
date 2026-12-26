@@ -217,6 +217,30 @@ pub struct PaintSpec {
     /// Image only, reported: pixel width and height (ignored on input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_size: Option<[u32; 2]>,
+    /// Image only: colour adjustments, each -1..=1 (0 or left out = unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjust: Option<ImageAdjustIn>,
+}
+
+/// Colour adjustments of an image paint, each -1..=1 (default 0, unchanged).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageAdjustIn {
+    /// Stops of light: -1 halves, +1 doubles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<f64>,
+    /// -1 flat grey, +1 twice the contrast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f64>,
+    /// -1 greyscale, +1 twice as colourful.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f64>,
+    /// Negative cooler (bluer), positive warmer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// Negative greener, positive more magenta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -287,7 +311,7 @@ pub enum EffectType {
     DropShadow,
     InnerShadow,
     LayerBlur,
-    /// Stored and editable; not drawn yet.
+    /// Blurs what lies behind the node, inside its outline.
     BackgroundBlur,
 }
 
@@ -543,11 +567,17 @@ pub struct NodeInfo {
     /// The shared styles the node is linked to (absent when none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub styles: Option<crate::StyleRefsOut>,
+    /// Frames only: the layout grids (listed only when there are some).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layout_grids: Vec<crate::LayoutGridIo>,
     /// Polygons only.
     pub sides: Option<u32>,
     /// Stars only.
     pub points: Option<u32>,
     pub inner_ratio: Option<f64>,
+    /// Ellipses cut to an arc, a pie or a donut only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc: Option<crate::shapes::ArcIo>,
     pub text: Option<TextOut>,
     /// World end points; lines only.
     pub line: Option<[f64; 4]>,
@@ -559,6 +589,9 @@ pub struct NodeInfo {
     /// Instance nodes: the properties changed on this instance (kept when the main changes).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<String>,
+    /// Layers of a main component: the component properties they follow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bound_to: Vec<String>,
     /// Frames with auto layout: how they place their children.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<crate::LayoutIo>,
@@ -606,6 +639,9 @@ pub enum CreateKind {
     Frame,
     Polygon,
     Star,
+    /// A section on the page (x, y, w, h; no parent): a named, filled area that holds frames
+    /// and other layers; layers wholly inside it move into it. Moving it moves its contents.
+    Section,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -651,12 +687,16 @@ pub struct CreateParams {
     pub constraints: Option<ConstraintsIo>,
     /// Shadows and blurs, in drawing order (at most 8).
     pub effects: Option<Vec<EffectIo>>,
+    /// Frame only: layout grids (square cells, columns, rows; at most 8).
+    pub layout_grids: Option<Vec<crate::LayoutGridIo>>,
     /// Polygon only: 3..=60 (default 3).
     pub sides: Option<u32>,
     /// Star only: 3..=60 (default 5).
     pub points: Option<u32>,
     /// Star only: inner radius / outer radius, 0.05..=0.95 (default 0.5).
     pub inner_ratio: Option<f64>,
+    /// Ellipse only: an arc, pie or donut.
+    pub arc: Option<crate::shapes::ArcIo>,
     /// Text only (required for text).
     pub text: Option<TextIn>,
     /// Frame only: auto layout (as in update).
@@ -687,6 +727,8 @@ pub struct UpdateParams {
     pub rotation: Option<f64>,
     /// Rect and frame only.
     pub corner_radius: Option<f64>,
+    /// Ellipse only: an arc, pie or donut (the values given change).
+    pub arc: Option<crate::shapes::ArcIo>,
     /// Frame only.
     pub clips_content: Option<bool>,
     /// Use as a mask: the node is not drawn and its outline clips the siblings above it
@@ -696,6 +738,8 @@ pub struct UpdateParams {
     pub constraints: Option<ConstraintsIo>,
     /// Replaces the node's shadows and blurs (at most 8; [] = none).
     pub effects: Option<Vec<EffectIo>>,
+    /// Frame only: replaces the layout grids (square cells, columns, rows; at most 8; [] = none).
+    pub layout_grids: Option<Vec<crate::LayoutGridIo>>,
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<PaintIn>")]
     pub fill: Option<Option<PaintIn>>,
@@ -870,6 +914,8 @@ pub enum ExportFormatIn {
     Jpg,
     Svg,
     Pdf,
+    /// Every page as a Penpot file (ids and scale are ignored).
+    Penpot,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -883,16 +929,17 @@ pub struct ExportParams {
     /// vector and ignores it.
     #[serde(default)]
     pub scale: Option<f64>,
-    /// File path relative to the document's folder, ending in .png, .jpg, .svg or .pdf to match format.
+    /// File path relative to the document's folder, ending in .png, .jpg, .svg, .pdf or .penpot to match format.
     pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSvgParams {
-    /// An .svg file inside the document's folder (relative path, at most 16 MB).
+    /// A file inside the document's folder (relative path): .svg (at most 16 MB), or a design
+    /// or drawing file rf reads (at most 128 MB).
     pub path: String,
-    /// Container for the imported group (default: the root).
+    /// Container for the imported layers (default: the page).
     #[serde(default)]
     pub parent: Option<String>,
 }

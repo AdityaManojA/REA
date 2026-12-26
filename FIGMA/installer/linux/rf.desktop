@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=rf
+GenericName=Vector Design Editor
+Comment=Design interfaces and vector graphics, offline
+Exec=rf %f
+Icon=rf
+Terminal=false
+Categories=Graphics;2DGraphics;VectorGraphics;
+MimeType=application/x-rf;
+Keywords=design;vector;prototype;interface;
+StartupWMClass=rf

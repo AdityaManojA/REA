@@ -280,14 +280,19 @@ impl Agent {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (stop, wake) = (cancel.clone(), self.wake.clone());
-        std::thread::spawn(move || {
+        let work = move || {
             let r = provider.chat(&req, &stop, &mut |t| {
                 _ = tx.send(Msg::Text(t.to_string()));
                 wake();
             });
             _ = tx.send(Msg::Done(r));
             wake();
-        });
+        };
+        // The browser has no threads; its provider answers at once (`NOT_IN_BROWSER`).
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(work);
+        #[cfg(target_arch = "wasm32")]
+        work();
         self.state = State::Waiting { rx, cancel };
     }
 

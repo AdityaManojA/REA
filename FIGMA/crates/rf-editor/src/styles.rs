@@ -23,10 +23,12 @@ pub enum StyleSlot {
     Stroke,
     Text,
     Effect,
+    /// A frame's layout grids.
+    Grid,
 }
 
 impl StyleSlot {
-    pub const ALL: [StyleSlot; 4] = [StyleSlot::Fill, StyleSlot::Stroke, StyleSlot::Text, StyleSlot::Effect];
+    pub const ALL: [StyleSlot; 5] = [StyleSlot::Fill, StyleSlot::Stroke, StyleSlot::Text, StyleSlot::Effect, StyleSlot::Grid];
 
     /// The kind of style this slot takes.
     pub fn kind(self) -> StyleKind {
@@ -34,16 +36,18 @@ impl StyleSlot {
             StyleSlot::Fill | StyleSlot::Stroke => StyleKind::Paint,
             StyleSlot::Text => StyleKind::Text,
             StyleSlot::Effect => StyleKind::Effect,
+            StyleSlot::Grid => StyleKind::Grid,
         }
     }
 
-    /// Lower case name ("fill", "stroke", "text", "effect").
+    /// Lower case name ("fill", "stroke", "text", "effect", "grid").
     pub fn name(self) -> &'static str {
         match self {
             StyleSlot::Fill => "fill",
             StyleSlot::Stroke => "stroke",
             StyleSlot::Text => "text",
             StyleSlot::Effect => "effect",
+            StyleSlot::Grid => "grid",
         }
     }
 
@@ -54,6 +58,7 @@ impl StyleSlot {
             StyleSlot::Stroke => refs.stroke,
             StyleSlot::Text => refs.text,
             StyleSlot::Effect => refs.effect,
+            StyleSlot::Grid => refs.grid,
         }
     }
 
@@ -63,14 +68,16 @@ impl StyleSlot {
             StyleSlot::Stroke => refs.stroke = id,
             StyleSlot::Text => refs.text = id,
             StyleSlot::Effect => refs.effect = id,
+            StyleSlot::Grid => refs.grid = id,
         }
     }
 
     /// Whether `n` has this property: every node but pages and the root has fills, strokes
-    /// and effects; only text nodes have a text style.
+    /// and effects; only text nodes have a text style and only frames layout grids.
     fn applies_to(self, n: &Node) -> bool {
         match self {
             StyleSlot::Text => matches!(n.props, NodeProps::Text(_)),
+            StyleSlot::Grid => n.kind == rf_model::NodeKind::Frame,
             _ => true,
         }
     }
@@ -91,7 +98,8 @@ pub enum StyleError {
     /// There is nothing to make a style of (no fills, strokes or effects; an empty list) or the
     /// value is out of range.
     NothingToStyle(StyleSlot),
-    /// None of the nodes has that property (a text style needs text nodes).
+    /// None of the nodes has that property (a text style needs text nodes, a layout grid style
+    /// frames).
     NotApplicable(StyleSlot),
 }
 
@@ -103,8 +111,8 @@ impl fmt::Display for StyleError {
             StyleError::WrongKind { expected, found } => write!(f, "that style is of kind {}, but kind {} is needed", kind_name(*found), kind_name(*expected)),
             StyleError::BadName => write!(f, "a style name has 1..={MAX_STYLE_NAME_CHARS} characters"),
             StyleError::TooMany => write!(f, "the document has the most styles allowed ({MAX_STYLES})"),
-            StyleError::NothingToStyle(s) => write!(f, "there are no valid {} values to make a style of (a paint or effect style needs at least one)", s.name()),
-            StyleError::NotApplicable(s) => write!(f, "none of the nodes has a {} (a text style needs text nodes)", s.name()),
+            StyleError::NothingToStyle(s) => write!(f, "there are no valid {} values to make a style of (a paint, effect or grid style needs at least one)", s.name()),
+            StyleError::NotApplicable(s) => write!(f, "none of the nodes has a {} (a text style needs text nodes, a grid style frames)", s.name()),
         }
     }
 }
@@ -114,6 +122,7 @@ fn kind_name(k: StyleKind) -> &'static str {
         StyleKind::Paint => "paint",
         StyleKind::Text => "text",
         StyleKind::Effect => "effect",
+        StyleKind::Grid => "layout grid",
     }
 }
 
@@ -140,10 +149,12 @@ pub fn value_of(n: &Node, slot: StyleSlot) -> Option<StyleValue> {
             _ => return None,
         },
         StyleSlot::Effect => StyleValue::Effect(n.effects.clone()),
+        StyleSlot::Grid => StyleValue::Grid(n.layout_grids.clone()),
     };
     let empty = match &value {
         StyleValue::Paint(p) => p.is_empty(),
         StyleValue::Effect(e) => e.is_empty(),
+        StyleValue::Grid(g) => g.is_empty(),
         StyleValue::Text(_) => false,
     };
     (!empty && value.is_valid()).then_some(value)
@@ -156,6 +167,7 @@ pub(crate) fn matches(n: &Node, slot: StyleSlot, value: &StyleValue) -> bool {
         (StyleSlot::Fill, StyleValue::Paint(p)) => n.fills == *p,
         (StyleSlot::Stroke, StyleValue::Paint(p)) => n.strokes.len() == p.len() && n.strokes.iter().zip(p).all(|(s, p)| s.paint == *p),
         (StyleSlot::Effect, StyleValue::Effect(e)) => n.effects == *e,
+        (StyleSlot::Grid, StyleValue::Grid(g)) => n.layout_grids == *g,
         (StyleSlot::Text, StyleValue::Text(t)) => match &n.props {
             NodeProps::Text(p) => text_matches(p, t),
             _ => true,
@@ -197,6 +209,7 @@ pub(crate) fn write(n: &mut Node, slot: StyleSlot, value: &StyleValue, measure: 
                 .collect();
         }
         (StyleSlot::Effect, StyleValue::Effect(e)) => n.effects = e.clone(),
+        (StyleSlot::Grid, StyleValue::Grid(g)) => n.layout_grids = g.clone(),
         (StyleSlot::Text, StyleValue::Text(t)) => {
             if let NodeProps::Text(p) = &mut n.props {
                 write_text(p, t);
@@ -245,14 +258,17 @@ fn refit(n: &mut Node, measure: Option<&TextMeasure>) {
     };
 }
 
-/// A style value must be valid; a paint or effect style needs at least one paint or effect.
+/// A style value must be valid; a paint, effect or grid style needs at least one entry.
 fn check_value(value: &StyleValue) -> Result<(), StyleError> {
-    let empty = matches!(value, StyleValue::Paint(p) if p.is_empty()) || matches!(value, StyleValue::Effect(e) if e.is_empty());
+    let empty = matches!(value, StyleValue::Paint(p) if p.is_empty())
+        || matches!(value, StyleValue::Effect(e) if e.is_empty())
+        || matches!(value, StyleValue::Grid(g) if g.is_empty());
     if empty || !value.is_valid() {
         let slot = match value.kind() {
             StyleKind::Paint => StyleSlot::Fill,
             StyleKind::Text => StyleSlot::Text,
             StyleKind::Effect => StyleSlot::Effect,
+            StyleKind::Grid => StyleSlot::Grid,
         };
         return Err(StyleError::NothingToStyle(slot));
     }
@@ -311,7 +327,7 @@ impl Editor {
         let id = StyleId(self.doc.alloc_id());
         slot.set(&mut linked.style_refs, Some(id));
         let mut data = self.doc.data().clone();
-        data.styles.insert(id, Style { id, name, value });
+        data.styles.insert(id, Style { id, name, value, bindings: Default::default() });
         let mut ops = vec![self.replace_styles(data)];
         ops.extend(self.set_nodes(vec![linked]));
         self.commit_styles(ops);
@@ -330,7 +346,7 @@ impl Editor {
         check_value(&value)?;
         let id = StyleId(self.doc.alloc_id());
         let mut data = self.doc.data().clone();
-        data.styles.insert(id, Style { id, name, value });
+        data.styles.insert(id, Style { id, name, value, bindings: Default::default() });
         let op = self.replace_styles(data);
         self.commit_styles(vec![op]);
         Ok(id)
@@ -406,7 +422,10 @@ impl Editor {
         }
         let mut data = self.doc.data().clone();
         if let Some(s) = data.styles.get_mut(&id) {
-            s.value = value;
+            // A colour edited by hand is no longer the variable's.
+            let old = std::mem::replace(&mut s.value, value);
+            let new = &s.value;
+            s.bindings.retain(|i, _| old.color_at(*i) == new.color_at(*i));
         }
         let op = self.replace_styles(data);
         self.commit_styles(vec![op]);

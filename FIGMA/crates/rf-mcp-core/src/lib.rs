@@ -8,17 +8,24 @@
 //! Coordinates: world units (pixels at 100% zoom), origin at the canvas top-left, y grows
 //! downward. `x, y, w, h` are a node's world-space bounding box.
 
+mod commands;
 mod components;
 mod dispatch;
 mod effects;
+mod figma;
+mod grids;
+mod html;
 mod inspect;
 mod layout;
+mod library;
 mod pages;
 mod paints;
 mod present;
+mod record;
 mod prototype;
 mod render;
 mod repeat;
+mod scripts;
 mod reply;
 mod shapes;
 mod structure;
@@ -42,6 +49,7 @@ use rf_render::{fit_text_box, measure_text};
 use rf_scene::{is_top_level_frame, world_bounds, world_transform};
 use serde::Serialize;
 
+pub use commands::{CommandRow, RunCommandOut, RunCommandParams};
 pub use dispatch::{call_tool, instructions, is_read_only, list_tools, Content, Hints, Mode, ToolOutput, ToolSpec};
 pub use render::{render_rgba, BackendChoice};
 pub use repeat::{RepeatOverride, RepeatParams, Repeated, MAX_REPEAT};
@@ -51,9 +59,15 @@ pub use styles::{
     CreateStyleParams, DeleteStyleParams, ListStylesParams, SlotIo, StyleCreated, StyleDeleted, StyleKindIo, StyleOut, StyleRefsIn, StyleRefsOut, StyleUpdated,
     StylesOut, TextStyleIo, UpdateStyleParams,
 };
-pub use layout::{CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo};
+pub use grids::{GridAlignIo, GridKindIo, LayoutGridIo};
+pub use layout::{CellIo, CrossAlignIo, DirectionIo, ItemIo, LayoutIo, MainAlignIo, PaddingIo, SizingIo, TrackIo};
 pub use inspect::{AnnotationIo, CodeOut, CssUnitIo, ColorFormatIo, DevLinkIo, ExportCodeParams, HandoffIn, HandoffOut, InspectOut, InspectParams, ReadyIo};
+pub use figma::{FigmaImported, ImportFigmaParams};
+pub use html::{HtmlImported, ImportHtmlParams};
 pub use present::{InputAction, InputParams, PlayParams, PlayState, StateParams};
+pub use library::{load_library, Loaded};
+pub use scripts::{expand_calls, parse_script, ScriptCall, MAX_SCRIPT_CALLS};
+pub use record::{record_gif, RecordOptions, RecordOut, RecordParams, Recording, RECORD_MAX_SIDE};
 pub use prototype::{FlowOut, FlowsOut, OverflowIo, PresenterOut, ProtoIn, ProtoOut, ScrollIo};
 pub use text_runs::TextRun;
 pub use types::*;
@@ -400,11 +414,12 @@ pub fn kind_name(k: NodeKind) -> &'static str {
         NodeKind::Ellipse => "ellipse",
         NodeKind::RegularPolygon => "polygon",
         NodeKind::Page => "page",
+        NodeKind::Section => "section",
     }
 }
 
 fn is_container(n: &Node, root: NodeId) -> bool {
-    n.id == root || (n.parent.is_some() && matches!(n.kind, NodeKind::Frame | NodeKind::Group))
+    n.id == root || (n.parent.is_some() && matches!(n.kind, NodeKind::Frame | NodeKind::Group | NodeKind::Section))
 }
 
 fn to_json<T: Serialize>(v: &T) -> serde_json::Value {
@@ -625,6 +640,17 @@ session_tools! {
     import_svg(p: &ImportSvgParams) -> ToolResult<SvgImported>;
     batch(p: &BatchParams) -> ToolResult<BatchOut>;
 }
+
+/// What `import_svg` reads: SVG and `rf_io::FOREIGN_EXTENSIONS`.
+const IMPORT_EXTENSIONS: [&str; rf_io::FOREIGN_EXTENSIONS.len() + 1] = {
+    let mut all = ["svg"; rf_io::FOREIGN_EXTENSIONS.len() + 1];
+    let mut i = 0;
+    while i < rf_io::FOREIGN_EXTENSIONS.len() {
+        all[i + 1] = rf_io::FOREIGN_EXTENSIONS[i];
+        i += 1;
+    }
+    all
+};
 
 impl Ctx<'_> {
     // ---- helpers ----
@@ -856,6 +882,7 @@ impl Ctx<'_> {
             constraints: (n.parent.is_some() && n.kind != NodeKind::Page).then(|| structure::constraints_out(n.constraints)),
             effects: effects::effects_out(&n.effects),
             styles: styles::refs_out(&n.style_refs),
+            layout_grids: grids::grids_out(&n.layout_grids),
             sides: match n.props {
                 NodeProps::RegularPolygon { sides } => Some(sides),
                 _ => None,
@@ -868,11 +895,13 @@ impl Ctx<'_> {
                 NodeProps::Star { inner_ratio, .. } => Some(round3(inner_ratio)),
                 _ => None,
             },
+            arc: shapes::arc_out(&n.props),
             text,
             line,
             visible: n.visible,
             locked: n.locked,
-            component: components::component_out(n),
+            component: components::component_out(doc, n),
+            bound_to: components::bound_out(n),
             overrides: components::overrides_out(n),
             layout: n.layout.as_ref().map(layout::layout_out),
             item: layout::item_out(&*self.ed, id),
@@ -925,6 +954,7 @@ impl Ctx<'_> {
         let blend = p.blend_mode.map(paints::blend_to_model);
         let radius = opt(p.corner_radius, |v| size_value("corner_radius", v))?;
         let effects = effects::effects_param(&p.effects)?;
+        let grids = grids::grids_param(&p.layout_grids)?;
         layout::check(p.layout.as_ref(), p.item.as_ref())?;
         let kind = p.kind;
         let is_line = kind == CreateKind::Line;
@@ -940,6 +970,12 @@ impl Ctx<'_> {
         if p.clips_content.is_some() && kind != CreateKind::Frame {
             return err("clips_content applies to frame only", "remove clips_content");
         }
+        if grids.is_some() && kind != CreateKind::Frame {
+            return err("layout_grids applies to frame only", "remove layout_grids");
+        }
+        if kind == CreateKind::Section && p.parent.is_some() {
+            return err("a section sits on the page, not in a parent", "remove parent; frames and layers can be created inside the section afterwards");
+        }
         if p.sides.is_some() && kind != CreateKind::Polygon {
             return err("sides applies to polygon only", "remove sides (stars take points)");
         }
@@ -954,6 +990,10 @@ impl Ctx<'_> {
         };
         let point_count = count("sides", p.sides)?.or(count("points", p.points)?);
         let inner_ratio = opt(p.inner_ratio, |v| check_range("inner_ratio", v, MIN_STAR_RATIO, MAX_STAR_RATIO))?;
+        if p.arc.is_some() && kind != CreateKind::Ellipse {
+            return err("arc applies to ellipse only", "remove arc");
+        }
+        let arc = shapes::arc_param(p.arc.as_ref())?;
         if p.text.is_some() != (kind == CreateKind::Text) {
             return err("text is required for kind text and only allowed there", "pass text: {\"content\": \"...\"} with kind text");
         }
@@ -961,7 +1001,7 @@ impl Ctx<'_> {
         let label = format!("Create {kind:?}").to_lowercase();
         self.edit(&label, |s| {
             let id = match kind {
-                CreateKind::Rect | CreateKind::Ellipse | CreateKind::Polygon | CreateKind::Star | CreateKind::Frame => {
+                CreateKind::Rect | CreateKind::Ellipse | CreateKind::Polygon | CreateKind::Star | CreateKind::Frame | CreateKind::Section => {
                     let x = coord("x", need("x", p.x)?)?;
                     let y = coord("y", need("y", p.y)?)?;
                     let w = size_value("w", need("w", p.w)?)?;
@@ -972,6 +1012,7 @@ impl Ctx<'_> {
                     let r = Rect::new(x, y, x + w, y + h);
                     match kind {
                         CreateKind::Frame => s.ed.add_frame(r),
+                        CreateKind::Section => s.ed.add_section(r),
                         CreateKind::Rect => s.ed.add_shape(ShapeKind::Rectangle, r),
                         CreateKind::Ellipse => s.ed.add_shape(ShapeKind::Ellipse, r),
                         CreateKind::Polygon => s.ed.add_shape(ShapeKind::Polygon, r),
@@ -1046,11 +1087,17 @@ impl Ctx<'_> {
             if let Some(e) = effects.clone() {
                 s.ed.set_effects(e);
             }
+            if let Some(g) = grids.clone() {
+                s.ed.set_layout_grids(id, g);
+            }
             if let Some(c) = point_count {
                 s.ed.set_point_count(c);
             }
             if let Some(r) = inner_ratio {
                 s.ed.set_star_ratio(r);
+            }
+            if let Some((start, sweep, ratio)) = arc {
+                s.ed.set_ellipse_arc(start, sweep, ratio);
             }
             layout::apply(s.ed, id, p.layout.as_ref().map(Some), p.item.as_ref())?;
             let n = s.doc().get(id).expect("just created");
@@ -1076,12 +1123,13 @@ impl Ctx<'_> {
         let opacity = paints::opacity_param(p.opacity)?;
         let blend = p.blend_mode.map(paints::blend_to_model);
         let effects = effects::effects_param(&p.effects)?;
+        let grids = grids::grids_param(&p.layout_grids)?;
         layout::check(p.layout.as_ref().and_then(Option::as_ref), p.item.as_ref())?;
         let name = p.name.as_deref().map(check_name).transpose()?;
         if let Some(st) = &p.style {
             let has_fills = p.fill.is_some() || p.fills.is_some();
             let has_strokes = p.stroke.is_some() || p.strokes.is_some();
-            self.check_style_conflicts(st, has_fills, has_strokes, p.effects.is_some(), p.text.as_ref())?;
+            self.check_style_conflicts(st, has_fills, has_strokes, p.effects.is_some(), p.layout_grids.is_some(), p.text.as_ref())?;
         }
         let node = self.doc().get(id).expect("checked").clone();
         let text = match (&p.text, &node.props) {
@@ -1094,6 +1142,13 @@ impl Ctx<'_> {
         }
         if p.clips_content.is_some() && node.kind != NodeKind::Frame {
             return err(format!("clips_content applies to frame only; {} is a {}", p.id, kind_name(node.kind)), "remove clips_content");
+        }
+        if grids.is_some() && node.kind != NodeKind::Frame {
+            return err(format!("layout_grids applies to frame only; {} is a {}", p.id, kind_name(node.kind)), "remove layout_grids");
+        }
+        let arc = shapes::arc_param(p.arc.as_ref())?;
+        if arc.is_some() && rf_model::ellipse_arc(&node.props).is_none() {
+            return err(format!("arc applies to ellipse only; {} is a {}", p.id, kind_name(node.kind)), "remove arc");
         }
         // The text's mode after this call: as asked, else `w` makes an auto-width box wrap.
         let text_mode = match &node.props {
@@ -1109,10 +1164,12 @@ impl Ctx<'_> {
             self.ed.can_be_mask(id).or_else(shapes::shape_err)?;
         }
         let geometry_or_paint = [x, y, w, h, rotation, radius].iter().any(Option::is_some)
+            || arc.is_some()
             || p.clips_content.is_some()
             || p.mask.is_some()
             || p.constraints.is_some()
             || effects.is_some()
+            || grids.is_some()
             || fill.is_some()
             || stroke.is_some()
             || opacity.is_some()
@@ -1124,7 +1181,7 @@ impl Ctx<'_> {
         if !geometry_or_paint && name.is_none() && p.visible.is_none() && p.locked.is_none() && p.handoff.is_none() && p.prototype.is_none() {
             return err(
                 "nothing to update",
-                "pass at least one of x, y, w, h, rotation, corner_radius, clips_content, mask, constraints, effects, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff, prototype",
+                "pass at least one of x, y, w, h, rotation, corner_radius, arc, clips_content, mask, constraints, effects, layout_grids, fill(s), stroke(s), opacity, blend_mode, name, visible, locked, text, style, layout, item, handoff, prototype",
             );
         }
         if node.locked && p.locked != Some(false) && geometry_or_paint {
@@ -1158,7 +1215,7 @@ impl Ctx<'_> {
             } else if w.is_some() || h.is_some() {
                 let b = world_bounds(s.doc(), id).unwrap_or_default();
                 let d = Vec2::new(w.map_or(0.0, |w| w - b.width()), h.map_or(0.0, |h| h - b.height()));
-                if d != Vec2::ZERO {
+                if !negligible(d) {
                     s.ed.begin_resize(Handle::BottomRight);
                     s.ed.update_drag(d);
                     s.ed.end_drag();
@@ -1176,7 +1233,7 @@ impl Ctx<'_> {
             if x.is_some() || y.is_some() {
                 let b = world_bounds(s.doc(), id).unwrap_or_default();
                 let d = Vec2::new(x.map_or(0.0, |x| x - b.x0), y.map_or(0.0, |y| y - b.y0));
-                if d != Vec2::ZERO {
+                if !negligible(d) {
                     s.ed.nudge(d);
                 }
             }
@@ -1187,6 +1244,9 @@ impl Ctx<'_> {
                         notes.push(format!("corner_radius clamped to {} (half the shorter side)", round3(radii[0])));
                     }
                 }
+            }
+            if let Some((start, sweep, ratio)) = arc {
+                s.ed.set_ellipse_arc(start, sweep, ratio);
             }
             if let Some(c) = p.clips_content {
                 s.ed.set_clips_content(id, c);
@@ -1199,6 +1259,9 @@ impl Ctx<'_> {
             }
             if let Some(e) = effects.clone() {
                 s.ed.set_effects(e);
+            }
+            if let Some(g) = grids.clone() {
+                s.ed.set_layout_grids(id, g);
             }
             if let Some(f) = fill.clone() {
                 s.ed.set_fills(f);
@@ -1494,30 +1557,49 @@ impl Ctx<'_> {
         paints::fills_param(&fill, &fills)
     }
 
-    /// Imports an SVG file from the document's folder as one group (one undo step).
+    /// Imports an SVG, design or drawing file from the document's folder (one undo step).
     pub fn import_svg(&mut self, p: &ImportSvgParams) -> ToolResult<SvgImported> {
-        let path = render::resolve_input_path(&self.dir()?, &p.path, &["svg"])?;
+        let path = render::resolve_input_path(&self.dir()?, &p.path, &IMPORT_EXTENSIONS)?;
         let parent = p.parent.as_deref().map(|s| self.container(s)).transpose()?;
-        let bytes = render::read_limited(&path, rf_io::MAX_SVG_BYTES)?;
-        let text = String::from_utf8(bytes).map_err(|_| ToolError::new("the SVG is not UTF-8 text", "save it as UTF-8"))?;
-        let name = path.file_name().map_or_else(|| "SVG".into(), |n| n.to_string_lossy().into_owned());
-        let imp = rf_io::import_svg(&text, &name).map_err(|e| ToolError::new(format!("could not import {:?}: {e}", p.path), "check the file is a valid SVG"))?;
-        self.room_for(imp.doc.len().saturating_sub(1))?;
-        let unsupported = imp.summary();
-        self.edit("Import SVG", |s| {
-            let made = s.ed.paste(&imp.doc, kurbo::Vec2::ZERO);
-            let Some(&group) = made.first() else {
-                return err("the SVG could not be added", "the document's images may be full (256 MB decoded)");
-            };
-            if let Some(parent) = parent.filter(|p| s.doc().get(group).and_then(|n| n.parent) != Some(*p)) {
-                let index = s.doc().children(parent).len();
-                if !s.ed.move_node(group, parent, index) {
-                    return err("could not move the import into parent", "pass a frame, group or the root");
+        let name = path.file_name().map_or_else(|| "Import".into(), |n| n.to_string_lossy().into_owned());
+        let ext = path.extension().map_or_else(String::new, |e| e.to_string_lossy().to_ascii_lowercase());
+        let failed = |e: rf_io::IoError| ToolError::new(format!("could not import {:?}: {e}", p.path), format!("check the file is a valid .{ext} file"));
+        let (doc, unsupported) = if ext == "svg" {
+            let bytes = render::read_limited(&path, rf_io::MAX_SVG_BYTES)?;
+            let text = String::from_utf8(bytes).map_err(|_| ToolError::new("the SVG is not UTF-8 text", "save it as UTF-8"))?;
+            let imp = rf_io::import_svg(&text, &name).map_err(failed)?;
+            let summary = imp.summary();
+            (imp.doc, summary)
+        } else {
+            let bytes = render::read_limited(&path, rf_io::MAX_FOREIGN_BYTES)?;
+            let mut doc = rf_model::Document::new(0);
+            let imp = rf_io::import_foreign_into(&mut doc, &bytes, &name, &ext).map_err(failed)?;
+            let summary = rf_io::unsupported_summary(&imp.unsupported);
+            (doc, summary)
+        };
+        self.room_for(doc.len().saturating_sub(1))?;
+        self.edit(if ext == "svg" { "Import SVG" } else { "Import" }, |s| {
+            let made = s.ed.paste(&doc, kurbo::Vec2::ZERO);
+            if made.is_empty() {
+                return err("the import could not be added", "the document's images may be full (256 MB decoded)");
+            }
+            if let Some(parent) = parent {
+                for &node in &made {
+                    if s.doc().get(node).and_then(|n| n.parent) == Some(parent) {
+                        continue;
+                    }
+                    let index = s.doc().children(parent).len();
+                    if !s.ed.move_node(node, parent, index) {
+                        return err("could not move the import into parent", "pass a frame, group or the root");
+                    }
                 }
             }
-            s.select(&[group]);
-            let mut ids = vec![format_id(group)];
-            ids.extend(s.doc().children(group).iter().map(|c| format_id(*c)));
+            s.select(&made);
+            let mut ids = Vec::new();
+            for &node in &made {
+                ids.push(format_id(node));
+                ids.extend(s.doc().children(node).iter().map(|c| format_id(*c)));
+            }
             Ok(SvgImported { ids, unsupported })
         })
     }
@@ -1529,6 +1611,7 @@ impl Ctx<'_> {
             ExportFormatIn::Jpg => "jpg",
             ExportFormatIn::Svg => "svg",
             ExportFormatIn::Pdf => "pdf",
+            ExportFormatIn::Penpot => "penpot",
         };
         let target = render::resolve_output_path(&self.dir()?, &p.path, ext)?;
         let scale = check_range("scale", p.scale.unwrap_or(1.0), 0.01, 8.0)?;
@@ -1540,6 +1623,12 @@ impl Ctx<'_> {
         let write = |bytes: &[u8]| {
             std::fs::write(&target, bytes).map_err(|e| ToolError::new(format!("could not write the file: {e}"), "check the folder exists and is writable"))
         };
+        if p.format == ExportFormatIn::Penpot {
+            let title = target.file_stem().map_or_else(|| "Untitled".into(), |s| s.to_string_lossy().into_owned());
+            let out = rf_io::export_penpot(self.doc(), &title).map_err(|e| ToolError::new(format!("{e}"), "retry"))?;
+            write(&out.bytes)?;
+            return Ok(Exported { path: target.display().to_string(), width: 0, height: 0, scale: round3(scale), warnings: out.warnings });
+        }
         if p.format == ExportFormatIn::Svg {
             let tops = if ids.is_empty() { self.doc().children(self.ed.current_page()).to_vec() } else { ids.clone() };
             let svg = rf_io::export_svg(self.doc(), &tops, scale).map_err(|e| ToolError::new(format!("{e}"), "pass visible nodes"))?;
@@ -1690,3 +1779,9 @@ fn substitute(v: serde_json::Value, made: &[Option<String>]) -> ToolResult<serde
 
 #[cfg(test)]
 mod tests;
+
+/// True when `d` is only floating-point noise from recomputing bounds (which differs between
+/// CPUs, e.g. with fused multiply-add), so asking for the current position or size again is a no-op.
+fn negligible(d: Vec2) -> bool {
+    d.x.abs() < 1e-6 && d.y.abs() < 1e-6
+}

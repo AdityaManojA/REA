@@ -1,5 +1,5 @@
 //! The keyboard shortcuts window (F1, Help > Keyboard shortcuts, the "Shortcuts…" button):
-//! every command of the palette's table (`palette::commands`) with its keys, searchable.
+//! every command of the command registry (`commands::commands`) with its keys, searchable.
 //! Generated from that one table, so it cannot drift from what the keys do.
 
 use egui::{Key, Modifiers, RichText};
@@ -8,18 +8,21 @@ use crate::palette::{commands, score};
 use crate::ui::{record_rect, Action};
 
 /// Mouse and modifier gestures on the canvas (not commands, so not in the table).
-const GESTURES: [(&str, &str); 11] = [
+const GESTURES: [(&str, &str); 14] = [
     ("Draw squares and circles / from the centre", "Shift / Alt while drawing"),
     ("Select a group as a whole / the deepest layer", "Click / Ctrl+click"),
     ("Step into a group / out of it", "Double-click or Enter / Esc"),
     ("Next / previous layer", "Tab / Shift+Tab"),
+    ("Pick from every layer under the pointer", "Right click"),
     ("Copy while moving / keep the ratio while resizing", "Alt+drag / Shift"),
     ("Pan / zoom", "Space+drag, middle drag / Ctrl+wheel"),
     ("Nudge (10 units with Shift)", "Arrows"),
+    ("Rotate (15 degree steps with Shift)", "Drag outside a corner"),
     ("Layer opacity 10–100%", "1–9, 0"),
     ("Measure / add a guide / drag without snapping", "Alt+hover / drag from a ruler / Ctrl"),
     ("Pen: corner / smooth point / close / finish", "Click / drag / click the first point / Enter, Esc, double-click"),
     ("Edit a vector's points / break a handle's symmetry", "Double-click or Enter / Alt+drag a handle"),
+    ("Move the keyboard between panels / back to the canvas", "F6, Shift+F6 / Esc"),
 ];
 
 #[derive(Debug, Clone, Default)]

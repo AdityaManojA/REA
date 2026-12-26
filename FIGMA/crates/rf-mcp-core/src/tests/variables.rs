@@ -54,10 +54,11 @@ fn theme(s: &mut Session) {
 fn the_tools_are_listed_with_hints_and_short_descriptions() {
     for mode in [Mode::Headless, Mode::Live] {
         let tools = list_tools(mode);
-        for name in ["list_variables", "set_variable", "bind_variable", "set_mode"] {
+        for name in ["list_variables", "set_variable", "bind_variable", "set_mode", "bind_style_color", "export_variables_json", "import_variables_json"] {
             let t = tools.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} listed"));
-            assert_eq!(t.annotations.read_only_hint, name == "list_variables");
-            assert_eq!(is_read_only(name), name == "list_variables");
+            let read = name == "list_variables" || name == "export_variables_json";
+            assert_eq!(t.annotations.read_only_hint, read);
+            assert_eq!(is_read_only(name), read);
         }
     }
 }
@@ -211,4 +212,70 @@ fn variables_survive_save_and_open() {
     // Still live after reopening: change a value and the bound width follows.
     ok(&mut s, "set_variable", json!({"collection":"Theme","name":"w","values":{"Dark":120}}));
     assert_eq!(info(&mut s, &rect).w, 120.0);
+}
+
+#[test]
+fn aliases_scopes_and_style_colours_through_the_tools() {
+    let mut s = session();
+    let (frame, rect) = scene(&mut s);
+    theme(&mut s);
+    ok(&mut s, "set_variable", json!({"collection":"Prim","name":"brand/red","type":"color","value":"#FF0000"}));
+    let r = ok(&mut s, "set_variable", json!({"collection":"Theme","name":"bg","aliases":{"Dark":"brand/red"},"scopes":["fill","stroke"]}));
+    assert_eq!(r["created"], false);
+    let list = ok(&mut s, "list_variables", json!({}));
+    let bg = &list["collections"][0]["variables"][0];
+    assert_eq!(bg["aliases"]["Dark"]["name"], "Prim/brand/red");
+    assert_eq!(bg["values"]["Dark"], "#FF0000");
+    assert_eq!(bg["scopes"], json!(["fill", "stroke"]));
+    assert!(list["collections"][1]["variables"][0].get("aliases").is_none(), "absent when unused");
+    ok(&mut s, "set_variable", json!({"collection":"Theme","name":"w","scopes":["size"]}));
+    refused(&mut s, "bind_variable", json!({"ids":[rect],"field":"gap","variable":"w"}), "scopes");
+    refused(&mut s, "set_variable", json!({"collection":"Theme","name":"w","scopes":["nope"]}), "unknown scope");
+    refused(&mut s, "set_variable", json!({"collection":"Prim","name":"brand/red","aliases":{"Mode 1":"bg"}}), "back to the variable");
+    ok(&mut s, "set_variable", json!({"collection":"Theme","name":"bg","aliases":{"Dark":null}}));
+    // A style colour follows the layer's mode.
+    ok(&mut s, "bind_variable", json!({"ids":[rect],"field":"fill","variable":"bg"}));
+    ok(&mut s, "bind_variable", json!({"ids":[rect],"field":"fill","unbind":true}));
+    let style = ok(&mut s, "create_style", json!({"name": "Surface", "from": rect, "slot": "fill"}))["id"].as_str().unwrap().to_string();
+    let r = ok(&mut s, "bind_style_color", json!({"style":style,"variable":"bg"}));
+    assert_eq!(r["index"], 0);
+    ok(&mut s, "set_mode", json!({"ids":[frame],"collection":"Theme","mode":"Dark"}));
+    let red = rf_model::Paint::Solid(rf_model::Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }); // Dark kept the red it last resolved to
+    assert_eq!(s.doc().get(parse_id(&rect).unwrap()).unwrap().fills, [red]);
+    let list = ok(&mut s, "list_variables", json!({}));
+    assert_eq!(list["style_bindings"][0]["name"], "bg");
+    refused(&mut s, "bind_style_color", json!({"style":style,"variable":"w"}), "expected a Color");
+    refused(&mut s, "bind_style_color", json!({"style":style,"index":4,"variable":"bg"}), "no solid colour");
+    refused(&mut s, "bind_style_color", json!({"style":"x"}), "malformed style id");
+    ok(&mut s, "bind_style_color", json!({"style":style,"unbind":true}));
+    assert!(ok(&mut s, "list_variables", json!({})).get("style_bindings").is_none());
+}
+
+#[test]
+fn tokens_export_and_import_through_the_tools() {
+    let mut s = session();
+    theme(&mut s);
+    ok(&mut s, "set_variable", json!({"collection":"Theme","name":"brand/primary","type":"color","value":"#0066FF"}));
+    let out = ok(&mut s, "export_variables_json", json!({"collection":"Theme"}));
+    let text = out["json"].as_str().unwrap().to_string();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(file["Dark"]["brand"]["primary"], json!({"$type":"color","$value":"#0066FF"}));
+    assert_eq!(file["$extensions"]["rf"]["modes"], json!(["Light", "Dark"]));
+    refused(&mut s, "export_variables_json", json!({"collection":"Nope"}), "no variable collection");
+    // Into the same document: nothing changes but the data is accepted; into another name: a copy.
+    let before = ok(&mut s, "list_variables", json!({}));
+    let r = ok(&mut s, "import_variables_json", json!({"json": text.clone(), "collection": "Copy"}));
+    assert_eq!((r["variables"].as_u64(), r["modes"].clone()), (Some(3), json!(["Light", "Dark"])));
+    let list = ok(&mut s, "list_variables", json!({}));
+    assert_eq!(list["collections"][1]["name"], "Copy");
+    assert_eq!(list["collections"][1]["variables"].as_array().unwrap().len(), 3);
+    assert_eq!(list["collections"][0], before["collections"][0]);
+    assert_eq!(undo(&mut s, 1).done, 1);
+    assert_eq!(ok(&mut s, "list_variables", json!({})), before);
+    ok(&mut s, "import_variables_json", json!({"json": text}));
+    assert_eq!(ok(&mut s, "list_variables", json!({})), before, "the same file into its own collection changes nothing");
+    refused(&mut s, "import_variables_json", json!({"json": "{}"}), "no modes");
+    refused(&mut s, "import_variables_json", json!({"json": "[1]"}), "JSON object");
+    refused(&mut s, "import_variables_json", json!({"json": r##"{"A":{"x":{"$type":"color","$value":"#FFF"}}}"##}), "names no collection");
+    refused(&mut s, "import_variables_json", json!({"json": r##"{"Light":{"bg":{"$type":"number","$value":1}}}"##, "collection":"Theme"}), "Color");
 }

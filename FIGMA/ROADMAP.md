@@ -40,7 +40,7 @@ L (> 2 weeks) for one developer; estimates, not commitments.
 | Text: line height, letter and paragraph spacing, case, underline, auto-resize modes | S | Done |
 | Frame tool (artboards and nested frames) | S | Done |
 | Polygon and star tools; per-corner radius | S | Done |
-| Arcs, pies and donuts on ellipses | S | Planned |
+| Arcs, pies and donuts on ellipses | S | Done (wave 8) |
 | Pages | S | Done (add, duplicate, delete, rename, reorder, background; per-page guides and view; files from before pages load as one page) |
 
 ## Wave 2 — precision and interchange
@@ -129,31 +129,35 @@ models were dropped by decision: Claude only.
 
 ## Wave 8 — depth on waves 3 and 4
 
+Done 2026-12-05 (1,006 tests).
+
 | Feature | Effort | Status |
 |---|---|---|
-| Component properties: boolean, text, instance swap (preferred values), variant; exposed nested instances; descriptions | M | Planned |
-| Push instance changes to the main; go to main; restore a deleted main | S | Planned |
-| Variable aliases, scopes, groups; variables inside styles | M | Planned |
-| Variables import and export as JSON (design tokens) | S | Planned |
-| Auto layout: vertical wrap, auto gap (space between), text baseline alignment, on-canvas padding and gap handles, strokes included in layout | M | Planned |
-| Grid auto layout (fixed / hug / `fr` tracks, spans) | M | Planned |
-| Layout grid styles; column and row layout grids | S | Planned |
-| Sections | S | Planned |
-| Background blur drawn (stored today, not drawn) | M | Planned |
-| Arcs, pies and donuts on ellipses (from wave 1) | S | Planned |
-| PDF export: shadows and blur as images; dev links open in the browser on click (from wave 5) | S | Planned |
-| Code export as React components with Tailwind classes (next to HTML + CSS) | M | Planned |
+| Component properties: boolean, text, instance swap (preferred values), variant; exposed nested instances; descriptions | M | Done (variant values only on outer instances; while a property value is set it wins over a direct override of the bound layer) |
+| Push instance changes to the main; go to main; restore a deleted main | S | Done (deleting a main keeps its instances linked; restore rebuilds the layers but not the old property definitions; push writes overrides, not property values) |
+| Variable aliases, scopes, groups; variables inside styles | M | Done (style colours bind in the UI for paint styles; effect styles through MCP and the editor only) |
+| Variables import and export as JSON (design tokens) | S | Done (W3C format, one file per collection, modes as top-level keys; colours are 8-bit hex) |
+| Auto layout: vertical wrap, auto gap (space between), text baseline alignment, on-canvas padding and gap handles, strokes included in layout | M | Done (baseline is approximate, 0.8 em; strokes in layout counts children's strokes only; grids get padding handles only) |
+| Grid auto layout (fixed / hug / `fr` tracks, spans) | M | Done (spanning children don't size hug tracks; `fr` tracks have no minimum) |
+| Layout grid styles; column and row layout grids | S | Done (up to 8 grids per frame; snapping to column and row edges) |
+| Sections | S | Done (top level only; select by outline or the layers list) |
+| Background blur drawn (stored today, not drawn) | M | Done in the window, PNG export, MCP render and presenter; SVG still leaves it out; drawn before the layer's own opacity |
+| Arcs, pies and donuts on ellipses (from wave 1) | S | Done |
+| PDF export: shadows and blur as images; dev links open in the browser on click (from wave 5) | S | Done (effects rendered at 216 dpi; a warning only when no graphics adapter is available); prototype open link opens the browser too |
+| Code export as React components with Tailwind classes (next to HTML + CSS) | M | Done (one component per exported frame; arbitrary values, no matching to Tailwind's scale) |
 
 ## Wave 9 — interchange
 
+Done 2026-12-25 except where a row says otherwise.
+
 | Feature | Effort | Status | Reference |
 |---|---|---|---|
-| Figma REST API file JSON import (documented public format) | M | Planned | `craft-figma-rest` |
-| `.fig` import, read-only, best effort (after the REST JSON import) | L | Planned; approach decided (see below) | `craft-fig`, `craft-kiwi` (clean-room) |
-| Sketch import | M | Planned | `craft-sketch` |
-| Penpot import and export | M | Planned | `craft-penpot` |
-| Fuller SVG import (text, clip paths, masks, filters, patterns) | M | Planned | `craft-svg`, VectorCraft `crates/svg` |
-| EPS, AI (PDF-compatible), DXF, EMF/WMF, PSD, Affinity import | L | Planned | `craft-eps`, `craft-ps`, `craft-dxf`, `craft-metafile`, `craft-psd`, `craft-affinity` |
+| Figma REST API file JSON import (documented public format) | M | Done (pages, layers, paints, effects, text runs, auto layout, grids; instances become frames; no shared styles, variables or prototypes; tested on hand-written fixtures only) | `craft-figma-rest` |
+| `.fig` import, read-only, best effort (after the REST JSON import) | L | Planned; blocked until the owner provides `.fig` files saved themselves (clean-room approach below) | `craft-fig`, `craft-kiwi` (clean-room) |
+| Sketch import | M | Done (symbols as components; library symbols become frames; intersect/difference drawn as union) | `craft-sketch` |
+| Penpot import and export | M | Done, best effort (uncompressed layout only; component links lost; export checked only by re-importing into rf) | `craft-penpot` |
+| Fuller SVG import (text, clip paths, masks, filters, patterns) | M | Done (editable text; masks as outlines; drop shadow and blur filters; single-image patterns) | `craft-svg`, VectorCraft `crates/svg` |
+| EPS, AI (PDF-compatible), DXF, EMF/WMF, PSD, Affinity import | L | PDF and PDF-compatible AI (text as outlines, no clipping), ASCII DXF and 8-bit PSD done; EPS, EMF/WMF and Affinity still planned | `craft-eps`, `craft-ps`, `craft-dxf`, `craft-metafile`, `craft-psd`, `craft-affinity` |
 
 `.fig` approach (decided 2026-11-30; rf stays open source): read only, never write `.fig`;
 written from files we saved ourselves, without inspecting Figma's app, and kept separate
@@ -163,44 +167,52 @@ feature. Expect the format to change without notice.
 
 ## Wave 10 — polish before release
 
+Done 2026-12-25 except where a row says otherwise.
+
 | Feature | Effort | Status | Reference |
 |---|---|---|---|
-| Spell check in text layers | M | Planned | `craft-proof` (Hunspell dictionaries) |
-| Crash-safe saves | S | Planned | `craft-atomic` |
-| Colour picker models: HSL, HSB, OKLCH; eyedropper | S | Planned | |
-| Select-layer menu (every layer under the pointer); rotation origin handle | S | Planned | |
-| Rename several layers at once (match, numbering) | S | Planned | |
-| Light and dark themes; resizable panels | S | Planned | |
-| Keyboard access and screen readers | M | Planned | AccessKit |
-| Print | S | Planned | `craft-print` |
-| One command registry shared by menus, shortcuts, the quick-actions palette and MCP, so every UI action is scriptable | M | Planned | FigCraft `crates/engine` |
-| Icons and UI kits panel: open-licensed icon sets (Lucide, ISC; Phosphor, MIT), searchable, placed as editable vectors | M | Planned | Licences checked against `about.toml` before bundling |
-| Accessibility checks: text contrast (WCAG AA / AAA) in Inspect mode; colour-blindness preview of the canvas | S | Planned | |
-| Auto-save and crash recovery: periodic background saves, restore offered after a crash | S | Planned | `craft-atomic` |
+| Spell check in text layers | M | Done (`spellbook`; no bundled dictionary because of its licence: uses a chosen .dic, rf's dictionaries folder or the system's) | `craft-proof` (Hunspell dictionaries) |
+| Crash-safe saves | S | Done | `craft-atomic` |
+| Colour picker models: HSL, HSB, OKLCH; eyedropper | S | Done | |
+| Select-layer menu (every layer under the pointer); rotation origin handle | S | Done (right-click menu; drag outside a corner to rotate; Shift+O shows the origin) | |
+| Rename several layers at once (match, numbering) | S | Done (Ctrl+R) | |
+| Light and dark themes; resizable panels | S | Done (right-side panels resize; the toolbar stays fixed) | |
+| Keyboard access and screen readers | M | Done (AccessKit, F6 between panels); not yet tried with a real screen reader | AccessKit |
+| Print | S | Done (through a temporary PDF; `lp` on Linux and macOS prints without a dialog) | `craft-print` |
+| One command registry shared by menus, shortcuts, the quick-actions palette and MCP, so every UI action is scriptable | M | Done (`list_commands`, `run_command` in the live app; top-bar buttons keep their own tooltips) | FigCraft `crates/engine` |
+| Icons and UI kits panel: open-licensed icon sets (Lucide, ISC; Phosphor, MIT), searchable, placed as editable vectors | M | Done for 225 Lucide icons; no Phosphor set or UI kits yet | Licences checked against `about.toml` before bundling |
+| Accessibility checks: text contrast (WCAG AA / AAA) in Inspect mode; colour-blindness preview of the canvas | S | Done | |
+| Auto-save and crash recovery: periodic background saves, restore offered after a crash | S | Done (every 2 minutes to rf's recovery folder) | `craft-atomic` |
 
 ## Wave 11 — reuse across files and media
 
+Done 2026-12-25 except where a row says otherwise.
+
 | Feature | Effort | Status |
 |---|---|---|
-| Local libraries: publish components, styles and variables from one `.rf` file, use them in others, update notices when the library changes | L | Planned |
-| Image editing on image fills: crop, exposure, contrast, saturation, temperature, filters | M | Planned |
-| Prototype recording: play a flow and save it as MP4 or GIF | M | Planned |
-| Scripts panel: save, name and rerun MCP batches ("rename layers", "12-column grid") | S | Planned |
+| Local libraries: publish components, styles and variables from one `.rf` file, use them in others, update notices when the library changes | L | Done (every asset of a published file is shared; update resets overrides on replaced layers) |
+| Image editing on image fills: crop, exposure, contrast, saturation, temperature, filters | M | Done for exposure, contrast, saturation, temperature and tint; on-canvas crop handles and filter presets planned |
+| Prototype recording: play a flow and save it as MP4 or GIF | M | Done as GIF (no free MP4 encoder); the app records what plays by itself |
+| Scripts panel: save, name and rerun MCP batches ("rename layers", "12-column grid") | S | Done (scripts saved in the document; one undo step per run) |
 
 ## Wave 12 — performance and platforms
 
+Done 2026-12-26.
+
 | Feature | Effort | Status |
 |---|---|---|
-| Large files: benchmark at 10,000+ layers; culling, cached layers and tiled rendering so editing stays smooth | M | Planned |
-| macOS and Linux builds: packages, signing, CI release jobs | M | Planned |
-| rf in the browser: a WebAssembly build on WebGPU (files through the browser's file access) | L | Planned |
+| Large files: benchmark at 10,000+ layers; culling, cached layers and tiled rendering so editing stays smooth | M | Done (benchmark at 10k/25k/50k; viewport culling, fast hit-testing, virtual layers list, lighter settle; at 50k a frame at 100% builds in about 0.5 ms; zoomed out to everything still about 80 ms, per-artboard caching would be next; no tiled rendering needed) |
+| macOS and Linux builds: packages, signing, CI release jobs | M | Done (Linux tarball, AppImage and .deb; macOS universal .app in a .dmg, ad-hoc signed, Developer ID and notarization when secrets exist; macOS in CI; not yet run on a real Mac) |
+| rf in the browser: a WebAssembly build on WebGPU (files through the browser's file access) | L | Done (WebGPU only; open and download files; no live MCP server, assistant, collaboration, system fonts or recovery in the browser; checked in headless Chromium on a software adapter) |
 
 ## Wave 13 — bigger bets
 
+Done 2026-12-26.
+
 | Feature | Effort | Status |
 |---|---|---|
-| Code to design: import an HTML page or a React component as editable frames and auto layout | L | Planned |
-| Collaboration over a local network: two or more people editing one file, no server or account | L | Planned |
+| Code to design: import an HTML page or a React component as editable frames and auto layout | L | Done (HTML and CSS parsed by rf itself: cascade, flexbox, grid, tables, text runs, gradients, borders, shadows; React through rf's own React + Tailwind export, other components rendered to HTML first; no scripts, floats, pseudo-elements or transforms) |
+| Collaboration over a local network: two or more people editing one file, no server or account | L | Done (one person hosts, others join with a code; host checks every change; per-person undo; cursors and selections shown; traffic not encrypted; the session ends when the host leaves) |
 
 ## Lowest priority
 
@@ -228,7 +240,7 @@ documentation, one case per documented rule; a generated menu-coverage checklist
 
 ## Known technical risks
 
-- Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur still needs what lies behind a layer, which this path does not provide.
+- Shadows and blur use a separate path (vello has no filters): rectangles use vello's blurred rounded rectangles, everything else is drawn off-screen and blurred by a small render-pass shader. Background blur draws the page behind the layer off-screen and blurs it; its cache key covers the whole page, so any edit on that page blurs it again.
 - Boolean operations use `linesweeper` directly on the Bezier outlines, so results keep the inputs' curves (cut where they cross) instead of refitted polylines.
 - The assistant panel is tested only against a stand-in for Anthropic's API; the first real run needs an API key on a user's machine.
 - `.fig` is an unstable internal format; the importer will need upkeep when Figma changes it.

@@ -25,7 +25,7 @@ fn styled() -> (Document, NodeId, NodeId, [StyleId; 3]) {
         StyleValue::Effect(vec![Effect::new(EffectKind::DropShadow)]),
     ];
     for ((id, value), name) in ids.iter().zip(values).zip(["Brand/Red", "Type/Body", "Shadow"]) {
-        d.data_mut().styles.insert(*id, Style { id: *id, name: name.into(), value });
+        d.data_mut().styles.insert(*id, Style { id: *id, name: name.into(), value, bindings: Default::default() });
     }
     let n = d.get_mut(r).unwrap();
     n.fills = vec![red()];
@@ -87,7 +87,7 @@ fn invalid_styles_are_rejected() {
     let (mut d, ..) = styled();
     for _ in 0..rf_model::MAX_STYLES {
         let id = StyleId(d.alloc_id());
-        d.data_mut().styles.insert(id, Style { id, name: "s".into(), value: StyleValue::Paint(vec![red()]) });
+        d.data_mut().styles.insert(id, Style { id, name: "s".into(), value: StyleValue::Paint(vec![red()]), bindings: Default::default() });
     }
     invalid(&d, "too many styles");
 }

@@ -72,6 +72,35 @@ fn create_polygon_and_star_with_counts() {
 }
 
 #[test]
+fn ellipse_arcs_create_report_and_update() {
+    let mut s = session();
+    let e = create(&mut s, json!({"kind":"ellipse","x":10,"y":10,"w":60,"h":60,"arc":{"sweep":90}})).unwrap();
+    let n = info(&mut s, &e.id);
+    assert_eq!(n.arc, Some(shapes::ArcIo { start: Some(0.0), sweep: Some(90.0), inner_ratio: Some(0.0) }));
+    assert_eq!(s.doc_summary().undo_label.as_deref(), Some("create ellipse"));
+    // A quarter pie: the bounds are still the ellipse's box.
+    assert_eq!(e.bounds, Bounds { x: 10.0, y: 10.0, w: 60.0, h: 60.0 });
+    // Update changes only the values given; the whole ellipse reports no arc.
+    let u = update(&mut s, json!({"id": e.id, "arc": {"start": -90, "inner_ratio": 0.5}})).unwrap();
+    assert!(u.changed);
+    assert_eq!(info(&mut s, &e.id).arc, Some(shapes::ArcIo { start: Some(270.0), sweep: Some(90.0), inner_ratio: Some(0.5) }));
+    update(&mut s, json!({"id": e.id, "arc": {"start": 0, "sweep": 360, "inner_ratio": 0}})).unwrap();
+    assert_eq!(info(&mut s, &e.id).arc, None);
+    let r = rect(&mut s, 200.0, 10.0);
+    let before = snapshot(&s);
+    for (v, needle) in [
+        (json!({"kind":"rect","x":0,"y":0,"w":10,"h":10,"arc":{"sweep":90}}), "ellipse only"),
+        (json!({"kind":"ellipse","x":0,"y":0,"w":10,"h":10,"arc":{"sweep":400}}), "out of range"),
+        (json!({"kind":"ellipse","x":0,"y":0,"w":10,"h":10,"arc":{"inner_ratio":1.5}}), "out of range"),
+    ] {
+        let r = create(&mut s, v);
+        rejected(&s, &before, r, needle);
+    }
+    let u = update(&mut s, json!({"id": r, "arc": {"sweep": 90}}));
+    rejected(&s, &before, u, "ellipse only");
+}
+
+#[test]
 fn text_layout_fields_create_report_and_update() {
     let mut s = session();
     let t = create(

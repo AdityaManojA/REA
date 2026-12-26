@@ -29,10 +29,11 @@ pub trait SystemClipboard {
     }
 }
 
-#[cfg(not(test))]
+/// The system clipboard (none in tests, nor in the browser, where copy and paste stay in the page).
+#[cfg(not(any(test, target_arch = "wasm32")))]
 struct Os(arboard::Clipboard);
 
-#[cfg(not(test))]
+#[cfg(not(any(test, target_arch = "wasm32")))]
 impl SystemClipboard for Os {
     fn get_text(&mut self) -> Option<String> {
         self.0.get_text().ok()
@@ -68,9 +69,9 @@ pub struct Clipboard {
 impl Clipboard {
     /// The system clipboard if there is one (never in tests), with the in-process fallback.
     pub fn new() -> Self {
-        #[cfg(test)]
+        #[cfg(any(test, target_arch = "wasm32"))]
         let system = None;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, target_arch = "wasm32")))]
         let system = match arboard::Clipboard::new() {
             Ok(c) => Some(Box::new(Os(c)) as Box<dyn SystemClipboard>),
             Err(e) => {

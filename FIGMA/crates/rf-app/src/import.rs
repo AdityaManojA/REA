@@ -95,19 +95,79 @@ fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| rf_io::IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Imports `paths` (SVG and PNG/JPEG/WebP/GIF files; others are reported and skipped)
-/// centred on `at` as one undo step. Images become image-filled rectangles named after
+/// For an HTML page `Some(false)`, for a React component (`.jsx`) `Some(true)`.
+fn html_kind(path: &Path) -> Option<bool> {
+    let ext = path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+    rf_io::HTML_EXTENSIONS.contains(&ext.as_str()).then_some(ext == "jsx")
+}
+
+/// A page (or component) as one frame with auto layout; the files it links are read from its
+/// folder and the folder above (none for a file picked in the browser).
+fn import_html(clip: &mut Document, file: &Source, name: &str, jsx: bool) -> Result<rf_io::HtmlImport, String> {
+    let text = file.read(rf_io::MAX_HTML_BYTES).and_then(|b| String::from_utf8(b).map_err(|_| "not UTF-8 text".into()))?;
+    let base = file.path().parent().unwrap_or(Path::new("."));
+    let files = rf_io::html_files_in(base, base.parent().unwrap_or(base));
+    let src = rf_io::HtmlSource { name, width: rf_io::DEFAULT_VIEWPORT, jsx, files: &files };
+    rf_io::import_html_into(clip, &text, &src).map_err(|e| e.to_string())
+}
+
+/// The path's extension when `rf_io::import_foreign_into` reads it.
+fn foreign_ext(path: &Path) -> Option<&str> {
+    path.extension().and_then(|e| e.to_str()).filter(|e| rf_io::FOREIGN_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// A file to import: on disk, or in the browser a picked file's name and contents.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    Path(PathBuf),
+    #[cfg(target_arch = "wasm32")]
+    Picked(String, Vec<u8>),
+}
+
+impl Source {
+    /// The path, or the picked file's name (as a path: its extension says what it is).
+    pub fn path(&self) -> &Path {
+        match self {
+            Source::Path(p) => p,
+            #[cfg(target_arch = "wasm32")]
+            Source::Picked(name, _) => Path::new(name),
+        }
+    }
+
+    /// The contents, at most `limit` bytes (an error when there are more).
+    pub fn read(&self, limit: usize) -> Result<Vec<u8>, String> {
+        match self {
+            Source::Path(p) => read_limited(p, limit),
+            #[cfg(target_arch = "wasm32")]
+            Source::Picked(_, b) if b.len() > limit => Err(format!("larger than {} MB", limit / (1024 * 1024))),
+            #[cfg(target_arch = "wasm32")]
+            Source::Picked(_, b) => Ok(b.clone()),
+        }
+    }
+
+    fn image(&self) -> Result<rf_model::ImageBlob, rf_io::IoError> {
+        match self {
+            Source::Path(p) => rf_io::read_image_file(p),
+            #[cfg(target_arch = "wasm32")]
+            Source::Picked(_, b) => rf_io::image_blob_from_bytes(b),
+        }
+    }
+}
+
+/// Imports `files` (SVG, PNG/JPEG/WebP/GIF, HTML / JSX and `rf_io::FOREIGN_EXTENSIONS` files;
+/// others are reported and skipped) centred on `at` as one undo step. Images become image-filled rectangles named after
 /// their files; each SVG becomes one group named after its file; they cascade by 20 units.
-pub fn import_paths(input: &mut Input, paths: &[PathBuf], at: Point, view: Rect) -> Report {
+pub fn import_files(input: &mut Input, files: &[Source], at: Point, view: Rect) -> Report {
     input.end_text_edit();
     let mut report = Report::default();
     let mut clip = Document::new(0);
     let mut k = 0.0;
-    for path in paths {
+    for file in files {
+        let path = file.path();
         let name = file_name(path);
         let offset = Vec2::new(CASCADE, CASCADE) * k;
         let added = if is_svg(path) {
-            read_limited(path, rf_io::MAX_SVG_BYTES)
+            file.read(rf_io::MAX_SVG_BYTES)
                 .and_then(|b| String::from_utf8(b).map_err(|_| "not UTF-8 text".into()))
                 .and_then(|text| rf_io::import_svg_into(&mut clip, &text, &name).map_err(|e| e.to_string()))
                 .map(|(group, skipped)| {
@@ -117,9 +177,27 @@ pub fn import_paths(input: &mut Input, paths: &[PathBuf], at: Point, view: Rect)
                     report.notes.extend(rf_io::unsupported_summary(&skipped).map(|s| format!("{name}: {s}")));
                 })
         } else if is_image(path) {
-            rf_io::read_image_file(path).map_err(|e| e.to_string()).and_then(|blob| add_image_node(&mut clip, name.clone(), blob, offset, view).map(|_| ()))
+            file.image().map_err(|e| e.to_string()).and_then(|blob| add_image_node(&mut clip, name.clone(), blob, offset, view).map(|_| ()))
+        } else if let Some(ext) = foreign_ext(path) {
+            file.read(rf_io::MAX_FOREIGN_BYTES)
+                .and_then(|bytes| rf_io::import_foreign_into(&mut clip, &bytes, &name, ext).map_err(|e| e.to_string()))
+                .map(|imp| {
+                    for id in imp.nodes {
+                        if let Some(n) = clip.get_mut(id) {
+                            n.transform = Affine::translate(offset) * n.transform;
+                        }
+                    }
+                    report.notes.extend(rf_io::unsupported_summary(&imp.unsupported).map(|s| format!("{name}: {s}")));
+                })
+        } else if let Some(jsx) = html_kind(path) {
+            import_html(&mut clip, file, &name, jsx).map(|imp| {
+                if let Some(n) = clip.get_mut(imp.frame) {
+                    n.transform = Affine::translate(offset) * n.transform;
+                }
+                report.notes.extend(rf_io::unsupported_summary(&imp.unsupported).map(|s| format!("{name}: {s}")));
+            })
         } else {
-            Err("not an SVG, PNG, JPEG, WebP or GIF file".into())
+            Err("not an SVG, image, web page, design or drawing file rf can import".into())
         };
         match added {
             Ok(()) => k += 1.0,
@@ -144,15 +222,21 @@ pub fn paste_svg(input: &mut Input, text: &str, at: Point) -> Option<Report> {
     if !rf_io::looks_like_svg(text) {
         return None;
     }
+    Some(place_svg(input, text, "Pasted SVG", at))
+}
+
+/// Places SVG markup as one group named `name`, centred on `at` (one undo step; selected).
+pub fn place_svg(input: &mut Input, text: &str, name: &str, at: Point) -> Report {
+    input.end_text_edit();
     let mut report = Report::default();
-    match rf_io::import_svg(text, "Pasted SVG") {
+    match rf_io::import_svg(text, name) {
         Ok(imp) => {
             report.placed = place(input, &imp.doc, at).len();
             report.notes.extend(imp.summary());
         }
         Err(e) => report.notes.push(format!("SVG not pasted: {e}")),
     }
-    Some(report)
+    report
 }
 
 /// Pastes RGBA pixels from the clipboard as a PNG image named "Pasted image" (one undo

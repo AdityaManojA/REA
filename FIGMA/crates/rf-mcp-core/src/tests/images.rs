@@ -73,7 +73,8 @@ fn image_paths_outside_the_folder_or_oversized_or_garbage_are_rejected() {
 const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
   <rect id="a" width="40" height="40" fill="#ff0000"/>
   <g id="g" transform="translate(50 0)"><circle cx="20" cy="20" r="10" fill="#00ff00"/></g>
-  <text x="0" y="45">hi</text>
+  <filter id="f"><feTurbulence baseFrequency="1"/></filter>
+  <g filter="url(#f)"><rect y="45" width="5" height="5"/></g>
 </svg>"##;
 
 #[test]
@@ -83,8 +84,8 @@ fn import_svg_is_one_step_and_reports_skipped_features() {
     let board = artboard(&mut s);
     let r = s.import_svg(&ImportSvgParams { path: "logo.svg".into(), parent: Some(board.clone()) }).unwrap();
     valid(&s);
-    assert_eq!(r.ids.len(), 3, "{r:?}");
-    assert!(r.unsupported.as_deref().is_some_and(|u| u.contains("text (1)")), "{r:?}");
+    assert_eq!(r.ids.len(), 4, "{r:?}");
+    assert!(r.unsupported.as_deref().is_some_and(|u| u.contains("filter (1)")), "{r:?}");
     let g = info(&mut s, &r.ids[0]);
     assert_eq!((g.kind.as_str(), g.name.as_str(), g.parent.as_deref()), ("group", "logo.svg", Some(board.as_str())));
     assert_eq!(info(&mut s, &r.ids[1]).fills, vec![PaintIn::from("#FF0000")]);
@@ -144,4 +145,47 @@ fn export_writes_a_pdf_with_one_page_per_node_and_reports_what_it_leaves_out() {
     assert!(std::fs::read(&whole.path).unwrap().starts_with(b"%PDF"));
     let e = s.export(&ExportParams { ids: Some(vec![a]), format: ExportFormatIn::Pdf, scale: None, path: "out.png".into() }).unwrap_err();
     assert!(e.message.contains("does not end in .pdf"), "{e:?}");
+}
+
+#[test]
+fn import_of_other_formats_keeps_symbols_as_instances() {
+    use std::io::Write;
+    let mut s = session();
+    let layers = serde_json::json!([
+        {"_class": "symbolMaster", "name": "Button", "symbolID": "S", "frame": {"x": 0, "y": 0, "width": 80, "height": 20},
+         "layers": [{"_class": "rectangle", "name": "bg", "frame": {"x": 0, "y": 0, "width": 80, "height": 20}}]},
+        {"_class": "symbolInstance", "name": "copy", "symbolID": "S", "frame": {"x": 0, "y": 40, "width": 80, "height": 20}}
+    ]);
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(dir(&s).join("kit.sketch")).unwrap());
+    for (name, data) in [("document.json", serde_json::json!({"pages": [{"_ref": "pages/a"}]})), ("pages/a.json", serde_json::json!({"layers": layers}))] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.to_string().as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let r = s.import_svg(&ImportSvgParams { path: "kit.sketch".into(), parent: None }).unwrap();
+    valid(&s);
+    assert_eq!(r.unsupported, None);
+    // Both top-level layers, each with its child.
+    assert_eq!(r.ids.len(), 4, "{r:?}");
+    let copy = s.doc().get(parse_id(&r.ids[2]).unwrap()).unwrap();
+    assert!(matches!(copy.link, Some(rf_model::ComponentLink::Instance { main }) if main == parse_id(&r.ids[0]).unwrap()), "{:?}", copy.link);
+    assert_eq!(copy.children.len(), 1);
+    assert_eq!(s.doc_summary().undo_label.as_deref(), Some("Import"));
+}
+
+#[test]
+fn image_adjustments_are_set_reported_and_range_checked() {
+    let mut s = session();
+    std::fs::write(dir(&s).join("photo.png"), png_bytes(4, 2)).unwrap();
+    let fill = json!({"type":"image","image_path":"photo.png","adjust":{"exposure":0.5,"saturation":-1}});
+    let r = create(&mut s, json!({"kind":"rect","x":10,"y":10,"w":40,"h":20,"fill":fill})).unwrap();
+    let n = info(&mut s, &r.id);
+    let PaintIn::Paint(spec) = &n.fills[0] else { panic!("{:?}", n.fills) };
+    let a = spec.adjust.unwrap();
+    assert_eq!((a.exposure, a.saturation, a.contrast), (Some(0.5), Some(-1.0), None));
+    let before = snapshot(&s);
+    let r = update(&mut s, json!({"id": r.id, "fill": {"type":"image","image":spec.image,"adjust":{"tint":2}}}));
+    rejected(&s, &before, r, "adjust.tint");
+    let r = update(&mut s, json!({"id": n.id, "fill": {"type":"solid","color":"#ff0000","adjust":{}}}));
+    rejected(&s, &before, r, "adjust does not apply");
 }

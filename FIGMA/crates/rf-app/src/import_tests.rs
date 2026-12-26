@@ -59,7 +59,8 @@ fn a_batch_of_files_is_one_undo_step_on_the_artboard_under_the_drop_point() {
     let svg = dir.join("logo.svg");
     std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"><rect width="30" height="30" fill="#f00"/></svg>"##).unwrap();
     let (mut i, board) = input();
-    let report = import_paths(&mut i, &[a, b, bad, txt, svg], Point::new(300.0, 200.0), VIEW);
+    let files = [a, b, bad, txt, svg].map(Source::Path);
+    let report = import_files(&mut i, &files, Point::new(300.0, 200.0), VIEW);
     assert_eq!(report.placed, 3, "{report:?}");
     let note = report.notice().unwrap();
     assert!(note.contains("broken.jpg") && note.contains("notes.txt: not an SVG"), "{note}");
@@ -99,7 +100,7 @@ fn nothing_importable_changes_nothing() {
     std::fs::write(&bad, b"GIF89a garbage").unwrap();
     let (mut i, _) = input();
     let before = i.editor.doc().clone();
-    let r = import_paths(&mut i, &[bad, dir.join("missing.png")], Point::ZERO, VIEW);
+    let r = import_files(&mut i, &[Source::Path(bad), Source::Path(dir.join("missing.png"))], Point::ZERO, VIEW);
     assert_eq!(r.placed, 0);
     assert_eq!(r.notes.len(), 2);
     assert_eq!(i.editor.doc(), &before);
@@ -156,13 +157,13 @@ fn a_clipboard_image_is_pasted_as_one_image_node_and_one_step() {
 #[test]
 fn svg_text_on_the_clipboard_is_imported_and_copy_as_svg_round_trips() {
     let (mut i, _) = input();
-    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#00f"/><text>t</text></svg>"##;
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#00f"/><filter id="f"><feTurbulence baseFrequency="1"/></filter><g filter="url(#f)"><rect width="1" height="1"/></g></svg>"##;
     let mut cb = Clipboard::with_system(Box::new(Board { text: Some(svg.into()), image: None }));
     assert!(paste(&mut i, &mut cb, false, AT));
     assert_eq!(steps(&mut i), 1);
     let g = i.editor.selection()[0];
     assert_eq!(i.editor.doc().get(g).unwrap().name, "Pasted SVG");
-    assert!(i.notice.as_deref().is_some_and(|n| n.contains("text (1)")), "{:?}", i.notice);
+    assert!(i.notice.as_deref().is_some_and(|n| n.contains("filter (1)")), "{:?}", i.notice);
     // Copy as SVG puts SVG text on the clipboard; pasting it imports it again.
     assert!(crate::clip::copy_as(&mut i, &mut cb, true, rf_render::BackendChoice::Auto));
     let text = cb.get().unwrap();
@@ -205,4 +206,41 @@ fn the_panel_commands_set_image_mode_and_export_settings_as_one_step_each() {
     assert!(app.run_io(crate::files::IoCmd::SetExport(id, s.clone())));
     assert_eq!(app.input.editor.doc().get(id).unwrap().export_settings, s);
     assert_eq!(steps(&mut app.input), steps0 + 2);
+}
+
+#[test]
+fn a_web_page_imports_as_one_frame_with_auto_layout_and_its_linked_files() {
+    let dir = temp_dir("html");
+    let site = dir.join("site");
+    std::fs::create_dir_all(site.join("img")).unwrap();
+    std::fs::write(dir.join("shared.css"), ".card { padding: 12px; background: #fafafa }").unwrap();
+    std::fs::write(site.join("site.css"), "@import \"../shared.css\";\n.row { display: flex; gap: 10px }").unwrap();
+    std::fs::write(site.join("img").join("dot.png"), png(8, 8)).unwrap();
+    let page = site.join("index.html");
+    std::fs::write(
+        &page,
+        r#"<html><head><title>Home</title><link rel="stylesheet" href="site.css"></head>
+        <body><div class="row"><div class="card">One</div><img src="img/dot.png" width="16"><img src="/etc/passwd"></div></body></html>"#,
+    )
+    .unwrap();
+    let (mut i, board) = input();
+    let report = import_files(&mut i, &[Source::Path(page)], Point::new(400.0, 300.0), VIEW);
+    assert_eq!(report.placed, 1, "{report:?}");
+    assert!(report.notice().is_some_and(|n| n.contains("image not found")), "{report:?}");
+    assert_eq!(steps(&mut i), 1, "one undo step");
+    let doc = i.editor.doc();
+    let frame = i.editor.selection()[0];
+    let f = doc.get(frame).unwrap();
+    assert_eq!((f.name.as_str(), f.kind, f.parent), ("Home", NodeKind::Frame, Some(board)));
+    assert_eq!(f.size.width, rf_io::DEFAULT_VIEWPORT);
+    let row = f.children[0];
+    let l = doc.get(row).unwrap().layout.clone().expect("the flex row has auto layout");
+    assert_eq!((l.direction, l.gap), (rf_model::LayoutDirection::Horizontal, 10.0));
+    let kids = doc.children(row).to_vec();
+    assert_eq!(kids.len(), 3, "the card, the image and a placeholder for the missing one");
+    assert_eq!(doc.get(kids[0]).unwrap().layout.as_ref().map(|l| l.padding), Some([12.0; 4]), "the sheet's @import is read");
+    let img = doc.get(kids[1]).unwrap();
+    assert_eq!(img.size, Size::new(16.0, 16.0));
+    assert!(img.fills.iter().any(|p| p.image().is_some()));
+    let _ = std::fs::remove_dir_all(dir);
 }

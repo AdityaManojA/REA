@@ -2,7 +2,7 @@
 //! way the app does (`Props::session` around `LayoutEdit::apply`).
 
 use super::*;
-use rf_model::{AutoLayout, CrossAlign, Document, LayoutDirection, MainAlign, NewNode, SizeMode};
+use rf_model::{AutoLayout, CrossAlign, Document, GridCell, LayoutDirection, MainAlign, NewNode, SizeMode, Track};
 
 use super::super::layout_panel::LayoutEdit;
 
@@ -49,7 +49,7 @@ fn click_apply(ed: &mut Editor, ctx: &egui::Context, key: &str) -> usize {
 }
 
 fn layout_of(ed: &Editor, id: NodeId) -> AutoLayout {
-    ed.doc().get(id).unwrap().layout.expect("auto layout")
+    ed.doc().get(id).unwrap().layout.clone().expect("auto layout")
 }
 
 #[test]
@@ -90,7 +90,8 @@ fn direction_wrap_alignment_and_space_between_controls() {
     assert!(rect_of(&ctx, "layout wrap").is_some(), "drawn for the row before the change");
     let ctx = self::ctx();
     tall_frame(&ctx, &model(&ed), vec![]);
-    assert!(rect_of(&ctx, "layout wrap").is_none(), "a column does not wrap");
+    assert!(rect_of(&ctx, "layout wrap").is_some(), "a column wraps too");
+    assert!(rect_of(&ctx, "layout baseline").is_none(), "baseline is for rows");
     // Column: rows of the grid are the main axis. Bottom-right = main end, cross end.
     assert_eq!(click_apply(&mut ed, &ctx, "layout align end end"), 1);
     let l = layout_of(&ed, f);
@@ -212,3 +213,62 @@ fn quick_actions_list_add_and_remove_auto_layout() {
     assert!(cmds.iter().any(|c| c.action == Action::LayoutEdit(LayoutEdit::Remove)));
 }
 
+
+// ---- wave 8 ----
+
+#[test]
+fn baseline_and_strokes_checkboxes() {
+    let (mut ed, f, _, _) = doc();
+    ed.set_layout(f, Some(AutoLayout::default()));
+    ed.select_ids(&[f], false);
+    let ctx = ctx();
+    assert_eq!(click_apply(&mut ed, &ctx, "layout baseline"), 1);
+    assert_eq!(layout_of(&ed, f).cross_align, CrossAlign::Baseline);
+    let ctx = self::ctx();
+    assert_eq!(click_apply(&mut ed, &ctx, "layout strokes"), 1);
+    assert!(layout_of(&ed, f).strokes_in_layout);
+    // A cell of the alignment grid turns baseline off.
+    let ctx = self::ctx();
+    assert_eq!(click_apply(&mut ed, &ctx, "layout align center start"), 1);
+    assert_eq!(layout_of(&ed, f).cross_align, CrossAlign::Center);
+}
+
+#[test]
+fn grid_direction_tracks_typed_and_a_childs_cell() {
+    let (mut ed, f, a, b) = doc();
+    ed.set_layout(f, Some(AutoLayout::default()));
+    ed.select_ids(&[f], false);
+    let ctx = ctx();
+    assert_eq!(click_apply(&mut ed, &ctx, "layout grid"), 1);
+    let l = layout_of(&ed, f);
+    assert_eq!((l.direction, l.columns.clone()), (LayoutDirection::Grid, vec![Track::Hug; 2]), "a new grid has two hugging columns");
+    // Columns typed: applied when the field lets go.
+    let ctx = self::ctx();
+    tall_frame(&ctx, &model(&ed), vec![]);
+    assert!(rect_of(&ctx, "layout wrap").is_none() && rect_of(&ctx, "layout space between").is_none(), "grids neither wrap nor space out");
+    tall_click(&ed, &ctx, "layout columns");
+    let m = model(&ed);
+    let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    tall_frame(&ctx, &m, vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
+    tall_frame(&ctx, &m, vec![Event::Text("100 1fr".into())]);
+    let acts = tall_frame(&ctx, &m, vec![key(egui::Key::Enter, Default::default())]);
+    assert_eq!(apply(&mut ed, &acts), 1);
+    assert_eq!(layout_of(&ed, f).columns, vec![Track::Fixed(100.0), Track::Fr(1.0)]);
+    // 300 wide: a in the 100 column, b in the rest.
+    assert_eq!(ed.doc().get(b).unwrap().transform.translation().x, 100.0);
+    // b's cell: pinned where it sits, then moved to the next row.
+    ed.select_ids(&[b], false);
+    let ctx = self::ctx();
+    tall_frame(&ctx, &model(&ed), vec![]);
+    assert!(rect_of(&ctx, "layout cell row").is_none(), "placed automatically");
+    assert_eq!(click_apply(&mut ed, &ctx, "layout cell auto"), 1);
+    assert_eq!(ed.doc().get(b).unwrap().item.cell, Some(GridCell::at(1, 0)));
+    let ctx = self::ctx();
+    let acts = tall_drag(&ed, &ctx, "layout cell row", 30.0);
+    assert_eq!(apply(&mut ed, &acts), 1);
+    let cell = ed.doc().get(b).unwrap().item.cell.unwrap();
+    assert!(cell.row >= 1 && cell.column == 1, "{cell:?}");
+    assert!(ed.doc().get(b).unwrap().transform.translation().y >= ed.doc().get(a).unwrap().size.height);
+    assert_eq!(super::super::layout_panel::parse_tracks("hug, 2fr 10"), Some(vec![Track::Hug, Track::Fr(2.0), Track::Fixed(10.0)]));
+    assert_eq!(super::super::layout_panel::parse_tracks("1fr wide"), None);
+}

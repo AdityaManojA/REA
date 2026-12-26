@@ -1,8 +1,8 @@
 # Handover for the next working session
 
-State on 2026-12-05: waves 1–7 of [ROADMAP.md](ROADMAP.md) are done and pushed (936 tests, clippy
-clean). The full history and every decision so far are in
-[`docs/rf-history.md`](../docs/rf-history.md). Next is **wave 8 — depth on waves 3 and 4** (see the roadmap table), then waves 9 onward.
+State on 2026-12-26: waves 1–13 of [ROADMAP.md](ROADMAP.md) are done except the rows marked
+otherwise (1,158 tests, clippy clean, wasm check clean); waves 8–13 are on branch `claude/project-thread-ydvbdi` (PR #1) awaiting merge. The full history and every decision so far are in
+[`docs/rf-history.md`](../docs/rf-history.md). Next: the partly-done rows (`.fig`, EPS, EMF/WMF, Affinity, Phosphor icons, crop handles), checks on real hardware (Windows PC, a Mac, a real GPU in the browser), then the "Lowest priority" list.
 
 ## How the work is run
 - The owner's rules: no Claude/AI attribution anywhere in commits, PRs, code or docs; simple beats
@@ -43,11 +43,18 @@ build test documents and to play prototypes (`prototype_play`, `prototype_input`
 
 ## Known gaps carried forward
 - The UI font lacks some symbols (→ ▶ ⌖ ⚙ ✓ ✗ draw as boxes): use plain words in UI text.
-- Prototypes: open link shows the URL instead of opening a browser; change to skips nested instance
-  copies; no momentum scrolling; the presenter replaces the editor in the same window.
-- PDF export leaves out shadows and blur (reported as warnings).
+- Prototypes: change to skips nested instance copies; no momentum scrolling; the presenter replaces the editor in the same window.
+- Waves 8–11 were checked mostly by headless UI and render tests (software Vulkan); a few screens on a
+  virtual display; not yet on the owner's PC or Windows by hand. Limits per feature are in the ROADMAP rows.
+- New MCP tools from waves 8–11 are not all on the assistant's tool allow-list (`rf-assist/src/context.rs`).
+- Importers are tested on hand-made fixtures only, not on files from the real applications.
+- `.fig` import needs `.fig` files the owner saved themselves (clean-room rule). No English
+  dictionary is bundled for spell check (SCOWL licence is not on the accepted list).
+- SVG export leaves out background blur.
+- Wave 12–13: macOS packaging and signing never ran on a real Mac; the browser build was checked only in headless Chromium on a software adapter; collaboration traffic is not encrypted. Before the first release tag, run release.yml once by workflow_dispatch.
+- CI uses the latest stable Rust: run `rustup update stable` before clippy locally.
 - Assistant panel: only tested against a stand-in for Anthropic's API; on Linux the key lasts until
   logout. A subscription-based option (driving the Claude Code CLI instead of an API key) was
   discussed but not decided.
 - The owner's PC still runs a build from partway through wave 3; it needs a rebuild
-  (`build-and-run.cmd`) to try waves 3–7.
+  (`build-and-run.cmd`) to try waves 3–11.

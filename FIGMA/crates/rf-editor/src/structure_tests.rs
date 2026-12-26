@@ -343,3 +343,94 @@ fn a_drop_ignores_the_clipped_away_part_of_a_frame() {
     d.get_mut(a).unwrap().clips_content = false;
     assert_eq!(Editor::new(d).drop_parent_at(Point::new(230.0, 10.0), &[]), n2);
 }
+
+fn section_fixture() -> (Editor, NodeId, NodeId, NodeId) {
+    let mut ed = Editor::new(Document::new(1));
+    let inside = ed.add_frame(Rect::new(110.0, 110.0, 210.0, 190.0)).unwrap();
+    let outside = ed.add_frame(Rect::new(600.0, 0.0, 700.0, 50.0)).unwrap();
+    let s = ed.add_section(Rect::new(100.0, 100.0, 400.0, 300.0)).unwrap();
+    (ed, s, inside, outside)
+}
+
+#[test]
+fn a_section_takes_the_layers_inside_it_and_moves_them_with_it() {
+    let (mut ed, s, inside, outside) = section_fixture();
+    let page = ed.current_page();
+    assert_eq!(ed.doc().get(s).unwrap().kind, NodeKind::Section);
+    assert_eq!(ed.doc().get(s).unwrap().name, "Section 1");
+    assert_eq!(ed.doc().children(page)[0], s, "behind everything");
+    assert_eq!(ed.doc().get(inside).unwrap().parent, Some(s));
+    assert_eq!(ed.doc().get(outside).unwrap().parent, Some(page));
+    assert_eq!(bounds(&ed, inside), Rect::new(110.0, 110.0, 210.0, 190.0), "kept its place");
+    assert!(rf_scene::is_artboard(ed.doc(), s) && rf_scene::is_artboard(ed.doc(), inside), "frames in a section are artboards");
+    assert_eq!(ed.selection(), [s]);
+    ed.undo();
+    assert_eq!(ed.doc().get(inside).unwrap().parent, Some(page), "one undo step");
+    assert!(ed.doc().get(s).is_none());
+    ed.redo();
+    // Moving the section moves its contents.
+    ed.begin_move();
+    ed.update_drag(Vec2::new(50.0, 20.0));
+    ed.end_drag();
+    assert_eq!(bounds(&ed, s), Rect::new(150.0, 120.0, 450.0, 320.0));
+    assert_eq!(bounds(&ed, inside), Rect::new(160.0, 130.0, 260.0, 210.0));
+    assert!(ed.add_section(Rect::new(0.0, 0.0, 0.5, 40.0)).is_none(), "too small");
+}
+
+#[test]
+fn resizing_a_section_leaves_its_contents_in_place() {
+    let (mut ed, s, inside, _) = section_fixture();
+    ed.begin_resize(Handle::TopLeft);
+    ed.update_drag(Vec2::new(-30.0, -10.0));
+    ed.end_drag();
+    assert!(near(bounds(&ed, s), Rect::new(70.0, 90.0, 400.0, 300.0)));
+    assert!(near(bounds(&ed, inside), Rect::new(110.0, 110.0, 210.0, 190.0)), "contents stay where they were");
+    ed.begin_resize(Handle::BottomRight);
+    ed.update_drag(Vec2::new(100.0, 50.0));
+    ed.end_drag();
+    assert!(near(bounds(&ed, s), Rect::new(70.0, 90.0, 500.0, 350.0)));
+    assert!(near(bounds(&ed, inside), Rect::new(110.0, 110.0, 210.0, 190.0)));
+    assert!(ed.undo() && ed.undo());
+    assert!(near(bounds(&ed, s), Rect::new(100.0, 100.0, 400.0, 300.0)) && near(bounds(&ed, inside), Rect::new(110.0, 110.0, 210.0, 190.0)));
+}
+
+#[test]
+fn frames_drop_into_and_out_of_sections_but_sections_stay_on_the_page() {
+    let (mut ed, s, inside, outside) = section_fixture();
+    let page = ed.current_page();
+    assert_eq!(ed.drop_parent_at(Point::new(120.0, 120.0), &[]), inside, "the front-most frame");
+    assert_eq!(ed.drop_parent_at(Point::new(350.0, 250.0), &[]), s);
+    assert_eq!(ed.drop_parent_at(Point::new(900.0, 900.0), &[]), page);
+    // A frame dragged out of the section goes back to the page, and into it again.
+    ed.select_ids(&[inside], false);
+    ed.begin_move();
+    ed.update_drag(Vec2::new(500.0, 0.0));
+    ed.end_drag_at(Point::new(800.0, 900.0));
+    assert_eq!(ed.doc().get(inside).unwrap().parent, Some(page));
+    ed.select_ids(&[outside], false);
+    ed.begin_move();
+    ed.update_drag(Vec2::new(-400.0, 150.0));
+    ed.end_drag_at(Point::new(300.0, 250.0));
+    assert_eq!(ed.doc().get(outside).unwrap().parent, Some(s));
+    // A section cannot go into a frame or another section; a rectangle drawn over it lands in it.
+    assert!(!ed.move_node(s, inside, 0));
+    let s2 = ed.add_section(Rect::new(800.0, 0.0, 900.0, 100.0)).unwrap();
+    assert!(!ed.move_node(s2, s, 0));
+    let r = ed.add_shape(ShapeKind::Rectangle, Rect::new(300.0, 120.0, 340.0, 160.0)).unwrap();
+    assert_eq!(ed.doc().get(r).unwrap().parent, Some(s));
+    // A frame drawn over the empty part of a section is an artboard in it.
+    let f = ed.add_frame(Rect::new(250.0, 200.0, 380.0, 290.0)).unwrap();
+    assert_eq!(ed.doc().get(f).unwrap().parent, Some(s));
+    assert!(ed.doc().get(f).unwrap().fills.len() == 1, "an artboard has a fill");
+}
+
+#[test]
+fn a_pasted_section_goes_on_the_page_even_over_another_section() {
+    let (mut ed, s, _, _) = section_fixture();
+    let clip = ed.copy_selection().expect("the section is selected");
+    let pasted = ed.paste(&clip, Vec2::new(20.0, 20.0));
+    assert_eq!(pasted.len(), 1);
+    assert_eq!(ed.doc().get(pasted[0]).unwrap().parent, Some(ed.current_page()));
+    assert_ne!(pasted[0], s);
+    assert!(rf_io::document_to_string(ed.doc()).is_ok(), "still a valid document");
+}

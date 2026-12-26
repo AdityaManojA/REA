@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draws the rf app icon (an original mark: a selection frame with a handle dot) and writes
-rf.ico (16/32/48/256 px, PNG-compressed entries) and rf-64.rgba (raw 64x64 RGBA, used by the
-app for its window icon). Standard library only. Run: python make_icon.py"""
+rf.ico (16/32/48/256 px, PNG-compressed entries), rf-64.rgba (raw 64x64 RGBA, used by the
+app for its window icon), rf-256.png (Linux packages) and rf-1024.png (source of the macOS
+.icns, made by installer/package-macos.sh). Standard library only. Run: python make_icon.py"""
 import struct, sys, zlib
 from pathlib import Path
 
@@ -84,7 +85,9 @@ def main():
     images = [(n, png(n, render(n))) for n in (16, 32, 48, 256)]
     (out / "rf.ico").write_bytes(ico(images))
     (out / "rf-64.rgba").write_bytes(b"".join(render(64)))
-    print("wrote", out / "rf.ico", out / "rf-64.rgba")
+    (out / "rf-256.png").write_bytes(images[-1][1])
+    (out / "rf-1024.png").write_bytes(png(1024, render(1024)))
+    print("wrote", out / "rf.ico", out / "rf-64.rgba", out / "rf-256.png", out / "rf-1024.png")
 
 
 if __name__ == "__main__":

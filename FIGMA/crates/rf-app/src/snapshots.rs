@@ -2,7 +2,7 @@
 //! its file, as `YYYYMMDD-HHMMSS <name>.rf` (UTC), plus automatic ones named `auto`.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Align2, Key, Modifiers, RichText};
 use rf_model::Document;

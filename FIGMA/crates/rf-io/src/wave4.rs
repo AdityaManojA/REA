@@ -26,8 +26,9 @@ pub(crate) fn validate_wave4(doc: &Document, nodes: &[&Node], refs: Refs) -> Res
 
 // ---- part 1: auto layout ----
 
-/// Auto layout only on frames, with gap and padding in range; layout-item limits in range
-/// with min <= max. (Hug or Fill where they do not apply is ignored, not an error.)
+/// Auto layout only on frames, with gap, padding and grid tracks in range; layout-item limits
+/// in range with min <= max, and grid cells in range. (Hug or Fill where they do not apply,
+/// and a cell outside a grid, are ignored, not errors.)
 fn validate_layout(nodes: &[&Node]) -> Result<(), IoError> {
     for n in nodes {
         let id = n.id;
@@ -36,11 +37,11 @@ fn validate_layout(nodes: &[&Node]) -> Result<(), IoError> {
                 return Err(bad(format!("node {id:?}: only frames have auto layout")));
             }
             if !l.is_valid() {
-                return Err(bad(format!("node {id:?}: auto layout gap and padding must be in 0..={}", rf_model::MAX_LAYOUT_LENGTH)));
+                return Err(bad(format!("node {id:?}: auto layout gap, padding and fixed grid tracks must be in 0..={}, fr tracks above 0, at most {} tracks", rf_model::MAX_LAYOUT_LENGTH, rf_model::MAX_GRID_TRACKS)));
             }
         }
         if !n.item.is_valid() {
-            return Err(bad(format!("node {id:?}: layout min/max sizes must be in 0..={} with min <= max", rf_model::MAX_LAYOUT_LENGTH)));
+            return Err(bad(format!("node {id:?}: layout min/max sizes must be in 0..={} with min <= max, grid cells within {} tracks", rf_model::MAX_LAYOUT_LENGTH, rf_model::MAX_GRID_TRACKS)));
         }
     }
     Ok(())
@@ -86,9 +87,11 @@ fn validate_styles(doc: &Document, nodes: &[&Node]) -> Result<(), IoError> {
 
 // ---- part 3: components ----
 
-/// Links only on frames; an instance's main exists, is a main component and is not one of the
-/// instance's ancestors; origins exist; overrides sorted without duplicates. With
-/// `Refs::ExternalNodes` a main or origin outside the document is allowed.
+/// Links only on frames; an instance's main, when it exists (an instance keeps the id of a
+/// deleted main so the main can be restored), is a main component and is not one of the
+/// instance's ancestors; origins exist (except under an instance whose main is missing);
+/// overrides sorted without duplicates. With `Refs::ExternalNodes` an origin outside the
+/// document is allowed.
 fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<(), IoError> {
     let external = refs == Refs::ExternalNodes;
     for n in nodes {
@@ -99,8 +102,7 @@ fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<()
             }
             if let ComponentLink::Instance { main } = link {
                 match doc.get(main) {
-                    None if external => {}
-                    None => return Err(bad(format!("instance {id:?}: main component {main:?} is missing"))),
+                    None => {}
                     Some(m) if m.link != Some(ComponentLink::Main) => {
                         return Err(bad(format!("instance {id:?}: {main:?} is not a main component")));
                     }
@@ -116,7 +118,7 @@ fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<()
             }
         }
         if let Some(o) = n.origin {
-            if !external && doc.get(o).is_none() {
+            if !external && doc.get(o).is_none() && !main_missing(doc, n) {
                 return Err(bad(format!("node {id:?}: origin {o:?} is missing")));
             }
             if !external {
@@ -136,6 +138,12 @@ fn validate_components(doc: &Document, nodes: &[&Node], refs: Refs) -> Result<()
         }
     }
     Ok(())
+}
+
+/// True when the outer instance holding `n` has lost its main component.
+fn main_missing(doc: &Document, n: &Node) -> bool {
+    let outer = n.parent.and_then(|p| rf_model::outer_instance(doc, p));
+    outer.and_then(|i| doc.get(i)).and_then(|i| i.link).and_then(ComponentLink::main).is_some_and(|m| doc.get(m).is_none())
 }
 
 /// A node with an origin sits inside an instance, and the origin is a node inside that
@@ -188,6 +196,21 @@ fn validate_variables(doc: &Document, nodes: &[&Node]) -> Result<(), IoError> {
         }
     }
     let var = |v: VariableId| doc.data().variable(v).map(|(_, v)| v.kind);
+    for v in cols.iter().flat_map(|c| &c.variables) {
+        for t in v.aliases.values() {
+            if var(*t) != Some(v.kind) {
+                return Err(bad(format!("variable {:?}: alias to {t:?}, which is missing or of another type", v.id)));
+            }
+            if doc.data().alias_reaches(*t, v.id) {
+                return Err(bad(format!("variable {:?}: aliases lead back to it", v.id)));
+            }
+        }
+    }
+    for s in doc.data().styles.values() {
+        if s.bindings.values().any(|v| var(*v) != Some(rf_model::VarKind::Color)) {
+            return Err(bad(format!("style {:?}: a colour is bound to a missing or non-colour variable", s.id)));
+        }
+    }
     for n in nodes {
         for (field, v) in &n.bindings {
             match var(*v) {

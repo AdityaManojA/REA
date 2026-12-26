@@ -8,20 +8,24 @@ in its first release, running fully offline.
 ## Features
 
 - **Canvas**: pan, zoom, rulers, guides, snapping and smart guides, pages
-- **Shapes and vectors**: rectangle, ellipse, polygon, star, line, pen tool with point editing
-- **Frames**: nested frames with clip content and constraints; groups; masks
+- **Shapes and vectors**: rectangle, ellipse (arcs, pies and donuts), polygon, star, line, pen tool with point editing
+- **Frames**: nested frames with clip content and constraints; sections; groups; masks; square, column and row layout grids
 - **Text**: on-canvas editing with mixed styles, nine bundled open-licensed font families plus system fonts
-- **Appearance**: multiple fills and strokes, gradients, image fills, blend modes, stroke options and arrowheads
-- **Effects**: drop shadow, inner shadow, layer blur (background blur stored, not drawn yet)
+- **Appearance**: multiple fills and strokes, gradients, image fills with exposure / contrast / saturation / temperature, blend modes, stroke options and arrowheads
+- **Effects**: drop shadow, inner shadow, layer blur, background blur
 - **Booleans**: union, subtract, intersect, exclude on the exact curves; flatten and outline stroke
-- **Auto layout**: direction, wrap, gap, padding, alignment, hug / fill / fixed, min / max
-- **Reuse**: components and instances with overrides, paint / text / effect styles, variables with modes
-- **Files**: native `.rf`, PNG / JPG / SVG / PDF export (PDF with selectable text), SVG and image import
-- **Inspect mode** (Shift+D): read-only canvas with distances on hover, sizes, colours, typography and CSS for each layer; HTML and CSS export for a frame; assets list; annotations, dev links and a ready-for-handoff mark
+- **Auto layout**: row, column or grid (fixed / hug / fr tracks, spans), wrap both ways, gap and space between, padding and gap handles on the canvas, baseline alignment, strokes in layout, hug / fill / fixed, min / max
+- **Reuse**: components and instances with overrides, component properties (boolean, text, instance swap, variant), exposed nested instances, push to main and restore main; paint / text / effect / layout grid styles; variables with modes, aliases, scopes and groups, bindable inside styles, with JSON design tokens import and export
+- **Files**: native `.rf` with crash-safe saves and auto-save recovery; PNG / JPG / SVG / PDF / Penpot export and print; import of SVG (with text, clip paths and masks), images, Figma file JSON (REST API), Sketch, Penpot, PDF and PDF-compatible AI, DXF and PSD
+- **Libraries and scripts**: publish components, styles and variables from one file and use them in others with update notices; saved MCP scripts; prototype recording to GIF
+- **Interface**: light and dark themes, resizable panels, command palette backed by one command registry, select-layer menu, batch rename, HSL / HSB / OKLCH colour picker with eyedropper, Lucide icons panel, spell check, keyboard access and screen-reader support, contrast checks and colour-blindness preview
+- **Inspect mode** (Shift+D): read-only canvas with distances on hover, sizes, colours, typography and CSS for each layer; HTML and CSS or React + Tailwind export for a frame; assets list; annotations, dev links that open in the browser and a ready-for-handoff mark
 - **Prototyping**: interactions (click, hover, press, drag, keys, delays) with navigate, overlays, scroll to, change to, set variable and conditionals; transitions including smart animate, push and slide with easing and springs; scrolling frames with fixed and sticky layers; flows; a full-window presenter (Ctrl+Alt+Enter)
 - **Assistant panel**: chat with Claude (your own Anthropic API key) inside rf; it edits the open document through rf's tools, one undo step per request, and asks before big deletions
 - **MCP server**: create and edit designs from Claude or any MCP client, headless or live in the app
-- **GPU rendering**: wgpu + vello
+- **Collaboration**: edit one file together over a local network, no server or account
+- **Code to design**: import an HTML page (or rf's own React + Tailwind export) as frames with auto layout
+- **GPU rendering**: wgpu + vello, with viewport culling for files of 50,000+ layers; runs in the browser on WebGPU
 
 ## Screenshots
 
@@ -39,8 +43,8 @@ in its first release, running fully offline.
 
 ## Status
 
-936 tests passing, CI green on Ubuntu and Windows. Waves 1 to 7 of [the roadmap](ROADMAP.md)
-are done; wave 8 (depth on components, variables and auto layout) is next.
+1,158 tests passing. Waves 1 to 13 of [the roadmap](ROADMAP.md) are done (a few rows partly; see
+the roadmap). Builds for Windows, Linux, macOS and the browser.
 
 ## Interface in detail
 
@@ -51,7 +55,7 @@ opacity and blend mode; **Fill** and **Stroke** lists (up to 16 each, drawn bott
 remove, move up/down, eye, paint opacity, type Solid / Linear / Radial / Angular gradient,
 colour or gradient stops with offsets and angle; stroke width, inside / centre / outside, caps, joins,
 dashes, arrowheads on lines and open paths, per-side widths on square-cornered rectangles), a row of fill swatches and **Effects** (up to 8: drop shadow,
-inner shadow, layer blur, background blur — the last stored but not drawn yet; + menu, eye, remove, colour, X, Y, blur, spread, "show behind transparent areas") —
+inner shadow, layer blur, background blur; + menu, eye, remove, colour, X, Y, blur, spread, "show behind transparent areas") —
 each one undo step per drag or typed value, "Mixed" across a multi-selection, where an edit to
 one item or property keeps the others per node; for one text node: a text field, font size, letter spacing, alignment incl. justify, line
 height (Auto / % / px), paragraph spacing, case, underline, strikethrough, vertical alignment and
@@ -75,13 +79,65 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 (selection, drags, commands, undo), `rf-render` (document and overlay to vello, GPU),
 `rf-io` (`.rf` files, PNG/JPG encoding, SVG import and export), `rf-app` (the `rf` window, input, UI, file dialogs).
 
-## Build and run on Windows 11
+## Build and run
+
+On Windows 11:
 
 1. `winget install Rustlang.Rustup`
 2. Install "Microsoft C++ Build Tools" (free). Needed because the GNU toolchain
    produced a crashing binary on Windows.
 3. `cargo run -p rf-app --release` (add `-- --backend dx12|vulkan|gl` if the window
    stays blank) — or just double-click `build-and-run.cmd`.
+
+On Linux (Debian and Ubuntu package names; other distributions have the same libraries):
+
+1. Install Rust from [rustup.rs](https://rustup.rs), then
+   `sudo apt install build-essential pkg-config libfontconfig1-dev`.
+2. `cargo run -p rf-app --release` (add `-- --backend gl|vulkan` if the window stays blank).
+   rf needs Vulkan or OpenGL drivers; its dialogs need `zenity` and the desktop's file chooser.
+3. Packages: `cargo build -p rf-app --release`, then `installer/package-linux.sh` writes a
+   tarball to `dist/`, plus an AppImage when [appimagetool](https://github.com/AppImage/appimagetool/releases)
+   is installed and a `.deb` when cargo-deb is (`cargo install cargo-deb`). Log: `~/.cache/rf/rf.log`.
+
+On macOS 11 or later:
+
+1. `xcode-select --install` (Apple's free command line tools), then Rust from [rustup.rs](https://rustup.rs).
+2. `cargo run -p rf-app --release`. In the shortcuts below Ctrl can be Cmd, and Alt is Option.
+3. App: `cargo build -p rf-app --release`, then `installer/package-macos.sh target/release/rf`
+   writes `rf.app` in a disk image to `dist/`, signed ad hoc (see the script for a Developer ID
+   and notarization). Log: `~/Library/Caches/rf/rf.log`.
+
+A `v*` tag builds the Windows, Linux (x86_64) and macOS (universal) packages on GitHub and
+publishes them in one release (`.github/workflows/release.yml`).
+
+## Run in the browser
+
+rf also builds to WebAssembly and draws with WebGPU (a recent Chrome or Edge; Safari or
+Firefox where WebGPU is on). There is no WebGL fallback: the page says so when the browser
+has no WebGPU. From this folder:
+
+1. `rustup target add wasm32-unknown-unknown`
+2. `cargo install wasm-bindgen-cli --version 0.2.130 --locked` (the version of
+   `wasm-bindgen` in `Cargo.lock`)
+3. `web/build.sh` (Windows: `web\build.cmd`): builds the page, `rf.js` and `rf_bg.wasm`
+   into `web/dist`
+4. `python3 -m http.server 8080 -d web/dist` (or any static file server; browsers do not
+   run WebAssembly from `file://`), then open <http://localhost:8080>
+
+Files go through the browser: Open, Place image, Import, Import tokens and the spelling
+dictionary use the browser's file picker, and Save, Save As and every export download a
+file (a code export downloads as one `.zip`; Export to folder downloads each file). Not in
+the browser:
+
+- the live MCP server, collaboration over a local network, the assistant panel (the
+  browser build neither stores an API key nor calls the Claude API: use the desktop app),
+  version history, publishing or linking libraries, crash-recovery copies, GIF recording
+  and Copy as PNG;
+- the system clipboard (copy and paste work inside the page), system fonts (only the
+  bundled fonts), the screen-reader bridge, and settings kept between visits;
+- spell check works only with a dictionary you pick (its `.dic` and `.aff` together);
+- Print opens the page as a PDF in a new tab, to print from there;
+- the browser keeps some shortcuts (Ctrl+N, Ctrl+T, Ctrl+W): use the buttons and menus.
 
 ## Controls
 
@@ -124,6 +180,11 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 | Ctrl+F | Find in text and (toggle) layer names, match case, whole word; Enter / Shift+Enter next / previous match (selected, scrolled into view); Replace, Replace all (one undo step) |
 | Ctrl+Alt+S; Version history (quick actions) | Save a named version to `<name>.rf-versions/` beside the file (plus an `auto` one at most every 10 min while unsaved, newest 20 kept); list (UTC times) to preview, restore (one undo step) or delete |
 | PageUp / PageDown; F1 | Previous / next page (each page keeps its own pan and zoom); keyboard shortcuts window |
+| Ctrl+R | Rename the selected layers together: a pattern with the old name, a number or the counter, find and replace; one undo step |
+| Drag just outside a corner (Shift = 15° steps); Shift+O | Rotate the selection about its rotation origin; show the rotation origin (drag it to move it) |
+| Right click on the canvas | Menu of every layer under the pointer: pick one to select it |
+| Ctrl+P | Print the selection, else the current page, as a PDF |
+| F6 / Shift+F6; Esc | Move the keyboard to the next / previous panel; back to the canvas (screen readers see the panels and buttons) |
 | Arrow keys (Shift = ×10) | Nudge 1 world unit |
 | Move, resize, draw (hold Ctrl = no snapping) | Snap edges and centres to siblings, the parent frame, guides and its layout grid within 5 px (magenta lines; equal gaps in a row or column show their size), then to whole units |
 | Alt + hover with a selection | Red distances to the hovered layer or the parent frame |
@@ -256,3 +317,6 @@ The app logs to `%LOCALAPPDATA%\rf\rf.log` (release builds have no console windo
 - Assistant panel: tested with a mock model and a local server that imitates Anthropic's API; never run against the real
   Claude API or the Windows / macOS credential stores.
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.
+- The browser build ran only in headless Chromium on a software Vulkan WebGPU adapter (start-up, drawing a rectangle,
+  Export PNG, Save, New and Open through the file picker, and the message without WebGPU); not in Firefox, Safari or
+  on a real GPU. The eyedropper, imports, the spelling dictionary and Print were not driven in a browser.

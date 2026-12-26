@@ -199,7 +199,7 @@ impl Editor {
             .into_iter()
             .rev()
             .find(|id| {
-                let Some(n) = doc.get(*id).filter(|n| n.kind == NodeKind::Frame) else { return false };
+                let Some(n) = doc.get(*id).filter(|n| matches!(n.kind, NodeKind::Frame | NodeKind::Section)) else { return false };
                 let Some(w) = world_transform(doc, *id).filter(|w| invertible(*w)) else { return false };
                 !inside_moving(*id) && !rf_model::in_instance(doc, *id) && local_path(n).contains(w.inverse() * world) && !clipped_out(doc, *id, world)
             })
@@ -214,11 +214,14 @@ impl Editor {
         let target = self.drop_parent_at(world, ids);
         let mut ops = Vec::new();
         for &id in ids {
-            if is_artboard(&self.doc, id) {
+            // Artboards stay on the page; a frame artboard may also go into a section.
+            let kind = self.doc.get(id).map(|n| n.kind);
+            let target_kind = self.doc.get(target).map(|n| n.kind);
+            if is_artboard(&self.doc, id) && (kind != Some(NodeKind::Frame) || target_kind == Some(NodeKind::Frame)) {
                 continue;
             }
             let mut container = self.doc.get(id).and_then(|n| n.parent);
-            while let Some(c) = container.filter(|c| !is_page_or_root(&self.doc, *c) && self.doc.get(*c).is_some_and(|n| n.kind != NodeKind::Frame)) {
+            while let Some(c) = container.filter(|c| !is_page_or_root(&self.doc, *c) && self.doc.get(*c).is_some_and(|n| !matches!(n.kind, NodeKind::Frame | NodeKind::Section))) {
                 container = self.doc.get(c).and_then(|n| n.parent);
             }
             if container == Some(target) {
@@ -239,6 +242,10 @@ impl Editor {
             return None;
         }
         let old_parent = self.doc.get(id)?.parent?;
+        // A section stays on a page.
+        if self.doc.get(id)?.kind == NodeKind::Section && !self.doc.is_page(parent) {
+            return None;
+        }
         let mut cur = Some(parent);
         while let Some(c) = cur {
             if c == id {

@@ -61,3 +61,36 @@ fn ctrl_drop_makes_the_layer_absolute_and_shift_a_wraps_the_selection() {
     assert!(i.editor.doc().get(frame).unwrap().layout.is_some());
     assert_eq!(i.editor.doc().get(frame).unwrap().parent, Some(a));
 }
+
+#[test]
+fn padding_and_gap_handles_drag_with_one_undo_step_each() {
+    let (mut i, [a, p, q]) = row();
+    i.editor.set_layout(a, Some(AutoLayout { gap: 10.0, padding: [20.0; 4], ..Default::default() }));
+    let pad = |i: &Input| i.editor.doc().get(a).unwrap().layout.clone().unwrap();
+    assert!(i.overlay().spacing_handles.is_empty(), "only for the selected frame");
+    i.editor.select_ids(&[a], false);
+    assert_eq!(i.overlay().spacing_handles.len(), 5, "four sides and one gap");
+    // Hovering the left padding bar shows its band and value.
+    i.pointer_move((10.0, 200.0).into());
+    let (o, labels) = i.overlay_and_labels();
+    assert_eq!(o.spacing, vec![Rect::new(0.0, 0.0, 20.0, 400.0)]);
+    assert!(labels.iter().any(|l| l.text == "20"), "{labels:?}");
+    drag(&mut i, (10.0, 200.0), (25.0, 200.0), NONE);
+    assert_eq!(pad(&i).padding, [35.0, 20.0, 20.0, 20.0]);
+    assert_eq!(origin(&i, p), Point::new(35.0, 20.0));
+    assert_eq!(i.editor.selection(), &[a]);
+    i.key(KeyIn::Char('z'), CTRL);
+    assert_eq!(pad(&i).padding, [20.0; 4], "one undo step");
+    // The gap bar sits between p (x 20..70) and q (80..110); dragging it right widens the gap.
+    drag(&mut i, (75.0, 45.0), (95.0, 45.0), NONE);
+    assert_eq!(pad(&i).gap, 30.0);
+    assert_eq!(origin(&i, q), Point::new(100.0, 20.0));
+    i.key(KeyIn::Char('z'), CTRL);
+    assert_eq!(pad(&i).gap, 10.0);
+    // Never below 0; Inspect mode shows no handles.
+    drag(&mut i, (10.0, 200.0), (-40.0, 200.0), NONE);
+    assert_eq!(pad(&i).padding[0], 0.0);
+    i.set_inspect(true);
+    i.editor.select_ids(&[a], false);
+    assert!(i.overlay().spacing_handles.is_empty());
+}

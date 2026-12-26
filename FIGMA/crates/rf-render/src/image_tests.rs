@@ -158,3 +158,19 @@ fn image_opacity_and_a_gradient_stacked_above() {
     let Some(p) = render(&doc) else { return };
     assert_near(px(&p, 40.0, 20.0), [255, 255, 255], 1, "missing image");
 }
+
+#[test]
+fn adjustments_change_the_drawn_pixels_and_png_export_bytes() {
+    // Saturation -1: every texel becomes its own luma grey.
+    let grey = |id| ImagePaint { adjust: rf_model::ImageAdjust { saturation: -1.0, ..Default::default() }, ..image_paint(id, ImageScaleMode::Fill) };
+    let doc = doc_with(|id| vec![Paint::Image(grey(id))]);
+    let ip = doc.get(doc.children(doc.first_page())[0]).unwrap().fills[0].image().unwrap().clone();
+    let png = crate::adjusted_png(&doc, &ip).expect("adjusted png");
+    let d = crate::decode_image(&png).unwrap();
+    assert_eq!((d.width, d.height), (4, 4));
+    assert!(d.rgba.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+    assert!(crate::adjusted_png(&doc, &image_paint(ip.image.clone(), ImageScaleMode::Fill)).is_none());
+    let Some(p) = render(&doc) else { return };
+    let [r, g, b] = px(&p, 30.0, 10.0);
+    assert!(r.abs_diff(g) <= 3 && g.abs_diff(b) <= 3, "grey: {r} {g} {b}");
+}

@@ -2,6 +2,7 @@
 //! (distances, gaps, the dragged guide's position). Drawn with the UI painter over the
 //! canvas so text stays crisp at any zoom; the lines themselves are in the vello overlay.
 
+use crate::ui::theme::{EDGE, PANEL_DARK};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke};
 use kurbo::Point;
 use rf_scene::snap::ruler_step;
@@ -9,11 +10,9 @@ use rf_scene::Viewport;
 
 use crate::input::{Label, LabelKind, ViewOpts, RULER_PX};
 
-const BG: Color32 = Color32::from_rgb(36, 36, 38);
 /// The auto-layout insertion line (the selection blue).
 const DROP: Color32 = Color32::from_rgb(24, 119, 242);
-const TICK: Color32 = Color32::from_rgb(110, 110, 116);
-const NUMBER: Color32 = Color32::from_rgb(160, 160, 166);
+const TICK: Color32 = Color32::from_rgb(120, 120, 126);
 const EXTENT: Color32 = Color32::from_rgba_premultiplied(24, 60, 121, 128);
 const MEASURE: Color32 = Color32::from_rgb(242, 72, 34); // = rf_render::MEASURE_COLOR
 const SNAP: Color32 = Color32::from_rgb(255, 0, 170); // = rf_render::SNAP_COLOR
@@ -101,11 +100,15 @@ pub fn paint(p: &Painter, canvas: Rect, m: &Marks) {
 fn label(p: &Painter, view: &Viewport, l: &Label) {
     let s = view.to_affine() * l.at;
     let at = Pos2::new(s.x as f32, s.y as f32);
+    if l.kind == LabelKind::Section {
+        _ = p.text(at - egui::vec2(0.0, 4.0), Align2::LEFT_BOTTOM, &l.text, FontId::proportional(12.0), Color32::from_gray(170));
+        return;
+    }
     let fill = match l.kind {
         LabelKind::Measure | LabelKind::Guide => MEASURE,
         LabelKind::Gap => SNAP,
         // A flow's starting point: the selection blue.
-        LabelKind::Flow => DROP,
+        LabelKind::Flow | LabelKind::Section => DROP,
     };
     let galley = p.layout_no_wrap(l.text.clone(), FontId::proportional(10.0), Color32::WHITE);
     let r = Rect::from_center_size(at, galley.size() + egui::vec2(8.0, 4.0));
@@ -117,8 +120,8 @@ fn rulers(p: &Painter, canvas: Rect, m: &Marks) {
     let w = RULER_PX as f32;
     let top = Rect::from_min_max(canvas.min, Pos2::new(canvas.max.x, canvas.min.y + w));
     let left = Rect::from_min_max(canvas.min, Pos2::new(canvas.min.x + w, canvas.max.y));
-    p.rect_filled(top, 0.0, BG);
-    p.rect_filled(left, 0.0, BG);
+    p.rect_filled(top, 0.0, *PANEL_DARK);
+    p.rect_filled(left, 0.0, *PANEL_DARK);
     let v = &m.view;
     let sx = |wx: f64| (wx * v.zoom + v.pan.x) as f32;
     let sy = |wy: f64| (wy * v.zoom + v.pan.y) as f32;
@@ -136,7 +139,7 @@ fn rulers(p: &Painter, canvas: Rect, m: &Marks) {
         let len = if major { w * 0.6 } else { w * 0.25 };
         p.line_segment([Pos2::new(px, top.max.y - len), Pos2::new(px, top.max.y)], tick);
         if major {
-            p.text(Pos2::new(px + 3.0, top.min.y + 1.0), Align2::LEFT_TOP, ruler_text(x, step), font.clone(), NUMBER);
+            p.text(Pos2::new(px + 3.0, top.min.y + 1.0), Align2::LEFT_TOP, ruler_text(x, step), font.clone(), *crate::ui::theme::TEXT_WEAK);
         }
     }
     // Left ruler: numbers turned to read bottom to top.
@@ -146,16 +149,16 @@ fn rulers(p: &Painter, canvas: Rect, m: &Marks) {
         let len = if major { w * 0.6 } else { w * 0.25 };
         p.line_segment([Pos2::new(left.max.x - len, py), Pos2::new(left.max.x, py)], tick);
         if major {
-            let galley = p.layout_no_wrap(ruler_text(y, step), font.clone(), NUMBER);
+            let galley = p.layout_no_wrap(ruler_text(y, step), font.clone(), *crate::ui::theme::TEXT_WEAK);
             let at = Pos2::new(left.min.x + 1.0, py - 3.0);
-            p.add(egui::epaint::TextShape::new(at, galley, NUMBER).with_angle(-std::f32::consts::FRAC_PI_2));
+            p.add(egui::epaint::TextShape::new(at, galley, *crate::ui::theme::TEXT_WEAK).with_angle(-std::f32::consts::FRAC_PI_2));
         }
     }
-    let edge = Stroke::new(1.0, Color32::from_rgb(30, 30, 32));
+    let edge = Stroke::new(1.0, EDGE);
     p.line_segment([Pos2::new(top.min.x, top.max.y - 0.5), Pos2::new(top.max.x, top.max.y - 0.5)], edge);
     p.line_segment([Pos2::new(left.max.x - 0.5, left.min.y), Pos2::new(left.max.x - 0.5, left.max.y)], edge);
     // The corner where they meet.
-    p.rect_filled(Rect::from_min_size(canvas.min, egui::vec2(w, w)), 0.0, BG);
+    p.rect_filled(Rect::from_min_size(canvas.min, egui::vec2(w, w)), 0.0, *PANEL_DARK);
 }
 
 #[cfg(test)]

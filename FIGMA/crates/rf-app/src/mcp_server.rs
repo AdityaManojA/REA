@@ -12,10 +12,13 @@
 //! (as every other action does), is refused while the user drags, and is one undo step
 //! labelled `LABEL_PREFIX` + its label.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
 
 use kurbo::Rect;
+#[cfg(not(target_arch = "wasm32"))]
 use rf_mcp::live::{LiveConfig, LiveServer};
 use rf_assist::Runner;
 use rf_mcp_core::{call_tool, Ctx, Host, Mode, ToolOutput, ToolResult, ViewHost};
@@ -28,20 +31,32 @@ use crate::App;
 /// Prepended to the undo label of every assistant edit.
 pub const LABEL_PREFIX: &str = "Assistant: ";
 /// Calls run per wake of the event loop (the UI stays responsive under a burst).
+#[cfg(not(target_arch = "wasm32"))]
 const PER_WAKE: usize = 8;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub const CONFIRM_TITLE: &str = "Turn on Assistant access?";
+#[cfg(not(target_arch = "wasm32"))]
 pub const CONFIRM_TEXT: &str = "Assistant access lets an AI assistant on this computer (an MCP client) read and edit \
 the open document while rf runs; its edits appear live and each one can be undone. Only programs on this \
 computer that know a secret key, new every time rf starts, can connect, and they cannot run programs or \
 touch files outside the document's folder.";
 
 /// The event-loop wake-ups: the server has calls waiting; the assistant panel's model
-/// request made progress (`assistant_panel`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// request made progress (`assistant_panel`); a screen reader asked something (`ui::access`);
+/// in the browser, a task finished (`web.rs`).
+#[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
+    #[cfg(not(target_arch = "wasm32"))]
     Assistant,
     Chat,
+    #[cfg(not(target_arch = "wasm32"))]
+    Access(egui_winit::accesskit_winit::WindowEvent),
+    /// Something arrived in the shared session (`collab_app`).
+    #[cfg(not(target_arch = "wasm32"))]
+    Collab,
+    #[cfg(target_arch = "wasm32")]
+    Web,
 }
 
 /// What the top bar shows while access is on.
@@ -57,18 +72,39 @@ impl Indicator {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// The toggle's state: the running server, and whether the user confirmed this run.
 #[derive(Default)]
 pub struct Assistant {
+    #[cfg(not(target_arch = "wasm32"))]
     server: Option<LiveServer>,
+    #[cfg(not(target_arch = "wasm32"))]
     confirmed: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     wake: Option<Wake>,
     /// The prototype the assistant is playing (`prototype_*` tools), kept between calls.
     pub(crate) player: Option<rf_proto::Player>,
 }
 
+/// The browser has no live server (it needs a socket): access stays off.
+#[cfg(target_arch = "wasm32")]
+impl Assistant {
+    pub fn indicator(&self) -> Option<Indicator> {
+        None
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl App {
+    pub(crate) fn toggle_assistant(&mut self) -> bool {
+        self.input.notice = Some(crate::files::desktop_only("Assistant access"));
+        true
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Assistant {
     pub fn is_on(&self) -> bool {
         self.server.is_some()
@@ -130,6 +166,7 @@ impl Host for AppHost<'_> {
 }
 
 /// Native Yes/No confirmation.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn confirm_dialog(parent: Option<&winit::window::Window>) -> bool {
     let mut d = rfd::MessageDialog::new()
         .set_title(CONFIRM_TITLE)
@@ -142,6 +179,7 @@ pub fn confirm_dialog(parent: Option<&winit::window::Window>) -> bool {
     d.show() == rfd::MessageDialogResult::Yes
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl App {
     /// The toggle (View menu, top-bar dot, palette). True: the UI changed.
     pub(crate) fn toggle_assistant(&mut self) -> bool {
@@ -208,6 +246,10 @@ impl Runner for AppRunner<'_> {
     }
 
     fn call(&mut self, name: &str, args: serde_json::Value) -> ToolOutput {
+        // The command registry's tools are the app's own (`commands::mcp_call`).
+        if let Some(out) = crate::commands::mcp_call(self.input, self.props.is_active(), name, args.clone()) {
+            return out;
+        }
         if !rf_mcp_core::is_read_only(name) {
             // An open text session would make the editor refuse the edit: commit it, as
             // every other action does.

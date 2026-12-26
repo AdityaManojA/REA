@@ -175,10 +175,15 @@ fn load_with_limit(path: &Path, limit: u64) -> Result<Document, IoError> {
     document_from_str(&text)
 }
 
-/// Writes `bytes` to a temp file beside `path`, flushes to disk, then renames over `path`.
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
+/// Crash-safe write: `bytes` go to a temp file beside `path`, are flushed to disk, then the
+/// temp file is renamed over `path`, so `path` holds the old content or the new, never part of
+/// either. A symlink stays a link (its target is replaced) and the file keeps its permissions.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+    // Fails for a file that does not exist yet: the path is then used as given.
+    let resolved = if path.is_symlink() { std::fs::canonicalize(path).ok() } else { None };
+    let path = resolved.as_deref().unwrap_or(path);
     let name = path
         .file_name()
         .ok_or_else(|| IoError::Invalid("path has no file name".into()))?;
@@ -192,16 +197,42 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
     let result = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.flush()?;
+        if let Ok(old) = std::fs::metadata(path) {
+            // A read-only target keeps the temp file writable so the rename below reports it.
+            if !old.permissions().readonly() {
+                f.set_permissions(old.permissions())?;
+            }
+        }
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        rename_over(&tmp, path)?;
+        // Make the rename itself durable. Windows cannot open a folder like this.
+        #[cfg(unix)]
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+        }
+        Ok(())
     })();
     if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
         return Err(IoError::Io(e));
     }
     Ok(())
+}
+
+/// `rename`, which replaces an existing file on every platform. On Windows a virus scanner or
+/// indexer can hold the target open for a moment, so a refusal is retried briefly.
+fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            r => return r,
+        }
+    }
 }
 
 fn bad(msg: impl Into<String>) -> IoError {
@@ -237,6 +268,14 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
     if n.clips_content && n.kind != rf_model::NodeKind::Frame {
         return Err(bad(format!("node {id:?}: only frames clip their content")));
     }
+    if !n.layout_grids.is_empty() && (n.kind != rf_model::NodeKind::Frame || !rf_model::valid_grids(&n.layout_grids)) {
+        return Err(bad(format!(
+            "node {id:?}: layout grids belong on frames, at most {} with cells in {}..={} and columns or rows with a count in 1..=200",
+            rf_model::MAX_LAYOUT_GRIDS,
+            rf_model::MIN_GRID_CELL,
+            rf_model::MAX_GRID_CELL
+        )));
+    }
     match &n.props {
         NodeProps::RoundedRect { radii } => {
             if !finite_all(radii) || radii.iter().any(|r| *r < 0.0) {
@@ -250,6 +289,15 @@ fn validate_node_numbers(n: &Node) -> Result<(), IoError> {
             if !inner_ratio.is_finite() || !(MIN_STAR_RATIO..=MAX_STAR_RATIO).contains(inner_ratio) {
                 return Err(bad(format!("node {id:?}: star inner ratio must be in {MIN_STAR_RATIO}..={MAX_STAR_RATIO}")));
             }
+        }
+        NodeProps::EllipseArc { start, sweep, inner_ratio } if !rf_model::valid_ellipse_arc(*start, *sweep, *inner_ratio) => {
+            return Err(bad(format!(
+                "node {id:?}: an ellipse arc needs a start within ±{} degrees, a sweep in 0..={} degrees and an inner \
+                 ratio in 0..={}",
+                rf_model::MAX_ARC_START,
+                rf_model::MAX_ARC_SWEEP,
+                rf_model::MAX_ARC_RATIO
+            )));
         }
         NodeProps::RegularPolygon { sides } if !(MIN_POINT_COUNT..=MAX_POINT_COUNT).contains(sides) => {
             return Err(bad(format!("node {id:?}: polygon sides must be in {MIN_POINT_COUNT}..={MAX_POINT_COUNT}")));
@@ -318,8 +366,21 @@ fn validate_appearance(n: &Node) -> Result<(), IoError> {
     Ok(())
 }
 
+/// The checks every load and save makes, for documents that arrive some other way (changes
+/// from other people in a shared session, `rf-collab`).
+pub fn validate_document(doc: &Document) -> Result<(), IoError> {
+    validate(doc)
+}
+
 /// Checks tree structure and numeric sanity using only the public `Document` API.
 fn validate(doc: &Document) -> Result<(), IoError> {
+    let d = doc.data();
+    if !d.library.is_valid() {
+        return Err(bad("invalid library links or imports"));
+    }
+    if d.scripts.len() > rf_model::MAX_SCRIPTS || !d.scripts.iter().all(rf_model::Script::is_valid) {
+        return Err(bad(format!("at most {} scripts, each named and at most {} KB", rf_model::MAX_SCRIPTS, rf_model::MAX_SCRIPT_BYTES / 1024)));
+    }
     validate_refs(doc, wave4::Refs::Closed)
 }
 
@@ -370,11 +431,14 @@ fn validate_refs(doc: &Document, refs: wave4::Refs) -> Result<(), IoError> {
     if let Some(n) = nodes.iter().find(|n| !n.proto.is_valid()) {
         return Err(bad(format!("node {:?}: invalid prototype data (interactions, flows, presenter settings)", n.id)));
     }
+    if let Some(n) = nodes.iter().find(|n| !n.comp.is_valid()) {
+        return Err(bad(format!("node {:?}: invalid component properties (names, texts, limits)", n.id)));
+    }
     wave4::validate_wave4(doc, &nodes, refs)
 }
 
 /// Pages: the root holds 1..=`MAX_PAGES` pages and nothing else; a page sits only under
-/// the root and has no geometry; only pages hold guides, at finite positions.
+/// the root and has no geometry; a section sits only directly on a page; only pages hold guides, at finite positions.
 fn validate_pages(doc: &Document) -> Result<(), IoError> {
     let kids = doc.children(doc.root());
     if kids.is_empty() {
@@ -397,6 +461,9 @@ fn validate_pages(doc: &Document) -> Result<(), IoError> {
         }
         if page && (n.transform != kurbo::Affine::IDENTITY || n.size != kurbo::Size::ZERO) {
             return Err(bad(format!("page {id:?} must have no transform or size")));
+        }
+        if n.kind == rf_model::NodeKind::Section && !n.parent.and_then(|p| doc.get(p)).is_some_and(|p| p.kind == rf_model::NodeKind::Page) {
+            return Err(bad(format!("section {id:?} must sit directly on a page")));
         }
         if !n.guides.is_empty() && !page {
             return Err(bad(format!("node {id:?}: only pages have guides")));
@@ -570,7 +637,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         opacity: 1.0,
         blend_mode: rf_model::BlendMode::Normal,
         export_settings: Vec::new(),
-        layout_grid: None,
+        layout_grids: Vec::new(),
         guides: Vec::new(),
         clips_content: false,
         constraints: rf_model::Constraints::default(),
@@ -586,6 +653,7 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
         var_modes: Default::default(),
         handoff: Default::default(),
         proto: Default::default(),
+        comp: Default::default(),
     };
     nodes.push(root_node);
     unique_style_ids(value.get("styles"))?;
@@ -602,28 +670,55 @@ pub fn clipboard_from_str(s: &str) -> Result<Option<Document>, IoError> {
 
 mod images;
 mod wave4;
+mod tokens;
+pub use tokens::{export_tokens, parse_tokens, Tokens};
 pub use images::{encode_jpeg, image_blob_from_bytes, read_image_file, write_jpeg, IMAGE_EXTENSIONS};
 mod svg_in;
+mod svg_text;
+mod foreign;
+mod dxf_in;
+mod sketch_in;
+mod pdf_in;
+mod psd_in;
+mod penpot;
+pub use penpot::{export_penpot, PenpotExport};
+pub use foreign::{import_foreign_into, ForeignImport, FOREIGN_EXTENSIONS, MAX_FOREIGN_BYTES};
 mod svg_effects;
 mod svg_out;
 mod pdf_out;
+mod gif_out;
+mod library;
+pub use library::{library_link_path, new_library_id, resolve_library_path};
+pub use gif_out::{encode_gif, GifWriter, MAX_GIF_FRAMES};
 pub use svg_in::{import_svg, import_svg_into, looks_like_svg, unsupported_summary, SvgImport, MAX_SVG_BYTES, MAX_SVG_NODES};
 pub use svg_out::export_svg;
+mod figma_in;
+pub use figma_in::{figma_image_dir, figma_images_beside, import_figma_json, looks_like_figma_json, FigmaImport, MAX_FIGMA_JSON_BYTES, MAX_FIGMA_NODES};
 // Wave 5: CSS for one node and HTML + CSS export of a frame.
 mod css;
 mod html_out;
+mod react_out;
 pub use css::{css_color, css_ident, format_color, image_file_name, node_css, ColorFormat, CssNames, CssUnit, Decl, NodeCss};
-pub use html_out::{export_code, write_code_export, CodeExport};
+pub use html_out::{export_code, export_react, write_code_export, CodeExport};
+mod html_dom;
+mod css_in;
+mod react_in;
+mod html_in;
+pub use html_in::{html_files_in, import_html_into, looks_like_html, HtmlImport, HtmlSource, DEFAULT_VIEWPORT, HTML_EXTENSIONS, MAX_HTML_BYTES, MAX_VIEWPORT, MIN_VIEWPORT};
 pub use pdf_out::{export_pdf, export_pdf_page, PdfExport};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod html_in_tests;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]
 mod structure_tests;
 #[cfg(test)]
 mod svg_tests;
+#[cfg(test)]
+mod foreign_tests;
 #[cfg(test)]
 mod mask_tests;
 #[cfg(test)]

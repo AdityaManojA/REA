@@ -104,15 +104,16 @@ pub const GET_TREE: &str = concat!(
 pub const GET_NODES: &str = concat!(
     "Full properties of up to 50 nodes: bounds, local size, rotation (degrees), fills and strokes ",
     "(bottom to top; hex, or a paint object for gradients / paint opacity), opacity, blend_mode, ",
-    "corner radii, clips_content (frames), mask (when used as one), constraints, text properties, line end points, children, flags, styles (linked shared styles), handoff (annotations, dev links, ready status), prototype (interactions, missing destinations, overflow, scroll).",
+    "corner radii, clips_content (frames), mask (when used as one), constraints, text properties, line end points, children, flags, styles (linked shared styles), layout_grids (frames), handoff (annotations, dev links, ready status), prototype (interactions, missing destinations, overflow, scroll).",
     coords!()
 );
 pub const GET_SELECTION: &str = concat!("Ids and union bounds of the current selection (in the app: what the user has selected now).", coords!());
 pub const SET_SELECTION: &str =
     "Select nodes by id (replaces the selection, or adds with additive=true; [] clears). Not an undo step. Ids look like \"1:23\".";
 pub const CREATE: &str = concat!(
-    "Create one node; returns id and bounds. kind: rect | ellipse | polygon (sides) | star (points, ",
-    "inner_ratio) | frame (in a frame: nested, else an artboard): x, y, w, h >= 1; line (x1, y1, x2, y2); ",
+    "Create one node; returns id and bounds. kind: rect | ellipse (arc {start, sweep, inner_ratio}: an arc, pie or donut) | polygon (sides) | star (points, ",
+    "inner_ratio) | frame (in a frame: nested, else an artboard; layout_grids) | section (labelled area on the page for frames and layers; ",
+    "no parent): x, y, w, h >= 1; line (x1, y1, x2, y2); ",
     "text (x, y, text.content; w wraps; h needs text.auto_resize fixed). ",
     "parent: a frame, group or the root (default: the artboard under the node, else the root). ",
     "fill (hex or gradient), stroke {color, width}, fills/strokes; null = none; opacity, blend_mode, ",
@@ -122,7 +123,7 @@ pub const CREATE: &str = concat!(
 );
 pub const UPDATE: &str = concat!(
     "Change one node: any of x, y, w, h (bounding box), ",
-    "rotation (degrees), corner_radius, clips_content, mask, constraints, fill(s), stroke(s), opacity, ",
+    "rotation (degrees), corner_radius, arc (ellipses), clips_content, mask, constraints, fill(s), stroke(s), opacity, ",
     "blend_mode (as in create), name, visible, locked, text {content, ",
     "font_size, family, weight, italic, align, line_height (\"auto\"/\"120%\"/\"28px\"), letter_spacing, ",
     "paragraph_spacing, case, underline, strikethrough, vertical_align, auto_resize}, style (link shared ",
@@ -180,10 +181,12 @@ pub const EXPORT: &str = concat!(
     "PNG/JPG capped at 8192 px; ignored by PDF)."
 );
 pub const IMPORT_SVG: &str = concat!(
-    "Import an .svg file from the document's folder (relative path, <= 16 MB) as one editable group ",
-    "named after the file, in SVG units, under parent (default root). One undo step. Returns the group ",
-    "id, its children and any skipped features (text, clip paths, masks, filters, patterns). Image fills: ",
-    "create/update take fill {\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"}."
+    "Import a file from the document's folder (relative path) as editable layers: .svg as one group ",
+    "named after the file, in SVG units (text becomes text layers, clip paths and masks rf masks, drop shadows and blurs effects; other filters and patterns are skipped); .dxf (ASCII) as a white frame with one group per DXF layer; .sketch (pages side by side, artboards, ",
+    "symbols, text, images); .pdf or PDF-compatible .ai (a frame per page, text as outlines); .psd (8-bit, image layers and folders); .penpot (uncompressed layout). ",
+    "Under parent (default the page). One undo step. Returns the new layers' ids, each followed by its ",
+    "children, and any skipped features. Image fills: create/update take fill ",
+    "{\"type\":\"image\",\"image_path\":\"photo.png\",\"mode\":\"fill|fit|crop|tile\"} plus optional \"adjust\": {exposure, contrast, saturation, temperature, tint} each -1..1."
 );
 pub const BATCH: &str = concat!(
     "Run up to 200 edits as ONE undo step labelled label. ops: [{tool, params}] where tool is create, ",
@@ -253,7 +256,7 @@ type Group = (fn(Mode) -> Vec<ToolSpec>, fn(&mut Ctx<'_>, &str, Value) -> Result
 
 /// Tool groups that live entirely in their own module (wave 4): listed after the core tools
 /// and tried before them. Adding a tool to one is a change inside that module.
-const GROUPS: [Group; 7] = [
+const GROUPS: [Group; 12] = [
     (crate::layout::tools, crate::layout::call),
     (crate::styles::tools, crate::styles::call),
     (crate::components::tools, crate::components::call),
@@ -261,6 +264,11 @@ const GROUPS: [Group; 7] = [
     (crate::inspect::tools, crate::inspect::call),
     (crate::prototype::tools, crate::prototype::call),
     (crate::present::tools, crate::present::call),
+    (crate::figma::tools, crate::figma::call),
+    (crate::html::tools, crate::html::call),
+    (crate::commands::tools, crate::commands::call),
+    (crate::library::tools, crate::library::call),
+    (crate::scripts::tools, crate::scripts::call),
 ];
 
 /// Every tool available in `mode`, in a stable order.

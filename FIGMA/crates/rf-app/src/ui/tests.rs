@@ -1,4 +1,5 @@
 use super::*;
+use crate::layers::rows;
 use crate::appearance::{AppearanceEdit, ListKind};
 use egui::{Event, PointerButton, RawInput, Vec2};
 use rf_render::demo_document;
@@ -63,7 +64,7 @@ fn toolbar_buttons_select_their_tools_in_order() {
     let m = model(&ed);
     let canvas = frame(&ctx, &m, egui::vec2(W, H), vec![]).0.canvas;
     let mut found = Vec::new();
-    for dy in (0..300).step_by(4) {
+    for dy in (0..360).step_by(4) {
         let at = Pos2::new(TOOLBAR_W / 2.0, canvas.y0 as f32 + dy as f32);
         for a in click(&ctx, &m, at) {
             match a {
@@ -175,7 +176,7 @@ fn one_ui_frame_draws_through_egui_wgpu_offscreen() {
     };
     let near = |a: [u8; 4], b: Color32| a.iter().zip(b.to_array()).all(|(x, y)| x.abs_diff(y) <= 3);
     // Toolbar background under the bottom of the left panel; canvas untouched in the middle.
-    assert!(near(px(4, h - 4), PANEL), "toolbar pixel {:?}", px(4, h - 4));
+    assert!(near(px(4, h - 4), *theme::PANEL), "toolbar pixel {:?}", px(4, h - 4));
     let c = out.canvas.center();
     assert_eq!(px(c.x as u32, c.y as u32), [255, 0, 255, 255]);
 }
@@ -471,7 +472,7 @@ fn edit_menu_items_send_their_commands() {
     for (item, want) in [
         ("Copy", Action::Command(AppCommand::Copy)),
         ("Group", Action::Edit(EditCmd::Group)),
-        ("Bring to front", Action::Edit(EditCmd::Order(ZOrder::Front))),
+        ("Bring to front", Action::Edit(EditCmd::Order(rf_editor::ZOrder::Front))),
         ("Flip vertical", Action::Edit(EditCmd::Flip(Axis::Vertical))),
     ] {
         click_widget(&ctx, &m, "edit");
@@ -525,6 +526,8 @@ mod components;
 mod layout;
 mod prototype;
 mod assistant;
+mod wave11;
+mod collab;
 
 // ---- appearance: fill / stroke lists, layer opacity, blend ----
 

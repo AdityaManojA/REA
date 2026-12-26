@@ -131,7 +131,11 @@ fn pdf_settings_write_a_pdf_and_report_what_it_leaves_out() {
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(std::fs::read(dir.join("Icon_red.pdf")).unwrap().starts_with(b"%PDF"));
     assert!(std::fs::read(dir.join("Board.pdf")).unwrap().starts_with(b"%PDF"));
-    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
-    assert!(report.warnings[0].starts_with("Board.pdf: Drop shadow"), "{:?}", report.warnings);
+    // The shadow is an image; only without a graphics adapter is it left out, and said so.
+    match report.warnings.as_slice() {
+        [] => {}
+        [w] => assert!(w.starts_with("Board.pdf: Drop shadow") && w.contains("no graphics adapter"), "{w}"),
+        other => panic!("{other:?}"),
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

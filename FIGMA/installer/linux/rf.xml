@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The .rf document type (shared-mime-info), so file managers open .rf files with rf. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-rf">
+    <comment>rf document</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.rf"/>
+  </mime-type>
+</mime-info>

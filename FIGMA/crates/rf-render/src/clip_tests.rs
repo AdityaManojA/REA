@@ -72,3 +72,15 @@ fn rounded_frames_clip_their_corners() {
     assert_eq!(px(&p, 1, 1), [0, 0, 0, 255], "the frame's own fill is rounded too");
     assert_eq!(px(&p, 30, 30), [255, 0, 0, 255]);
 }
+
+/// A section draws its fill like a frame but never clips: a child reaching outside it shows.
+#[test]
+fn a_section_draws_its_fill_and_does_not_clip() {
+    let (mut doc, f) = fixture();
+    doc.get_mut(f).unwrap().kind = NodeKind::Section;
+    doc.get_mut(f).unwrap().clips_content = false;
+    let Some(p) = render(&doc) else { return };
+    assert_eq!(px(&p, 10, 10), [0, 0, 255, 255], "the section's own fill");
+    assert_eq!(px(&p, 30, 30), [255, 0, 0, 255], "the child inside");
+    assert_eq!(px(&p, 50, 30), [255, 0, 0, 255], "the child outside is not clipped");
+}

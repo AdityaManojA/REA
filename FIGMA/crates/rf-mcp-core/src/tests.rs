@@ -854,6 +854,10 @@ mod shapes_text;
 mod strokes;
 /// Image fills from files, SVG import and export.
 mod images;
+/// Figma REST file import.
+mod figma;
+/// Web page (HTML) import.
+mod html;
 
 /// The dispatcher, the host, view and page tools.
 mod dispatch;
@@ -879,6 +883,9 @@ mod variables;
 
 /// Wave 4, part 2: style tools and the `style` field of update.
 mod styles;
+
+/// Wave 8: layout grids, layout grid styles and sections.
+mod grids;
 
 /// Wave 4, part 3: component tools and `component` / `overrides` in get_nodes.
 mod components;

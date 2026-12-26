@@ -1,6 +1,8 @@
 //! Turns an `rf_model::Document` into a vello scene and presents it with wgpu.
 
 mod blur;
+mod colour_vision;
+pub use colour_vision::ColourVision;
 mod demo;
 mod effects;
 mod fonts;
@@ -20,13 +22,14 @@ mod text_caret;
 pub use demo::demo_document;
 pub use fonts::{font_families, FontFamilyInfo, DEFAULT_FAMILY};
 pub use overlay::{
-    build_overlay, Draft, GridMark, GuideMark, Overlay, GUIDE_ACTIVE, GUIDE_COLOR, HANDLE_PX, MEASURE_COLOR, SELECTION_BLUE, SNAP_COLOR,
+    build_overlay, Draft, GridMark, GridShape, GuideMark, Overlay, GUIDE_ACTIVE, GUIDE_COLOR, HANDLE_PX, MEASURE_COLOR, SELECTION_BLUE, SNAP_COLOR,
 };
 pub use text::{fit_text_box, infer_auto_resize, measure_text, TextLayout, TextLayouter};
 pub use text_runs::{node_glyph_runs, GlyphRun, RunGlyph};
 pub use text_caret::{build_text_edit_overlay, with_node_layout, CaretMove, TextEditMarks};
+pub use effects::{render_effect, EffectImage, EffectPart};
 pub use gpu::{offscreen_device, render_offscreen, BackendChoice, RenderError, Renderer, SurfaceWindow};
-pub use image::{decode_image, DecodedImage, MAX_DRAW_SIDE};
+pub use image::{adjusted_png, decode_image, DecodedImage, MAX_DRAW_SIDE};
 
 use kurbo::Affine;
 use rf_model::{local_path, BlendMode, Document, Node, NodeId, NodeProps};
@@ -70,10 +73,39 @@ pub fn build_scene_with(doc: &Document, view: &Viewport, text: &mut TextLayouter
 /// painted. Layouts are reused across calls while a node's text, size, alignment and width
 /// are unchanged; only the layouts used by the latest call are kept.
 pub fn build_page_scene_with(doc: &Document, page: NodeId, view: &Viewport, text: &mut TextLayouter, out: &mut Scene) {
+    page_scene(doc, page, view, None, text, out);
+}
+
+/// [`build_page_scene`] for a screen that shows only `visible` (pixels, in the space `view`
+/// maps to): layers that cannot draw anything inside it are left out, and so are frames
+/// that clip their content, with all of it. What shows inside `visible` is drawn exactly as
+/// by [`build_page_scene`]; on a large page zoomed in, most of the page is skipped.
+pub fn build_visible_scene(doc: &Document, page: NodeId, view: &Viewport, visible: kurbo::Rect, out: &mut Scene) {
+    text::with_layouter(|l| page_scene(doc, page, view, Some(visible), l, out));
+}
+
+fn page_scene(doc: &Document, page: NodeId, view: &Viewport, visible: Option<kurbo::Rect>, text: &mut TextLayouter, out: &mut Scene) {
     effects::begin();
     if let Some(root) = doc.get(page) {
         let base = view.to_affine() * rf_scene::world_transform(doc, page).unwrap_or(Affine::IDENTITY);
-        draw_tree(doc, &root.children, base, None, text, out);
+        // A background blur replaces what lies behind it, so the page is drawn into a layer of
+        // its own: what it erases is the page's drawing, never the colour under it. (Frames
+        // that clip and lie off screen are not drawn, so their blurs do not count.)
+        let shown: Vec<NodeId> = match visible {
+            Some(v) => {
+                let on = |n: &Node| !rf_scene::clips(n) || reaches(base * n.transform, drawn_box(n, None), v);
+                root.children.iter().copied().filter(|id| doc.get(*id).is_some_and(on)).collect()
+            }
+            None => root.children.clone(),
+        };
+        let backdrop = effects::any_background_blur(doc, &shown);
+        if backdrop {
+            out.push_layer(Fill::NonZero, vello::peniko::Mix::Normal, 1.0, Affine::IDENTITY, &LAYER_CLIP);
+        }
+        draw_tree_in(doc, &root.children, base, None, None, visible, text, out);
+        if backdrop {
+            out.pop_layer();
+        }
     }
     text.sweep_cache();
     image::sweep();
@@ -85,11 +117,44 @@ pub fn build_page_scene_with(doc: &Document, page: NodeId, view: &Viewport, text
 /// shadows when `bare.1`), opacity and blend mode: it is being drawn off-screen for one of
 /// its effects.
 pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Option<(NodeId, bool)>, text: &mut TextLayouter, out: &mut Scene) {
+    draw_tree_until(doc, roots, base, bare, None, text, out);
+}
+
+/// [`draw_tree`], stopping at node `until`: it and everything drawn after it are left out
+/// (what lies behind it, for its background blur).
+pub(crate) fn draw_tree_until(
+    doc: &Document,
+    roots: &[NodeId],
+    base: Affine,
+    bare: Option<(NodeId, bool)>,
+    until: Option<NodeId>,
+    text: &mut TextLayouter,
+    out: &mut Scene,
+) {
+    draw_tree_in(doc, roots, base, bare, until, None, text, out);
+}
+
+/// [`draw_tree_until`], leaving out what cannot show inside `visible` (screen pixels) when
+/// it is given (see [`build_visible_scene`]).
+#[allow(clippy::too_many_arguments)]
+fn draw_tree_in(
+    doc: &Document,
+    roots: &[NodeId],
+    base: Affine,
+    bare: Option<(NodeId, bool)>,
+    until: Option<NodeId>,
+    visible: Option<kurbo::Rect>,
+    text: &mut TextLayouter,
+    out: &mut Scene,
+) {
+    let mut stopped = false;
     walk(doc, roots, base, |step| {
         let (t, node) = match step {
             Walk::Node(t, node) => (t, node),
             Walk::After(t, node) => {
-                effects::after_children(doc, t, node, text, out);
+                if !stopped {
+                    effects::after_children(doc, t, node, text, out);
+                }
                 return Opened::default();
             }
             Walk::End => {
@@ -102,6 +167,22 @@ pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Op
                 return Opened::default();
             }
         };
+        stopped |= until == Some(node.id);
+        if stopped {
+            return Opened::default();
+        }
+        match visible.and_then(|v| off_screen(doc, t, node, v, text)) {
+            Some(Off::All) => return Opened::default(),
+            Some(Off::Own) => {
+                // Only its children may show; they are tested in turn.
+                let layer = needs_layer(node);
+                if layer {
+                    out.push_layer(Fill::NonZero, paint::blend(node.blend_mode), node.opacity, Affine::IDENTITY, &LAYER_CLIP);
+                }
+                return Opened { layer, descend: true, ..Opened::default() };
+            }
+            None => {}
+        }
         let is_bare = bare.is_some_and(|(id, _)| id == node.id);
         let inner_only: Vec<rf_model::Effect>;
         let fx = match bare {
@@ -111,6 +192,7 @@ pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Op
             }
             _ => &node.effects[..],
         };
+        effects::background_blur(doc, t, node, fx, text, out);
         let layer = needs_layer(node) && !is_bare;
         if layer {
             // Composites the node and its children as one image (group opacity, blending).
@@ -133,6 +215,71 @@ pub(crate) fn draw_tree(doc: &Document, roots: &[NodeId], base: Affine, bare: Op
     });
 }
 
+/// What of a node cannot show on screen.
+enum Off {
+    /// The node and its subtree.
+    All,
+    /// The node's own drawing (its children may still show).
+    Own,
+}
+
+/// What of `node` (local-to-screen transform `t`) cannot show inside `visible`; `None` when
+/// its own drawing may. A frame that clips its content, or a layer without children, draws
+/// nothing outside its own reach (outline, strokes, glyphs, effects), so it goes whole. A
+/// container that does not clip loses only its own drawing (with effects, which also draw
+/// its children, it is kept).
+fn off_screen(doc: &Document, t: Affine, node: &Node, visible: kurbo::Rect, text: &mut TextLayouter) -> Option<Off> {
+    let whole = node.children.is_empty() || rf_scene::clips(node);
+    if !whole && node.effects.iter().any(|e| e.visible()) {
+        return None;
+    }
+    // A text's glyphs may overflow its box: they are laid out only when the box is off screen.
+    let glyphs = matches!(node.props, NodeProps::Text(_));
+    if reaches(t, drawn_box(node, None), visible) || (glyphs && reaches(t, drawn_box(node, Some(text)), visible)) {
+        return None;
+    }
+    if !whole {
+        return Some(Off::Own);
+    }
+    if !doc.images().is_empty() {
+        // Panning back should not decode its images again.
+        let mut ids = vec![node.id];
+        while let Some(id) = ids.pop() {
+            if let Some(n) = doc.get(id) {
+                n.fills.iter().for_each(image::keep);
+                ids.extend(&n.children);
+            }
+        }
+    }
+    Some(Off::All)
+}
+
+/// True when the local box `b` under `t` may reach `visible` (screen pixels, with a pixel or
+/// two of margin for antialiasing); also when the transform is unusable.
+fn reaches(t: Affine, b: kurbo::Rect, visible: kurbo::Rect) -> bool {
+    let b = t.transform_rect_bbox(b);
+    let m = 2.0;
+    ![b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite())
+        || (b.x0 - m <= visible.x1 && visible.x0 <= b.x1 + m && b.y0 - m <= visible.y1 && visible.y0 <= b.y1 + m)
+}
+
+/// A local box holding everything `node` itself draws: its outline (with `text`, a text's
+/// glyphs, which may overflow the box), grown by its strokes' reach and by its effects'.
+fn drawn_box(node: &Node, text: Option<&mut TextLayouter>) -> kurbo::Rect {
+    let mut b = rf_scene::local_box(node).abs();
+    if let (NodeProps::Text(props), Some(text)) = (&node.props, text) {
+        let layout = text.layout_cached(props, node.size.width);
+        let top = layout.offset_in_box(props.vertical_align, node.size.height);
+        let (w, lw) = (node.size.width, layout.width());
+        // Glyphs may reach past their advances and line boxes (italics, marks): a margin of
+        // the largest font size.
+        let m = props.runs.iter().filter_map(|r| r.style.font_size).fold(layout.font_size, f64::max);
+        b = b.union(kurbo::Rect::new((w - lw).min(0.0), top, w.max(lw), top + layout.height())).inflate(m, m);
+    }
+    let r = rf_scene::stroke_reach(node);
+    rf_model::effects_bounds(&node.effects, b.inflate(r, r))
+}
+
 /// The node's own fills. Text nodes draw their glyphs with each fill; their box itself is
 /// not painted.
 pub(crate) fn draw_fills(doc: &Document, t: Affine, node: &Node, text: &mut TextLayouter, out: &mut Scene) {
@@ -143,6 +290,9 @@ pub(crate) fn draw_fills(doc: &Document, t: Affine, node: &Node, text: &mut Text
             layout.draw_with_brush_transform(out, t, &brush, bt, Fill::NonZero);
         }
         layout.draw_run_fills(out, t);
+        return;
+    }
+    if node.fills.is_empty() {
         return;
     }
     let path = local_path(node);
@@ -157,6 +307,9 @@ pub(crate) fn draw_fills(doc: &Document, t: Affine, node: &Node, text: &mut Text
 
 /// The node's own strokes, over its fills (text: the glyph outlines).
 fn draw_strokes(t: Affine, node: &Node, text: &mut TextLayouter, out: &mut Scene) {
+    if node.strokes.is_empty() {
+        return;
+    }
     let unit = paint::unit_box(node.size);
     if let NodeProps::Text(props) = &node.props {
         let (t, bt, layout) = text_placement(t, node, props, text);
@@ -304,3 +457,5 @@ mod stroke_tests;
 mod clip_tests;
 #[cfg(test)]
 mod mask_tests;
+#[cfg(test)]
+mod cull_tests;

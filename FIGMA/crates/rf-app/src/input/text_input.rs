@@ -15,7 +15,7 @@ use rf_editor::TextSel;
 use rf_model::{NodeId, StyleEdit};
 use rf_render::{with_node_layout, CaretMove, TextEditMarks};
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 use winit::keyboard::{Key, NamedKey};
 
 /// Half a blink period of the caret.
@@ -163,6 +163,7 @@ impl Input {
             caret: (sel.focus, sel.upstream),
             caret_visible: phase.is_multiple_of(2),
             compose: self.editor.text_compose(),
+            misspelt: crate::text::text_props(&self.editor, node).map(|(p, _)| crate::spell::misspelt(&p.content)).unwrap_or_default(),
         })
     }
 
