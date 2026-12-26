@@ -837,7 +837,8 @@ impl<'a> Builder<'a> {
         let fill_w = |definite: bool| Side { mode: SizeMode::Fill, len: if definite { room_w } else { hug_w.min(room_w) }, later: !definite, min: min_w, max: max_w };
         let hug_side_w = || {
             if hug_ok {
-                Side { mode: SizeMode::Hug, len: hug_w, later: false, min: min_w, max: max_w }
+                // Its content decides; until then, the room it has (what children can use).
+                Side { mode: SizeMode::Hug, len: room_w.max(hug_w.min(room_w)), later: false, min: min_w, max: max_w }
             } else {
                 Side { mode: SizeMode::Fixed, len: clampv(hug_w, min_w, max_w), later: false, min: None, max: None }
             }
@@ -1059,7 +1060,11 @@ impl<'a> Builder<'a> {
     fn text_layer(&mut self, parent: NodeId, name: &str, mut props: TextProps, owner: usize, s: &Style, ctx: &Ctx, margin: [Option<f64>; 4]) -> Result<NodeId, IoError> {
         let natural = measure(&props, None);
         let room = (ctx.avail_w - margin[1].unwrap_or(0.0) - margin[3].unwrap_or(0.0)).max(1.0);
-        let (mut w, h) = self.sides(s, ctx, [0.0; 4], margin, true, Some(natural));
+        let (mut w, mut h) = self.sides(s, ctx, [0.0; 4], margin, true, Some(natural));
+        // A text stretched across a row or a cell looks the same hugging its lines.
+        if h.mode == SizeMode::Fill && s.height.is_none() {
+            h = Side { mode: SizeMode::Hug, len: natural.height, later: false, min: None, max: None };
+        }
         // Text too long for its line wraps: it fills (or takes) the width it has.
         if w.mode == SizeMode::Hug && natural.width > room + 0.5 && s.white_space.wraps() {
             w = if matches!(ctx.flow, Flow::Block | Flow::Flex { .. } | Flow::Grid) && ctx.definite_w {

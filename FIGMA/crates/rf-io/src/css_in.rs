@@ -844,7 +844,7 @@ fn count_selectors(css: &str) -> usize {
 /// The author's CSS as `Sheets::new` takes it: `:root` written as `html` (simplecss has no
 /// `:root`).
 pub(crate) fn author_css(flat: &str) -> String {
-    flat.replace(":root", "html")
+    protect_custom(&flat.replace(":root", "html"))
 }
 
 impl<'a> Sheets<'a> {
@@ -907,16 +907,18 @@ impl simplecss::Element for El<'_> {
 /// Declared values of one element, longhands only, by property.
 pub(crate) type Declared = HashMap<String, String>;
 
-/// The declarations that apply to element `i`: defaults, author rules, its `style`
-/// attribute, then the `!important` ones in the same order.
-pub(crate) fn cascade(sheets: &Sheets<'_>, dom: &Dom, i: usize, inline: Option<&str>) -> Declared {
+/// The declarations that apply to element `i`, in cascade order (later ones win): defaults,
+/// author rules, its `style` attribute, then the `!important` ones in the same order.
+/// Property names in lower case (custom properties as written); shorthands not expanded yet.
+pub(crate) fn cascade(sheets: &Sheets<'_>, dom: &Dom, i: usize, inline: Option<&str>) -> Vec<(String, String)> {
     let el = El { dom, i };
-    let mut out = Declared::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     let mut set = |name: &str, value: &str| {
-        let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
-        for (k, v) in expand(&name, value) {
-            out.insert(k, v);
-        }
+        let name = match name.strip_prefix(CUSTOM) {
+            Some(rest) => format!("--{rest}"),
+            None => name.to_ascii_lowercase(),
+        };
+        out.push((name, value.to_string()));
     };
     for r in sheets.ua.rules.iter().filter(|r| r.selector.matches(&el)) {
         for d in &r.declarations {
@@ -924,7 +926,8 @@ pub(crate) fn cascade(sheets: &Sheets<'_>, dom: &Dom, i: usize, inline: Option<&
         }
     }
     let author: Vec<&simplecss::Rule> = sheets.author.rules.iter().filter(|r| r.selector.matches(&el)).collect();
-    let inline: Vec<simplecss::Declaration> = inline.map(|s| simplecss::DeclarationTokenizer::from(s).collect()).unwrap_or_default();
+    let inline_css = inline.map(protect_custom);
+    let inline: Vec<simplecss::Declaration> = inline_css.as_deref().map(|s| simplecss::DeclarationTokenizer::from(s).collect()).unwrap_or_default();
     for important in [false, true] {
         for r in &author {
             for d in r.declarations.iter().filter(|d| d.important == important) {
@@ -933,6 +936,69 @@ pub(crate) fn cascade(sheets: &Sheets<'_>, dom: &Dom, i: usize, inline: Option<&
         }
         for d in inline.iter().filter(|d| d.important == important) {
             set(d.name, d.value);
+        }
+    }
+    out
+}
+
+/// `simplecss` reads no `--name` property: custom properties are renamed to this prefix
+/// before parsing, and back after.
+const CUSTOM: &str = "-rfvar-";
+
+/// `css` with custom property declarations (`--name:`) renamed to `CUSTOM` names.
+pub(crate) fn protect_custom(css: &str) -> String {
+    let b = css.as_bytes();
+    let mut out = String::with_capacity(css.len() + 16);
+    let mut last = 0;
+    let mut prev = b'{';
+    let mut i = 0;
+    while i + 1 < b.len() {
+        let c = b[i];
+        if c == b'-' && b[i + 1] == b'-' && matches!(prev, b'{' | b';') {
+            // A declaration name: `--name` then `:`.
+            let name_end = css[i + 2..].find(|ch: char| !(ch.is_alphanumeric() || ch == '-' || ch == '_')).map_or(css.len(), |e| i + 2 + e);
+            if css[name_end..].trim_start().starts_with(':') {
+                out.push_str(&css[last..i]);
+                out.push_str(CUSTOM);
+                last = i + 2;
+                i = name_end;
+                prev = b'a';
+                continue;
+            }
+        }
+        if !c.is_ascii_whitespace() {
+            prev = c;
+        }
+        i += 1;
+    }
+    out.push_str(&css[last..]);
+    out
+}
+
+/// Cascade-ordered declarations as longhands: custom properties first (inherited from
+/// `parent` and the element's own), then every other value with its `var()`s replaced and
+/// shorthands expanded. A value whose variables are all missing is dropped.
+pub(crate) fn declared(list: Vec<(String, String)>, parent: &BTreeMap<String, String>) -> Declared {
+    let own: Vec<&(String, String)> = list.iter().filter(|(k, _)| k.starts_with("--")).collect();
+    let mut customs;
+    let customs_ref = if own.is_empty() {
+        parent
+    } else {
+        customs = parent.clone();
+        for (k, v) in own {
+            customs.insert(k.clone(), v.clone());
+        }
+        &customs
+    };
+    let mut out = Declared::new();
+    for (k, v) in &list {
+        if k.starts_with("--") {
+            out.insert(k.clone(), v.clone());
+            continue;
+        }
+        let Some(v) = substitute(v, customs_ref, 0) else { continue };
+        for (lk, lv) in expand(k, &v) {
+            out.insert(lk, lv);
         }
     }
     out
@@ -1624,7 +1690,7 @@ pub(crate) fn compute_all(dom: &Dom, sheets: &Sheets<'_>, width: f64, height: f6
             continue;
         }
         let parent = dom.nodes[i].parent.and_then(|p| out[p].as_ref()).unwrap_or(&initial);
-        let decl = cascade(sheets, dom, i, dom.attr(i, "style"));
+        let decl = declared(cascade(sheets, dom, i, dom.attr(i, "style")), &parent.customs);
         let mut st = compute(&decl, parent, root_font, width, height);
         if matches!(dom.nodes[i].content, Content::Svg { .. }) && st.display == Display::Inline {
             st.display = Display::InlineBlock;

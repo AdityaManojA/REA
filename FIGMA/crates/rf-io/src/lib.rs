@@ -704,6 +704,8 @@ pub use pdf_out::{export_pdf, export_pdf_page, PdfExport};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod html_in_tests;
+#[cfg(test)]
 mod image_tests;
 #[cfg(test)]
 mod structure_tests;
