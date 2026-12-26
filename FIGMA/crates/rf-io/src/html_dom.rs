@@ -70,6 +70,12 @@ impl Dom {
         (0..self.nodes.len()).find(|i| self.tag(*i) == Some(tag))
     }
 
+    /// The elements named `tag` in document order.
+    #[cfg(test)]
+    pub fn find_all<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = usize> + 'a {
+        (0..self.nodes.len()).filter(move |i| self.tag(*i) == Some(tag))
+    }
+
     /// The text of `i` and everything inside it.
     pub fn text_of(&self, i: usize) -> String {
         let mut out = String::new();
