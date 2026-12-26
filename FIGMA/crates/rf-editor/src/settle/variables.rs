@@ -40,7 +40,7 @@ pub(super) fn resolve(doc: &mut Document, measure: Option<&TextMeasure>, ops: &[
 /// The nodes to re-resolve, in id order.
 fn touched(doc: &Document, ops: &[Op]) -> BTreeSet<NodeId> {
     let mut todo = BTreeSet::new();
-    let mut all = false;
+    let (mut vars, mut styles) = (false, false);
     for op in ops {
         if let Some(node) = op.node() {
             todo.insert(node);
@@ -56,12 +56,19 @@ fn touched(doc: &Document, ops: &[Op]) -> BTreeSet<NodeId> {
                 }
             }
             Op::Insert { nodes, .. } => todo.extend(nodes.iter().map(|n| n.id)),
-            Op::SetDocData { old, new } => all |= old.variables != new.variables || old.styles != new.styles,
+            Op::SetDocData { old, new } => {
+                vars |= old.variables != new.variables;
+                styles |= old.styles != new.styles;
+            }
             _ => {}
         }
     }
-    if all {
-        todo.extend(node_ids(doc).into_iter().filter(|id| doc.get(*id).is_some_and(|n| !n.bindings.is_empty() || !n.style_refs.is_empty())));
+    if vars || styles {
+        // Bound values change only with the variables, and with styles whose values are bound;
+        // a node a style was written into is in `ops` already.
+        let bound_style = |n: &Node| n.style_refs.iter().any(|(s, _)| doc.data().style(s).is_some_and(|s| !s.bindings.is_empty()));
+        let redo = |n: &Node| (vars && !n.bindings.is_empty()) || bound_style(n);
+        todo.extend(node_ids(doc).into_iter().filter(|id| doc.get(*id).is_some_and(redo)));
     }
     todo
 }

@@ -52,22 +52,80 @@ pub(crate) fn in_flow(doc: &Document, id: NodeId) -> bool {
 fn touched(op: &Op) -> Vec<NodeId> {
     match op {
         Op::SetGeometry { node, .. } | Op::SetText { node, .. } | Op::SetProps { node, .. } | Op::SetFlags { node, .. } | Op::SetLayout { node, .. } => vec![*node],
-        Op::SetNode { new, .. } => vec![new.id],
+        Op::SetNode { old, new } if !paint_only(old, new) => vec![new.id],
         Op::Insert { nodes, .. } => nodes.first().map(|n| vec![n.id]).unwrap_or_default(),
         Op::Remove { nodes, .. } => nodes.first().and_then(|n| n.parent).into_iter().collect(),
         _ => Vec::new(),
     }
 }
 
+/// True when `old` and `new` differ only in fields auto layout never reads (paints, effects,
+/// opacity, names, style and variable links, export, handoff and prototype settings): a style
+/// or variable written into many nodes lays nothing out again. Every field is named, so a new
+/// one has to be sorted here.
+fn paint_only(old: &Node, new: &Node) -> bool {
+    let Node {
+        id,
+        kind,
+        name: _,
+        parent,
+        children,
+        transform,
+        size,
+        props,
+        fills: _,
+        strokes,
+        visible,
+        locked: _,
+        opacity: _,
+        blend_mode: _,
+        export_settings: _,
+        layout_grids: _,
+        guides: _,
+        clips_content,
+        constraints,
+        effects: _,
+        is_mask,
+        layout,
+        item,
+        style_refs: _,
+        link,
+        origin,
+        overrides: _,
+        bindings: _,
+        var_modes: _,
+        handoff: _,
+        proto: _,
+        comp,
+    } = old;
+    *id == new.id
+        && *kind == new.kind
+        && *parent == new.parent
+        && *children == new.children
+        && *transform == new.transform
+        && *size == new.size
+        && *props == new.props
+        && *strokes == new.strokes
+        && *visible == new.visible
+        && *clips_content == new.clips_content
+        && *constraints == new.constraints
+        && *is_mask == new.is_mask
+        && *layout == new.layout
+        && *item == new.item
+        && *link == new.link
+        && *origin == new.origin
+        && *comp == new.comp
+}
+
 /// The outermost auto-layout frames to lay out again after `ops`, in first-touched order.
 fn affected_roots(doc: &Document, ops: &[Op]) -> Vec<NodeId> {
-    let mut roots = Vec::new();
+    let (mut roots, mut seen) = (Vec::new(), std::collections::HashSet::new());
     for id in ops.iter().flat_map(touched) {
         let parent = doc.get(id).and_then(|n| n.parent);
         for c in [Some(id), parent].into_iter().flatten() {
             if is_layout(doc, c) {
                 let r = outer_root(doc, c);
-                if !roots.contains(&r) {
+                if seen.insert(r) {
                     roots.push(r);
                 }
             }

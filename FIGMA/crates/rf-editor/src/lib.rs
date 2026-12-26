@@ -667,11 +667,8 @@ impl Editor {
             })
             .collect();
         if additive {
-            for id in hits {
-                if !self.selection.contains(&id) {
-                    self.selection.push(id);
-                }
-            }
+            let mut selected: std::collections::HashSet<NodeId> = self.selection.iter().copied().collect();
+            self.selection.extend(hits.into_iter().filter(|id| selected.insert(*id)));
         } else {
             self.selection = hits;
         }
@@ -725,6 +722,7 @@ impl Editor {
 
     /// Selected nodes that have no selected ancestor; never the root or a page.
     fn top_level_selection(&self) -> Vec<NodeId> {
+        let selected: std::collections::HashSet<NodeId> = self.selection.iter().copied().collect();
         self.selection
             .iter()
             .copied()
@@ -732,7 +730,7 @@ impl Editor {
             .filter(|id| {
                 let mut cur = self.doc.get(*id).and_then(|n| n.parent);
                 while let Some(p) = cur {
-                    if self.selection.contains(&p) {
+                    if selected.contains(&p) {
                         return false;
                     }
                     cur = self.doc.get(p).and_then(|n| n.parent);
