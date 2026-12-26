@@ -23,7 +23,9 @@ in its first release, running fully offline.
 - **Prototyping**: interactions (click, hover, press, drag, keys, delays) with navigate, overlays, scroll to, change to, set variable and conditionals; transitions including smart animate, push and slide with easing and springs; scrolling frames with fixed and sticky layers; flows; a full-window presenter (Ctrl+Alt+Enter)
 - **Assistant panel**: chat with Claude (your own Anthropic API key) inside rf; it edits the open document through rf's tools, one undo step per request, and asks before big deletions
 - **MCP server**: create and edit designs from Claude or any MCP client, headless or live in the app
-- **GPU rendering**: wgpu + vello
+- **Collaboration**: edit one file together over a local network, no server or account
+- **Code to design**: import an HTML page (or rf's own React + Tailwind export) as frames with auto layout
+- **GPU rendering**: wgpu + vello, with viewport culling for files of 50,000+ layers; runs in the browser on WebGPU
 
 ## Screenshots
 
@@ -41,8 +43,8 @@ in its first release, running fully offline.
 
 ## Status
 
-1,096 tests passing. Waves 1 to 11 of [the roadmap](ROADMAP.md) are done (a few rows partly; see
-the roadmap); wave 12 (performance and platforms) is next.
+1,158 tests passing. Waves 1 to 13 of [the roadmap](ROADMAP.md) are done (a few rows partly; see
+the roadmap). Builds for Windows, Linux, macOS and the browser.
 
 ## Interface in detail
 

@@ -1,8 +1,8 @@
 # Handover for the next working session
 
-State on 2026-12-25: waves 1–11 of [ROADMAP.md](ROADMAP.md) are done except the rows marked
-otherwise (1,096 tests, clippy clean); waves 8–11 are on branch `claude/project-thread-ydvbdi` (PR #1) awaiting merge. The full history and every decision so far are in
-[`docs/rf-history.md`](../docs/rf-history.md). Next is **wave 12 — performance and platforms**, then wave 13.
+State on 2026-12-26: waves 1–13 of [ROADMAP.md](ROADMAP.md) are done except the rows marked
+otherwise (1,158 tests, clippy clean, wasm check clean); waves 8–13 are on branch `claude/project-thread-ydvbdi` (PR #1) awaiting merge. The full history and every decision so far are in
+[`docs/rf-history.md`](../docs/rf-history.md). Next: the partly-done rows (`.fig`, EPS, EMF/WMF, Affinity, Phosphor icons, crop handles), checks on real hardware (Windows PC, a Mac, a real GPU in the browser), then the "Lowest priority" list.
 
 ## How the work is run
 - The owner's rules: no Claude/AI attribution anywhere in commits, PRs, code or docs; simple beats
@@ -51,6 +51,8 @@ build test documents and to play prototypes (`prototype_play`, `prototype_input`
 - `.fig` import needs `.fig` files the owner saved themselves (clean-room rule). No English
   dictionary is bundled for spell check (SCOWL licence is not on the accepted list).
 - SVG export leaves out background blur.
+- Wave 12–13: macOS packaging and signing never ran on a real Mac; the browser build was checked only in headless Chromium on a software adapter; collaboration traffic is not encrypted. Before the first release tag, run release.yml once by workflow_dispatch.
+- CI uses the latest stable Rust: run `rustup update stable` before clippy locally.
 - Assistant panel: only tested against a stand-in for Anthropic's API; on Linux the key lasts until
   logout. A subscription-based option (driving the Claude Code CLI instead of an API key) was
   discussed but not decided.

@@ -197,18 +197,22 @@ Done 2026-12-25 except where a row says otherwise.
 
 ## Wave 12 — performance and platforms
 
+Done 2026-12-26.
+
 | Feature | Effort | Status |
 |---|---|---|
-| Large files: benchmark at 10,000+ layers; culling, cached layers and tiled rendering so editing stays smooth | M | Planned |
-| macOS and Linux builds: packages, signing, CI release jobs | M | Planned |
-| rf in the browser: a WebAssembly build on WebGPU (files through the browser's file access) | L | Planned |
+| Large files: benchmark at 10,000+ layers; culling, cached layers and tiled rendering so editing stays smooth | M | Done (benchmark at 10k/25k/50k; viewport culling, fast hit-testing, virtual layers list, lighter settle; at 50k a frame at 100% builds in about 0.5 ms; zoomed out to everything still about 80 ms, per-artboard caching would be next; no tiled rendering needed) |
+| macOS and Linux builds: packages, signing, CI release jobs | M | Done (Linux tarball, AppImage and .deb; macOS universal .app in a .dmg, ad-hoc signed, Developer ID and notarization when secrets exist; macOS in CI; not yet run on a real Mac) |
+| rf in the browser: a WebAssembly build on WebGPU (files through the browser's file access) | L | Done (WebGPU only; open and download files; no live MCP server, assistant, collaboration, system fonts or recovery in the browser; checked in headless Chromium on a software adapter) |
 
 ## Wave 13 — bigger bets
 
+Done 2026-12-26.
+
 | Feature | Effort | Status |
 |---|---|---|
-| Code to design: import an HTML page or a React component as editable frames and auto layout | L | Planned |
-| Collaboration over a local network: two or more people editing one file, no server or account | L | Planned |
+| Code to design: import an HTML page or a React component as editable frames and auto layout | L | Done (HTML and CSS parsed by rf itself: cascade, flexbox, grid, tables, text runs, gradients, borders, shadows; React through rf's own React + Tailwind export, other components rendered to HTML first; no scripts, floats, pseudo-elements or transforms) |
+| Collaboration over a local network: two or more people editing one file, no server or account | L | Done (one person hosts, others join with a code; host checks every change; per-person undo; cursors and selections shown; traffic not encrypted; the session ends when the host leaves) |
 
 ## Lowest priority
 
