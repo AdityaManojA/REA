@@ -12,6 +12,10 @@ rf-editor = { path = "../rf-editor" }
 rf-mcp-core = { path = "../rf-mcp-core" }
 serde.workspace = true
 serde_json = "1"
+
+# Desktop only: the browser build has no worker thread, sockets or credential store (see
+# src/key.rs and src/anthropic.rs).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Blocking HTTP on the worker thread. TLS with rustls on ring and the
 # operating system's certificate store; no bundled root list (webpki-roots is CDLA, not on
 # the accepted licence list). `_ring` is ureq's switch for the ring provider.

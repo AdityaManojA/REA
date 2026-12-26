@@ -59,7 +59,8 @@ fn a_batch_of_files_is_one_undo_step_on_the_artboard_under_the_drop_point() {
     let svg = dir.join("logo.svg");
     std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"><rect width="30" height="30" fill="#f00"/></svg>"##).unwrap();
     let (mut i, board) = input();
-    let report = import_paths(&mut i, &[a, b, bad, txt, svg], Point::new(300.0, 200.0), VIEW);
+    let files = [a, b, bad, txt, svg].map(Source::Path);
+    let report = import_files(&mut i, &files, Point::new(300.0, 200.0), VIEW);
     assert_eq!(report.placed, 3, "{report:?}");
     let note = report.notice().unwrap();
     assert!(note.contains("broken.jpg") && note.contains("notes.txt: not an SVG"), "{note}");
@@ -99,7 +100,7 @@ fn nothing_importable_changes_nothing() {
     std::fs::write(&bad, b"GIF89a garbage").unwrap();
     let (mut i, _) = input();
     let before = i.editor.doc().clone();
-    let r = import_paths(&mut i, &[bad, dir.join("missing.png")], Point::ZERO, VIEW);
+    let r = import_files(&mut i, &[Source::Path(bad), Source::Path(dir.join("missing.png"))], Point::ZERO, VIEW);
     assert_eq!(r.placed, 0);
     assert_eq!(r.notes.len(), 2);
     assert_eq!(i.editor.doc(), &before);
@@ -223,7 +224,7 @@ fn a_web_page_imports_as_one_frame_with_auto_layout_and_its_linked_files() {
     )
     .unwrap();
     let (mut i, board) = input();
-    let report = import_paths(&mut i, &[page], Point::new(400.0, 300.0), VIEW);
+    let report = import_files(&mut i, &[Source::Path(page)], Point::new(400.0, 300.0), VIEW);
     assert_eq!(report.placed, 1, "{report:?}");
     assert!(report.notice().is_some_and(|n| n.contains("image not found")), "{report:?}");
     assert_eq!(steps(&mut i), 1, "one undo step");

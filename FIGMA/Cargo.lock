@@ -3359,6 +3359,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "image",
+ "js-sys",
  "kurbo",
  "rf-assist",
  "rf-collab",
@@ -3374,6 +3375,10 @@ dependencies = [
  "serde_json",
  "spellbook",
  "vello",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "winit",
  "winresource",
 ]

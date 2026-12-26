@@ -8,7 +8,9 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use crate::time::{Duration, Instant};
+// File modification times are the file system's.
+use std::time::SystemTime;
 
 use egui::{Color32, RichText};
 use rf_editor::Editor;
@@ -315,6 +317,12 @@ impl App {
 
     /// Runs a Libraries window command; true when something visible changed.
     pub(crate) fn library_cmd(&mut self, cmd: LibraryCmd) -> bool {
+        // The browser cannot link files on disk, nor make a library id (that needs the clock
+        // and process id `rf_io::new_library_id` reads).
+        if cfg!(target_arch = "wasm32") && matches!(cmd, LibraryCmd::Publish(_) | LibraryCmd::Link) {
+            self.input.notice = Some(crate::files::desktop_only("Publishing and linking libraries"));
+            return true;
+        }
         self.props.end(&mut self.input.editor);
         self.input.end_text_edit();
         let ed = &mut self.input.editor;

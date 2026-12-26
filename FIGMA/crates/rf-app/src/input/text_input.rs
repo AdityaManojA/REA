@@ -15,7 +15,7 @@ use rf_editor::TextSel;
 use rf_model::{NodeId, StyleEdit};
 use rf_render::{with_node_layout, CaretMove, TextEditMarks};
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 use winit::keyboard::{Key, NamedKey};
 
 /// Half a blink period of the caret.

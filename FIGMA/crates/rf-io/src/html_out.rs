@@ -94,21 +94,40 @@ fn export(doc: &Document, id: NodeId, unit: CssUnit, react: bool) -> Result<Code
     })
 }
 
+impl CodeExport {
+    /// The export's files: (path relative to the export folder, contents).
+    pub fn files(&self) -> Vec<(&str, &[u8])> {
+        let mut files = vec![(self.main_file.as_str(), self.html.as_bytes())];
+        if !self.css.is_empty() {
+            files.push(("styles.css", self.css.as_bytes()));
+        }
+        files.extend(self.assets.iter().map(|(rel, bytes)| (rel.as_str(), bytes.as_slice())));
+        files
+    }
+
+    /// The files as one zip archive, at the paths [`write_code_export`] writes them to
+    /// (for the browser, which downloads a file instead of writing a folder).
+    pub fn to_zip(&self) -> Result<Vec<u8>, IoError> {
+        use std::io::Write as _;
+        let fail = |e: &dyn std::fmt::Display| IoError::Encode(e.to_string());
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (path, bytes) in self.files() {
+            zip.start_file(path, zip::write::SimpleFileOptions::default()).map_err(|e| fail(&e))?;
+            zip.write_all(bytes).map_err(|e| fail(&e))?;
+        }
+        Ok(zip.finish().map_err(|e| fail(&e))?.into_inner())
+    }
+}
+
 /// Writes `index.html`, `styles.css` and the assets into `folder` (created if missing).
 /// Returns the files written.
 pub fn write_code_export(e: &CodeExport, folder: &Path) -> Result<Vec<PathBuf>, IoError> {
-    let mut files = vec![(folder.join(&e.main_file), e.html.as_bytes())];
-    if !e.css.is_empty() {
-        files.push((folder.join("styles.css"), e.css.as_bytes()));
-    }
-    for (rel, bytes) in &e.assets {
-        files.push((folder.join(rel), bytes.as_slice()));
-    }
+    let files = e.files();
     std::fs::create_dir_all(folder.join("assets")).map_err(IoError::Io)?;
-    for (path, bytes) in &files {
-        std::fs::write(path, bytes).map_err(IoError::Io)?;
+    for (rel, bytes) in &files {
+        std::fs::write(folder.join(rel), bytes).map_err(IoError::Io)?;
     }
-    Ok(files.into_iter().map(|(p, _)| p).collect())
+    Ok(files.into_iter().map(|(rel, _)| folder.join(rel)).collect())
 }
 
 fn escape(s: &str) -> String {

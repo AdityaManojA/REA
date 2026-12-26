@@ -51,3 +51,28 @@ jobs:
       # Hosted runners render on a software adapter: run tests one at a time so only one device exists.
       - name: Test
         run: cargo test --workspace --locked -- --test-threads=1
+
+  # The browser build (see "Run in the browser" in FIGMA/README.md): it must compile and lint clean.
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: FIGMA
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: FIGMA
+
+      - name: Check
+        run: cargo check --target wasm32-unknown-unknown -p rf-app --locked
+
+      - name: Clippy
+        run: cargo clippy --target wasm32-unknown-unknown -p rf-app -p rf-render -p rf-assist --locked -- -D warnings

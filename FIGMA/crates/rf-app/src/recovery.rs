@@ -9,7 +9,9 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+// File times are the file system's (std); the browser build never opens a recovery folder.
+use crate::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rf_model::Document;
 
@@ -68,6 +70,7 @@ fn write(base: &Path, doc: &Document, path: Option<&Path>) {
 
 impl Recovery {
     /// Starts an instance's recovery copy in `dir` (made if missing).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(dir: &Path) -> Self {
         let made = std::fs::create_dir_all(dir);
         let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
@@ -101,6 +104,7 @@ impl Recovery {
     }
 
     /// A copy right now, before giving up after an error.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn write_now(&mut self, doc: &Document, path: Option<&Path>) {
         if let Some(o) = &mut self.own {
             _ = o.worker.take().map(JoinHandle::join);
@@ -118,6 +122,7 @@ impl Recovery {
     }
 
     /// A clean exit: nothing is left behind.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn close(&mut self) {
         self.clear(Instant::now());
         if let Some(o) = self.own.take() {

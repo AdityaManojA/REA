@@ -188,6 +188,15 @@ fn write_and_refuse() {
             && dir.join("styles.css").exists()
             && dir.join("assets/icon.svg").exists()
     );
+    // The zip (the browser's download) holds the same files at the same paths.
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(e.to_zip().unwrap())).unwrap();
+    assert_eq!(zip.len(), files.len());
+    for (rel, bytes) in e.files() {
+        let mut back = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(rel).unwrap(), &mut back).unwrap();
+        assert_eq!(back, std::fs::read(dir.join(rel)).unwrap(), "{rel}");
+        assert_eq!(back, bytes, "{rel}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(export_code(&doc, doc.first_page(), CssUnit::Px).is_err());
 }

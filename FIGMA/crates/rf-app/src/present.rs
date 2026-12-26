@@ -8,7 +8,7 @@
 //! screen space of the prototype through the presenter's view.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 use kurbo::{Point, Rect, Vec2};
 use rf_editor::Editor;

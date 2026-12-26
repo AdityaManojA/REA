@@ -8,6 +8,7 @@
 //! not apply) and reports what it leaves out as warnings.
 
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 use kurbo::{Rect, Vec2};
@@ -18,7 +19,9 @@ use vello::peniko::Color;
 use vello::Scene;
 
 /// Preferred export scale.
-const SCALE: f64 = 2.0;
+pub const SCALE: f64 = 2.0;
+/// Exports have a transparent background.
+pub const CLEAR: Color = Color::from_rgba8(0, 0, 0, 0);
 /// Neither side of the image may exceed this many pixels.
 const MAX_SIDE: u32 = 8192;
 
@@ -73,6 +76,7 @@ fn export_size_at(bounds: Rect, scale: f64) -> (u32, u32, f64) {
 }
 
 /// Page `page` of `doc` (File > Export without export settings: the current page) at 2×.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn render_export(doc: &Document, page: NodeId, backend: BackendChoice) -> Result<Export, ExportError> {
     render_at(doc, page, SCALE, backend)
 }
@@ -80,6 +84,14 @@ pub fn render_export(doc: &Document, page: NodeId, backend: BackendChoice) -> Re
 /// The export bounds of `doc`'s page `page` at `scale`, reduced so neither side exceeds
 /// `MAX_SIDE`.
 fn render_at(doc: &Document, page: NodeId, scale: f64, backend: BackendChoice) -> Result<Export, ExportError> {
+    let (scene, width, height, scale) = export_scene(doc, page, scale)?;
+    let rgba = render_offscreen(backend, &scene, width, height, CLEAR).map_err(ExportError::Render)?;
+    Ok(Export { width, height, scale, rgba })
+}
+
+/// What `render_at` draws: the scene and its pixel width, height and scale. Render it before
+/// building another scene on this thread (its effects are kept per thread).
+pub fn export_scene(doc: &Document, page: NodeId, scale: f64) -> Result<(Scene, u32, u32, f64), ExportError> {
     let bounds = rf_io::export_bounds_in(doc, page)
         .filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
         .ok_or(ExportError::Nothing)?;
@@ -87,9 +99,7 @@ fn render_at(doc: &Document, page: NodeId, scale: f64, backend: BackendChoice) -
     let view = Viewport { pan: Vec2::new(-bounds.x0 * scale, -bounds.y0 * scale), zoom: scale };
     let mut scene = Scene::new();
     build_page_scene(doc, page, &view, &mut scene);
-    let clear = Color::from_rgba8(0, 0, 0, 0);
-    let rgba = render_offscreen(backend, &scene, width, height, clear).map_err(ExportError::Render)?;
-    Ok(Export { width, height, scale, rgba })
+    Ok((scene, width, height, scale))
 }
 
 /// The subtrees of `ids` alone (top nodes in world space, with their images), as copied to
@@ -155,6 +165,7 @@ pub fn nodes_with_settings(doc: &Document) -> Vec<NodeId> {
 }
 
 /// What `export_nodes` did.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default)]
 pub struct ExportReport {
     pub written: Vec<PathBuf>,
@@ -164,10 +175,10 @@ pub struct ExportReport {
     pub warnings: Vec<String>,
 }
 
-/// Writes every export setting of every node in `ids` into `folder`; names used twice get
+/// Every export setting of every node in `ids` with its file name; names used twice get
 /// " 2", " 3"…
-pub fn export_nodes(doc: &Document, ids: &[NodeId], folder: &Path, backend: BackendChoice) -> ExportReport {
-    let mut report = ExportReport::default();
+pub fn planned_files(doc: &Document, ids: &[NodeId]) -> Vec<(NodeId, ExportSetting, String)> {
+    let mut out = Vec::new();
     let mut used = std::collections::HashSet::new();
     for &id in ids {
         let Some(n) = doc.get(id) else { continue };
@@ -179,16 +190,26 @@ pub fn export_nodes(doc: &Document, ids: &[NodeId], folder: &Path, backend: Back
                 name = stem;
                 k += 1;
             }
-            let path = folder.join(&name);
-            let written = encode_node(doc, id, setting, backend)
-                .and_then(|(bytes, warnings)| std::fs::write(&path, bytes).map(|()| warnings).map_err(|e| e.to_string()));
-            match written {
-                Ok(warnings) => {
-                    report.written.push(path);
-                    report.warnings.extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
-                }
-                Err(e) => report.failed.push(format!("{name}: {e}")),
+            out.push((id, setting.clone(), name));
+        }
+    }
+    out
+}
+
+/// Writes every export setting of every node in `ids` into `folder` (`planned_files`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_nodes(doc: &Document, ids: &[NodeId], folder: &Path, backend: BackendChoice) -> ExportReport {
+    let mut report = ExportReport::default();
+    for (id, setting, name) in planned_files(doc, ids) {
+        let path = folder.join(&name);
+        let written = encode_node(doc, id, &setting, backend)
+            .and_then(|(bytes, warnings)| std::fs::write(&path, bytes).map(|()| warnings).map_err(|e| e.to_string()));
+        match written {
+            Ok(warnings) => {
+                report.written.push(path);
+                report.warnings.extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
             }
+            Err(e) => report.failed.push(format!("{name}: {e}")),
         }
     }
     report

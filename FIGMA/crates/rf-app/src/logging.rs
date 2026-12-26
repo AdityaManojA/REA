@@ -8,16 +8,16 @@ use std::fs::{File, OpenOptions};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::time::{SystemTime, UNIX_EPOCH};
 
 /// A log larger than this is started afresh at startup.
 const MAX_LOG_BYTES: u64 = 1_000_000;
 
 /// True when errors must be shown in a dialog because nobody sees stderr: release builds on
 /// Windows (no console), and elsewhere release builds whose stderr is not a terminal (started
-/// from the Finder, a desktop menu or an AppImage).
+/// from the Finder, a desktop menu or an AppImage). Never in the browser (its page shows them).
 pub fn windowed() -> bool {
-    cfg!(not(debug_assertions)) && (cfg!(windows) || !std::io::stderr().is_terminal())
+    cfg!(all(not(debug_assertions), not(target_arch = "wasm32"))) && (cfg!(windows) || !std::io::stderr().is_terminal())
 }
 
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
@@ -86,6 +86,8 @@ fn timestamp(secs: u64) -> String {
 /// Prints `text` to stderr and appends it, time-stamped, to the log file.
 pub fn line(text: &str) {
     eprintln!("{text}");
+    #[cfg(target_arch = "wasm32")]
+    crate::web::console(text);
     if let Some(log) = LOG.get() {
         let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut file = log.lock().unwrap_or_else(|e| e.into_inner());
@@ -126,6 +128,8 @@ pub fn install_panic_hook() {
             .unwrap_or_else(|| "unknown panic".to_string());
         let at = info.location().map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
         rlog!("rf: panic: {msg}{at}");
+        #[cfg(target_arch = "wasm32")]
+        crate::web::show_message(&format!("rf stopped: {msg}{at}"));
         if windowed() && std::thread::current().name() == Some("main") {
             let log = log_path().map_or_else(String::new, |p| format!("\n\nDetails: {}", p.display()));
             show_dialog(&format!("rf crashed: {msg}{at}{log}"));

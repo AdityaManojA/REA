@@ -88,19 +88,14 @@ impl Env {
             macos: cfg!(target_os = "macos"),
             lang: var("LANG"),
             home: var("HOME").map(PathBuf::from),
-            rf_dir: rf_dir(),
+            rf_dir: crate::settings::rf_dir(),
             program_files: var("ProgramFiles").map(PathBuf::from),
         }
     }
 }
 
-fn rf_dir() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var(k).ok();
-    rf_mcp::discovery::rf_dir(cfg!(windows), var("LOCALAPPDATA").as_deref(), var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref())
-}
-
 fn settings_path() -> Option<PathBuf> {
-    rf_dir().map(|d| d.join("spelling.txt"))
+    crate::settings::rf_dir().map(|d| d.join("spelling.txt"))
 }
 
 /// The `.dic` files to try, best first: rf's own folder (any file), then the system's for
@@ -346,34 +341,51 @@ impl App {
                 self.input.notice = Some(status());
                 true
             }
-            PanelAction::SpellDictionary => {
-                let w = self.dialog_parent();
-                let mut d = rfd::FileDialog::new().set_title("Choose spelling dictionary").add_filter("Hunspell dictionary (.dic with its .aff beside it)", &["dic"]);
-                if let Some(w) = w.as_deref() {
-                    d = d.set_parent(w);
-                }
-                let Some(path) = d.pick_file() else { return false };
-                match load(&path) {
-                    Ok(mut dict) => with(|sp| {
-                        for w in &sp.added {
-                            let _ = dict.add(w);
-                        }
-                        sp.dict = Some(dict);
-                        sp.source = Some(path);
-                        sp.off = false;
-                        sp.cache = None;
-                        write_settings(sp);
-                    }),
-                    Err(e) => {
-                        self.error_dialog(format!("Could not read the dictionary:\n\n{e}"));
-                        return false;
-                    }
-                }
-                self.input.notice = Some(status());
-                true
-            }
+            PanelAction::SpellDictionary => self.choose_dictionary(),
             _ => false,
         }
+    }
+
+    /// Asks for a dictionary file and uses it (in the browser it arrives later, `web.rs`).
+    fn choose_dictionary(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web::pick(crate::web::Pick::Dictionary);
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let w = self.dialog_parent();
+            let mut d = rfd::FileDialog::new().set_title("Choose spelling dictionary").add_filter("Hunspell dictionary (.dic with its .aff beside it)", &["dic"]);
+            if let Some(w) = w.as_deref() {
+                d = d.set_parent(w);
+            }
+            let Some(path) = d.pick_file() else { return false };
+            let dict = load(&path);
+            self.use_dictionary(dict, Some(path))
+        }
+    }
+
+    /// Checks spelling with `dict` (read from `source`) and the user's words from now on.
+    pub(crate) fn use_dictionary(&mut self, dict: Result<Dictionary, String>, source: Option<PathBuf>) -> bool {
+        match dict {
+            Ok(mut dict) => with(|sp| {
+                for w in &sp.added {
+                    let _ = dict.add(w);
+                }
+                sp.dict = Some(dict);
+                sp.source = source;
+                sp.off = false;
+                sp.cache = None;
+                write_settings(sp);
+            }),
+            Err(e) => {
+                self.error_dialog(format!("Could not read the dictionary:\n\n{e}"));
+                return false;
+            }
+        }
+        self.input.notice = Some(status());
+        true
     }
 }
 

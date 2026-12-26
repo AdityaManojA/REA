@@ -108,6 +108,35 @@ On macOS 11 or later:
 A `v*` tag builds the Windows, Linux (x86_64) and macOS (universal) packages on GitHub and
 publishes them in one release (`.github/workflows/release.yml`).
 
+## Run in the browser
+
+rf also builds to WebAssembly and draws with WebGPU (a recent Chrome or Edge; Safari or
+Firefox where WebGPU is on). There is no WebGL fallback: the page says so when the browser
+has no WebGPU. From this folder:
+
+1. `rustup target add wasm32-unknown-unknown`
+2. `cargo install wasm-bindgen-cli --version 0.2.130 --locked` (the version of
+   `wasm-bindgen` in `Cargo.lock`)
+3. `web/build.sh` (Windows: `web\build.cmd`): builds the page, `rf.js` and `rf_bg.wasm`
+   into `web/dist`
+4. `python3 -m http.server 8080 -d web/dist` (or any static file server; browsers do not
+   run WebAssembly from `file://`), then open <http://localhost:8080>
+
+Files go through the browser: Open, Place image, Import, Import tokens and the spelling
+dictionary use the browser's file picker, and Save, Save As and every export download a
+file (a code export downloads as one `.zip`; Export to folder downloads each file). Not in
+the browser:
+
+- the live MCP server, collaboration over a local network, the assistant panel (the
+  browser build neither stores an API key nor calls the Claude API: use the desktop app),
+  version history, publishing or linking libraries, crash-recovery copies, GIF recording
+  and Copy as PNG;
+- the system clipboard (copy and paste work inside the page), system fonts (only the
+  bundled fonts), the screen-reader bridge, and settings kept between visits;
+- spell check works only with a dictionary you pick (its `.dic` and `.aff` together);
+- Print opens the page as a PDF in a new tab, to print from there;
+- the browser keeps some shortcuts (Ctrl+N, Ctrl+T, Ctrl+W): use the buttons and menus.
+
 ## Controls
 
 | Input | Action |
@@ -286,3 +315,6 @@ The app logs to `%LOCALAPPDATA%\rf\rf.log` (release builds have no console windo
 - Assistant panel: tested with a mock model and a local server that imitates Anthropic's API; never run against the real
   Claude API or the Windows / macOS credential stores.
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.
+- The browser build ran only in headless Chromium on a software Vulkan WebGPU adapter (start-up, drawing a rectangle,
+  Export PNG, Save, New and Open through the file picker, and the message without WebGPU); not in Firefox, Safari or
+  on a real GPU. The eyedropper, imports, the spelling dictionary and Print were not driven in a browser.
