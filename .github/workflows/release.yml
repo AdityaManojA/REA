@@ -1,5 +1,6 @@
 # This file must be placed at <repo root>/.github/workflows/release.yml
 # (the Cargo workspace lives in the FIGMA/ sub-folder of the repository).
+# A `v*` tag builds Windows, Linux and macOS packages and publishes them in one GitHub Release.
 name: release
 
 on:
@@ -13,23 +14,16 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: bash
+    working-directory: FIGMA
+
 jobs:
-  windows:
-    runs-on: windows-latest
-    permissions:
-      contents: write # create the GitHub Release
-    defaults:
-      run:
-        shell: bash
-        working-directory: FIGMA
+  version:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: FIGMA
 
       - name: Check the tag matches the version in Cargo.toml
         if: startsWith(github.ref, 'refs/tags/v')
@@ -39,6 +33,18 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match rf-app version $ver"
             exit 1
           fi
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: FIGMA
 
       # Hosted runners have no GPU. The tests that render on a GPU skip themselves when no
       # adapter exists, but a software adapter (WARP) can exist and fail differently, so the
@@ -66,13 +72,123 @@ jobs:
             FIGMA/dist/*SHA256SUMS.txt
           if-no-files-found: error
 
+  linux:
+    needs: version
+    # The oldest hosted Ubuntu, so the binary runs on glibc 2.35 and newer. Move to
+    # ubuntu-24.04 when GitHub retires this image.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: FIGMA
+
+      # The text stack looks up system fonts through fontconfig on Linux.
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev pkg-config
+
+      - name: Test
+        run: cargo test --workspace --locked -- --test-threads=1
+
+      - name: Build release binary
+        run: cargo build -p rf-app --release --locked
+
+      - name: Install packaging tools (appimagetool, cargo-deb)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          cargo install cargo-deb --version 3.8.0 --locked
+
+      - name: Package (tarball, AppImage, .deb, SHA-256)
+        run: APPIMAGETOOL="$RUNNER_TEMP/appimagetool" ./installer/package-linux.sh --require-all
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rf-linux-x86_64
+          path: |
+            FIGMA/dist/*.tar.gz
+            FIGMA/dist/*.AppImage
+            FIGMA/dist/*.deb
+            FIGMA/dist/*SHA256SUMS.txt
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: FIGMA
+
+      - name: Test
+        run: cargo test --workspace --locked -- --test-threads=1
+
+      # One binary per architecture; the packaging step joins them into a universal app.
+      - name: Build release binaries (Apple silicon, Intel)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build -p rf-app --release --locked --target aarch64-apple-darwin
+          cargo build -p rf-app --release --locked --target x86_64-apple-darwin
+
+      # Signed ad hoc without these secrets; with them signed with a Developer ID and notarized
+      # (see installer/package-macos.sh).
+      - name: Package (app, disk image, SHA-256)
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: ./installer/package-macos.sh target/aarch64-apple-darwin/release/rf target/x86_64-apple-darwin/release/rf
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rf-macos-universal
+          path: |
+            FIGMA/dist/*.dmg
+            FIGMA/dist/*SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, linux, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub Release
+    defaults:
+      run:
+        shell: bash
+        working-directory: .
+    steps:
+      # Each build's files land in a folder named after its artifact.
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=(dist/*.zip dist/*-setup-windows-x64.exe dist/*SHA256SUMS.txt)
-          notes="Unsigned build: Windows SmartScreen may show \"Windows protected your PC\". Click \"More info\", then \"Run anyway\". Check downloads against the SHA256SUMS file."
+          cd artifacts
+          sums="rf-${GITHUB_REF_NAME#v}-SHA256SUMS.txt"
+          cat ./*/*SHA256SUMS.txt > "$sums"
+          rm ./*/*SHA256SUMS.txt
+          files=(./*/* "$sums")
+          notes="Windows: unsigned build: SmartScreen may show \"Windows protected your PC\". Click \"More info\", then \"Run anyway\".
+          macOS: if macOS says it cannot check rf for malicious software, open System Settings > Privacy & Security and click \"Open Anyway\".
+          Linux: the AppImage runs after chmod +x; the .deb installs with apt (Debian, Ubuntu); the tarball needs no install.
+          Check downloads against the SHA256SUMS file."
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then

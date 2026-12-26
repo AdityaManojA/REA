@@ -53,3 +53,26 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Windows only: embeds the icon, version info and manifest into rf.exe (see build.rs).
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+# The Linux .deb (`cargo deb -p rf-app --no-build`, run by installer/package-linux.sh). Source
+# paths are relative to this folder; `target/release/rf` stands for the built binary. Dialogs
+# need zenity (rfd's message boxes, and its file dialogs when the desktop portal fails).
+[package.metadata.deb]
+name = "rf"
+maintainer = "AdityaManojA <130238815+AdityaManojA@users.noreply.github.com>"
+copyright = "2026 AdityaManojA"
+license-file = ["../../LICENSE", "0"]
+extended-description = "A vector design editor: frames, auto layout, components, styles, variables, prototypes and developer handoff, running fully offline."
+section = "graphics"
+priority = "optional"
+depends = "$auto, zenity"
+assets = [
+    ["target/release/rf", "usr/bin/", "755"],
+    ["../../installer/linux/rf.desktop", "usr/share/applications/", "644"],
+    ["../../installer/linux/rf.xml", "usr/share/mime/packages/", "644"],
+    ["../../assets/icon/rf-256.png", "usr/share/icons/hicolor/256x256/apps/rf.png", "644"],
+    ["../../THIRD-PARTY-LICENSES.html", "usr/share/doc/rf/", "644"],
+    ["../../assets/fonts/README.md", "usr/share/doc/rf/licenses/fonts/", "644"],
+    ["../../assets/fonts/*/*.txt", "usr/share/doc/rf/licenses/fonts/", "644"],
+    ["../../assets/icons/LUCIDE-LICENSE.txt", "usr/share/doc/rf/licenses/icons/", "644"],
+]
