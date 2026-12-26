@@ -43,6 +43,8 @@ pub enum UserEvent {
     Assistant,
     Chat,
     Access(egui_winit::accesskit_winit::WindowEvent),
+    /// Something arrived in the shared session (`collab_app`).
+    Collab,
 }
 
 /// What the top bar shows while access is on.

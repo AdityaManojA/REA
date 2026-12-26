@@ -931,6 +931,11 @@ impl Input {
         self.cursor
     }
 
+    /// A canvas gesture (a drag, a marquee, a pan) is in progress.
+    pub fn gesture_active(&self) -> bool {
+        self.gesture != Gesture::Idle
+    }
+
     fn world(&self, screen: Point) -> Point {
         self.view.screen_to_world(screen)
     }

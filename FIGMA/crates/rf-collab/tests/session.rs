@@ -354,9 +354,8 @@ impl Raw {
     /// The next patch or refusal (people and presence aside).
     fn answer(&mut self) -> Msg {
         loop {
-            match self.recv() {
-                m @ (Msg::Patch { .. } | Msg::Reject { .. }) => return m,
-                _ => {}
+            if let m @ (Msg::Patch { .. } | Msg::Reject { .. }) = self.recv() {
+                return m;
             }
         }
     }

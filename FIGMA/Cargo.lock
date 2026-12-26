@@ -3361,6 +3361,7 @@ dependencies = [
  "image",
  "kurbo",
  "rf-assist",
+ "rf-collab",
  "rf-editor",
  "rf-io",
  "rf-mcp",

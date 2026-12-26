@@ -526,6 +526,7 @@ mod layout;
 mod prototype;
 mod assistant;
 mod wave11;
+mod collab;
 
 // ---- appearance: fill / stroke lists, layer opacity, blend ----
 
