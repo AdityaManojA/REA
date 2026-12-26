@@ -595,3 +595,27 @@ fn values_with_slashes_and_nested_functions_survive_the_cascade() {
     assert!(near(size(&doc, x).0, 800.0 - 16.0 - 20.0), "{ctx}");
     assert_eq!(doc.get(x).unwrap().fills, vec![Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })], "!important wins");
 }
+
+
+#[test]
+fn content_gets_the_width_its_box_will_have() {
+    let (doc, r) = import(
+        r#"<style>
+             .bar { display: flex; justify-content: space-between }
+             .bar ul { display: flex; gap: 16px; list-style: none; margin: 0; padding: 0 }
+             .wrap { max-width: 500px; margin: 0 auto }
+             .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px }
+           </style>
+           <div class="bar"><b>Logo</b><nav><ul><li>One</li><li>Two</li></ul></nav></div>
+           <div class="wrap"><div class="cols"><i>a</i><i>b</i><i>c</i><i>d</i></div></div>"#,
+    );
+    let ctx = dump(&doc, r.frame);
+    // A list in a hugging nav: its items keep their words on one line.
+    let one = find(&doc, r.frame, "One");
+    assert_eq!(text(&doc, one).auto_resize, TextAutoResize::WidthAndHeight, "{ctx}");
+    assert!(size(&doc, one).0 > 20.0, "{ctx}");
+    // A grid in a 500 px box fits three 150 px columns, not as many as the page would.
+    let cols = find(&doc, r.frame, "cols");
+    assert_eq!(layout(&doc, cols).columns.len(), 3, "{ctx}");
+    assert!(near(size(&doc, cols).0, 500.0), "{ctx}");
+}

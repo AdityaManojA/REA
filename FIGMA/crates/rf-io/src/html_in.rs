@@ -1243,7 +1243,7 @@ impl<'a> Builder<'a> {
         let positioned = s.position != Position::Static || !s.transform.is_empty() || ctx.flow == Flow::Root;
         let child = Ctx {
             flow: Flow::Block,
-            avail_w: (w.len - inset[1] - inset[3]).max(0.0),
+            avail_w: content_width(&w, ctx, margin, inset),
             avail_h: definite_h.then(|| (h.len - inset[0] - inset[2]).max(0.0)),
             definite_w,
             definite_h,
@@ -1999,7 +1999,7 @@ impl<'a> Builder<'a> {
         let spacing = if s.border_collapse { 0.0 } else { clamp_len(s.border_spacing) };
         let sized = s.width.is_some();
         let columns: Vec<Track> = (0..ncols).map(|_| if sized { Track::Fr(1.0) } else { Track::Hug }).collect();
-        let content_w = (w.len - inset[1] - inset[3]).max(0.0);
+        let content_w = content_width(&w, ctx, margin, inset);
         let cell_w = if ncols > 0 { (content_w - spacing * (ncols.saturating_sub(1)) as f64) / ncols as f64 } else { content_w };
         let cctx = Ctx {
             flow: Flow::Grid,
@@ -2970,6 +2970,20 @@ fn place_cells(lines: &[(i64, i64, i64, i64)], ncols: usize) -> Vec<GridCell> {
 
 /// Grid tracks from `grid-template-columns` / `-rows` (`repeat()`, `minmax()`, `fr`,
 /// `auto`, lengths); `avail` is the grid's content size for percentages and `auto-fill`.
+/// The width a box's content can use: its own within its min and max, or, for a box that
+/// fills a hugging parent (and is sized by its content first), the room it has.
+fn content_width(w: &Side, ctx: &Ctx, margin: [Option<f64>; 4], inset: [f64; 4]) -> f64 {
+    let mut outer = w.len;
+    if w.mode == SizeMode::Fill && w.later {
+        outer = outer.max(ctx.avail_w - margin[1].unwrap_or(0.0) - margin[3].unwrap_or(0.0));
+    }
+    if w.mode != SizeMode::Fixed {
+        outer = w.max.map_or(outer, |m| outer.min(m));
+        outer = w.min.map_or(outer, |m| outer.max(m));
+    }
+    (outer - inset[1] - inset[3]).max(0.0)
+}
+
 fn tracks(v: &str, avail: f64, gap: f64, u: Units, skipped: &mut BTreeMap<String, usize>) -> Vec<Track> {
     let v = v.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("none") {
