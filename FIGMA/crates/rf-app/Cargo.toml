@@ -1,6 +1,7 @@
 [package]
 name = "rf-app"
 version = "0.1.0"
+description = "Vector design editor"
 edition.workspace = true
 license.workspace = true
 

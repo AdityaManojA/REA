@@ -187,7 +187,7 @@ jobs:
           files=(./*/* "$sums")
           notes="Windows: unsigned build: SmartScreen may show \"Windows protected your PC\". Click \"More info\", then \"Run anyway\".
           macOS: if macOS says it cannot check rf for malicious software, open System Settings > Privacy & Security and click \"Open Anyway\".
-          Linux: the AppImage runs after chmod +x; the .deb installs with apt (Debian, Ubuntu); the tarball needs no install.
+          Linux: the AppImage runs after chmod +x; the .deb installs with apt (Debian, Ubuntu); the tarball needs no install. Dialogs need zenity (the .deb brings it).
           Check downloads against the SHA256SUMS file."
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi

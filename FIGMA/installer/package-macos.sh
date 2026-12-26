@@ -65,7 +65,9 @@ cp "$root/LICENSE" "$root"/THIRD-PARTY-LICENSES* "$res/"
 mkdir -p "$res/licenses/icons"
 cp "$root/assets/icons/LUCIDE-LICENSE.txt" "$res/licenses/icons/"
 
-# Signing. A temporary keychain holds the certificate and is deleted on exit.
+# Signing (extended attributes, e.g. from a downloaded checkout, would make codesign refuse).
+# A temporary keychain holds the certificate and is deleted on exit.
+xattr -cr "$app"
 identity=-
 keychain=
 cleanup() {
@@ -136,7 +138,7 @@ if [ "$identity" != - ]; then
     codesign --force --timestamp --sign "$identity" "$dmg"
     if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
         result=$(xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
-            --password "$APPLE_APP_PASSWORD" --wait --output-format json)
+            --password "$APPLE_APP_PASSWORD" --wait --output-format json) || true
         echo "$result"
         if ! grep -Eq '"status" *: *"Accepted"' <<< "$result"; then
             echo "Notarization was not accepted (see: xcrun notarytool log <id>)" >&2
