@@ -23,6 +23,11 @@ usvg = { version = "0.50", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
 hayro-interpret = "0.10"
+# HTML import: lays out the imported auto layout with the editor's own engine.
+rf-editor = { path = "../rf-editor" }
+# HTML import: style sheets and selectors (CSS 2), colours (both already used by usvg).
+simplecss = "0.2"
+svgtypes = "0.16"
 
 [dev-dependencies]
 vello.workspace = true

@@ -54,6 +54,20 @@ fn start(b: Rect, dir: LayoutDirection) -> f64 {
     }
 }
 
+/// Lays out every auto-layout frame in `root`'s subtree (outermost first, absolute and nested
+/// ones too) as the settle pass would after an edit, writing straight into `doc` without
+/// recording anything: for importers that build auto layout before the document reaches an
+/// editor.
+pub fn lay_out_tree(doc: &mut Document, measure: Option<&TextMeasure>, root: NodeId) {
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if is_layout(doc, id) && !in_flow(doc, id) {
+            pass::lay_out(doc, measure, id);
+        }
+        stack.extend(doc.children(id).iter().rev());
+    }
+}
+
 /// A resize drag inside auto layout: the trees it previews from their state at drag start.
 pub(crate) struct Preview {
     roots: Vec<NodeId>,

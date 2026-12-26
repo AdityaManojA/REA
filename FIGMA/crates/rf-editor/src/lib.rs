@@ -29,6 +29,7 @@ use rf_scene::{draw_order_in, hit_test_in, is_artboard, is_page_or_root, node_bo
 mod arrange;
 mod effects;
 mod layout;
+pub use layout::lay_out_tree;
 mod pages;
 mod import_pages;
 mod refs;
