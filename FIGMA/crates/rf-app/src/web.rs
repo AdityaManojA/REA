@@ -38,6 +38,8 @@ pub enum Done {
     Picked(Pick, Vec<(String, Vec<u8>)>),
     /// A line for the status bar (an export finished or failed).
     Notice(String),
+    /// The eyedropper's pixel (`None`: it could not be read).
+    Pixel(Option<[u8; 4]>),
 }
 
 /// What picked files are for.
@@ -56,7 +58,7 @@ thread_local! {
 }
 
 /// Hands `d` to the event loop.
-fn post(d: Done) {
+pub fn post(d: Done) {
     INBOX.with_borrow_mut(|i| i.push(d));
     PROXY.with_borrow(|p| {
         if let Some(p) = p {
@@ -237,8 +239,11 @@ impl App {
         let mut changed = false;
         for d in done {
             changed |= match d {
-                Done::Renderer(Ok(r)) => {
+                Done::Renderer(Ok(mut r)) => {
                     if let Some(w) = self.window.clone() {
+                        // The canvas may have been resized while the renderer was opening.
+                        let size = w.inner_size();
+                        r.resize(size.width, size.height);
                         w.focus_window();
                         self.attach(event_loop, w, Ok(*r));
                         message_box(None);
@@ -253,6 +258,11 @@ impl App {
                 Done::Picked(what, files) => self.web_picked(what, files),
                 Done::Notice(text) => {
                     self.input.notice = Some(text);
+                    true
+                }
+                Done::Pixel(px) => {
+                    let Some(ctx) = self.gui.as_ref().map(|g| g.ctx().clone()) else { continue };
+                    Self::eyedropper_picked(&ctx, px);
                     true
                 }
             };

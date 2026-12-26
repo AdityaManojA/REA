@@ -45,14 +45,22 @@ impl App {
                     colour_picker::cancel(&ctx);
                     return None;
                 }
-                let px = self.renderer.as_ref()?.read_pixel((at.x * self.scale) as u32, (at.y * self.scale) as u32);
-                match px {
-                    Some([r, g, b, _]) => colour_picker::picked(&ctx, [r, g, b]),
-                    None => colour_picker::cancel(&ctx),
-                }
+                let (x, y) = ((at.x * self.scale) as u32, (at.y * self.scale) as u32);
+                #[cfg(target_arch = "wasm32")]
+                self.renderer.as_ref()?.read_pixel_then(x, y, |px| crate::web::post(crate::web::Done::Pixel(px)));
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::eyedropper_picked(&ctx, self.renderer.as_ref()?.read_pixel(x, y));
                 Some(true)
             }
             _ => None,
+        }
+    }
+
+    /// The eyedropper's colour, or its end when `px` is `None` (nothing to read).
+    pub(crate) fn eyedropper_picked(ctx: &egui::Context, px: Option<[u8; 4]>) {
+        match px {
+            Some([r, g, b, _]) => colour_picker::picked(ctx, [r, g, b]),
+            None => colour_picker::cancel(ctx),
         }
     }
 

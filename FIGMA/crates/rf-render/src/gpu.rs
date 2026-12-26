@@ -300,7 +300,7 @@ impl Renderer {
         let instance = wgpu::Instance::new(desc);
         let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Surface(e.to_string()))?;
         let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: Some(&surface), ..Default::default() };
-        let adapter = instance.request_adapter(&options).await.map_err(|_| RenderError::NoAdapter(BackendChoice::Auto))?;
+        let adapter = instance.request_adapter(&options).await.map_err(|e| RenderError::Device(format!("the browser offered no WebGPU adapter ({e})")))?;
         let wanted = wgpu::Features::CLEAR_TEXTURE;
         let desc = wgpu::DeviceDescriptor { label: Some("rf"), required_features: adapter.features() & wanted, required_limits: adapter.limits(), ..Default::default() };
         let (device, queue) = adapter.request_device(&desc).await.map_err(|e| RenderError::Device(e.to_string()))?;
@@ -349,7 +349,7 @@ impl Renderer {
     /// without what `render_with`'s callback drew on top. `None` outside the surface or when
     /// it cannot be read.
     pub fn read_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
-        // The browser cannot wait for the GPU.
+        // The browser cannot wait for the GPU (`read_pixel_then`).
         if cfg!(target_arch = "wasm32") || x >= self.config.width || y >= self.config.height {
             return None;
         }
@@ -470,16 +470,31 @@ impl Renderer {
         if let Err(e) = self.gpu.render(scene, &target.create_view(&Default::default()), width, height, background) {
             return done(Err(e));
         }
-        let (buffer, padded) = copy_out(&self.gpu.device, &self.gpu.queue, &target, (0, 0), (width, height));
-        let mapped = buffer.clone();
-        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-            let rows = r.map_err(|e| RenderError::Device(e.to_string())).and_then(|()| {
-                let data = mapped.get_mapped_range(..).map_err(|e| RenderError::Device(e.to_string()))?;
-                Ok(unpad(&data, width, height, padded))
-            });
-            done(rows);
-        });
+        read_then(&self.gpu, &target, (0, 0), (width, height), done);
     }
+
+    /// The browser's `read_pixel`: `done` gets the pixel in a later event.
+    #[cfg(target_arch = "wasm32")]
+    pub fn read_pixel_then(&self, x: u32, y: u32, done: impl FnOnce(Option<[u8; 4]>) + 'static) {
+        if x >= self.config.width || y >= self.config.height {
+            return done(None);
+        }
+        read_then(&self.gpu, &self.target, (x, y), (1, 1), |px| done(px.ok().and_then(|p| p.first_chunk().copied())));
+    }
+}
+
+/// `read_region` without waiting (for the browser): `done` gets the rows once they are mapped.
+#[cfg(target_arch = "wasm32")]
+fn read_then(gpu: &Gpu, target: &wgpu::Texture, origin: (u32, u32), size: (u32, u32), done: impl FnOnce(Result<Vec<u8>, RenderError>) + 'static) {
+    let (buffer, padded) = copy_out(&gpu.device, &gpu.queue, target, origin, size);
+    let mapped = buffer.clone();
+    buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+        let rows = r.map_err(|e| RenderError::Device(e.to_string())).and_then(|()| {
+            let data = mapped.get_mapped_range(..).map_err(|e| RenderError::Device(e.to_string()))?;
+            Ok(unpad(&data, size.0, size.1, padded))
+        });
+        done(rows);
+    });
 }
 
 /// Renders `scene` without a window and returns tightly packed RGBA8 rows.
