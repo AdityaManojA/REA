@@ -249,7 +249,31 @@ pub(crate) fn color(s: &str, current: Color) -> Option<Color> {
         _ => s,
     };
     let c: svgtypes::Color = s.parse().ok()?;
-    Some(Color { r: f32::from(c.red) / 255.0, g: f32::from(c.green) / 255.0, b: f32::from(c.blue) / 255.0, a: f32::from(c.alpha) / 255.0 })
+    let a = alpha_of(s).unwrap_or(f32::from(c.alpha) / 255.0);
+    Some(Color { r: f32::from(c.red) / 255.0, g: f32::from(c.green) / 255.0, b: f32::from(c.blue) / 255.0, a })
+}
+
+/// The alpha of a functional colour (`rgba(…, 0.1)`, `rgb(… / 10%)`) as written: `svgtypes`
+/// keeps alpha in 8 bits.
+fn alpha_of(s: &str) -> Option<f32> {
+    let open = s.find('(')?;
+    let inner = s[open + 1..].strip_suffix(')')?;
+    let last = match inner.rsplit_once('/') {
+        Some((_, a)) => a,
+        None => {
+            let parts: Vec<&str> = inner.split(',').collect();
+            if parts.len() != 4 {
+                return None;
+            }
+            parts[3]
+        }
+    };
+    let last = last.trim();
+    let v = match last.strip_suffix('%') {
+        Some(p) => number(p)? / 100.0,
+        None => number(last)?,
+    };
+    Some(v.clamp(0.0, 1.0) as f32)
 }
 
 /// An angle in degrees (`deg`, `rad`, `grad`, `turn`).
@@ -1721,7 +1745,8 @@ mod tests {
         assert_eq!(length("min(100%, 1200px)", U), Some(Len { px: 0.0, pct: 100.0 }));
         assert_eq!(length("auto", U), None);
         let c = color("rgb(255 0 0 / 50%)", BLACK).unwrap();
-        assert_eq!((c.r, c.a), (1.0, 128.0 / 255.0));
+        assert_eq!((c.r, c.a), (1.0, 0.5));
+        assert_eq!(color("rgba(0, 0, 0, 0.1)", BLACK).map(|c| c.a), Some(0.1));
         assert_eq!(color("#0f08", BLACK).map(|c| c.g), Some(1.0));
         assert_eq!(color("currentColor", Color { r: 0.5, ..BLACK }).map(|c| c.r), Some(0.5));
         assert_eq!(color("transparent", BLACK).map(|c| c.a), Some(0.0));

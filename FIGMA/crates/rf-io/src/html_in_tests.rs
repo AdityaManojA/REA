@@ -128,3 +128,185 @@ fn landing_page_debug_dump() {
     eprintln!("{}", dump(&doc, r.frame));
     eprintln!("{:?}", r.unsupported);
 }
+
+// ---- round trips through rf's own code export ----
+
+fn solid(r: f32, g: f32, b: f32) -> Paint {
+    Paint::Solid(Color { r, g, b, a: 1.0 })
+}
+
+fn node(doc: &mut Document, parent: NodeId, kind: NodeKind, name: &str, w: f64, h: f64) -> NodeId {
+    let i = doc.children(parent).len();
+    doc.insert(parent, i, NewNode::new(kind, name, Size::new(w, h))).unwrap()
+}
+
+fn text_node(doc: &mut Document, parent: NodeId, name: &str, content: &str, size: f64, fill_width: bool) -> NodeId {
+    let id = node(doc, parent, NodeKind::Text, name, 10.0, 10.0);
+    let n = doc.get_mut(id).unwrap();
+    let mut p = TextProps::new(content, size);
+    p.auto_resize = if fill_width { TextAutoResize::Height } else { TextAutoResize::WidthAndHeight };
+    n.props = NodeProps::Text(p);
+    n.fills = vec![solid(0.1, 0.1, 0.1)];
+    if fill_width {
+        n.item.size_h = SizeMode::Fill;
+    }
+    id
+}
+
+fn frame_with(doc: &mut Document, parent: NodeId, name: &str, layout: AutoLayout, sizing: (SizeMode, SizeMode), w: f64, h: f64) -> NodeId {
+    let id = node(doc, parent, NodeKind::Frame, name, w, h);
+    let n = doc.get_mut(id).unwrap();
+    n.layout = Some(layout);
+    n.item.size_h = sizing.0;
+    n.item.size_v = sizing.1;
+    n.clips_content = false;
+    id
+}
+
+/// A card: a title, a row with a badge and a label, a 2 × 2 grid of tiles and a divider.
+fn card() -> (Document, NodeId) {
+    let mut doc = Document::new(1);
+    let page = doc.first_page();
+    let card = frame_with(
+        &mut doc,
+        page,
+        "Card",
+        AutoLayout { direction: LayoutDirection::Vertical, gap: 12.0, padding: [24.0; 4], ..AutoLayout::default() },
+        (SizeMode::Fixed, SizeMode::Hug),
+        360.0,
+        10.0,
+    );
+    {
+        let n = doc.get_mut(card).unwrap();
+        n.fills = vec![solid(1.0, 1.0, 1.0)];
+        n.props = NodeProps::RoundedRect { radii: [16.0; 4] };
+        n.effects = vec![Effect::DropShadow { color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.1 }, offset: kurbo::Vec2::new(0.0, 4.0), blur: 12.0, spread: 0.0, visible: true, show_behind: false }];
+    }
+    text_node(&mut doc, card, "Title", "Weekly report", 20.0, true);
+    let row = frame_with(
+        &mut doc,
+        card,
+        "Row",
+        AutoLayout { direction: LayoutDirection::Horizontal, gap: 8.0, cross_align: CrossAlign::Center, ..AutoLayout::default() },
+        (SizeMode::Fill, SizeMode::Hug),
+        10.0,
+        10.0,
+    );
+    let badge = frame_with(
+        &mut doc,
+        row,
+        "Badge",
+        AutoLayout { direction: LayoutDirection::Horizontal, padding: [8.0, 4.0, 8.0, 4.0], ..AutoLayout::default() },
+        (SizeMode::Hug, SizeMode::Hug),
+        10.0,
+        10.0,
+    );
+    doc.get_mut(badge).unwrap().fills = vec![solid(0.9, 0.92, 1.0)];
+    text_node(&mut doc, badge, "New", "New", 12.0, false);
+    text_node(&mut doc, row, "Label", "Updated today", 14.0, false);
+    let grid = frame_with(
+        &mut doc,
+        card,
+        "Tiles",
+        AutoLayout {
+            direction: LayoutDirection::Grid,
+            gap: 8.0,
+            cross_gap: 8.0,
+            columns: vec![Track::Fr(1.0), Track::Fr(1.0)],
+            ..AutoLayout::default()
+        },
+        (SizeMode::Fill, SizeMode::Hug),
+        10.0,
+        10.0,
+    );
+    for (k, c) in [(0.9, 0.3, 0.3), (0.3, 0.8, 0.4), (0.3, 0.5, 0.9), (0.9, 0.8, 0.2)].into_iter().enumerate() {
+        let t = node(&mut doc, grid, NodeKind::RoundedRectangle, &format!("Tile {k}"), 10.0, 40.0);
+        let n = doc.get_mut(t).unwrap();
+        n.fills = vec![solid(c.0, c.1, c.2)];
+        n.item.size_h = SizeMode::Fill;
+    }
+    let line = node(&mut doc, card, NodeKind::RoundedRectangle, "Divider", 10.0, 1.0);
+    {
+        let n = doc.get_mut(line).unwrap();
+        n.fills = vec![solid(0.85, 0.85, 0.85)];
+        n.item.size_h = SizeMode::Fill;
+    }
+    let m: rf_editor::TextMeasure = std::sync::Arc::new(|p: &TextProps, w: Option<f64>| rf_render::measure_text(p, w.unwrap_or(f64::INFINITY)));
+    rf_editor::lay_out_tree(&mut doc, Some(&m), card);
+    (doc, card)
+}
+
+/// What a layer is, for comparing trees: a box (frame or rectangle), text, or other.
+fn shape(doc: &Document, id: NodeId) -> &'static str {
+    match doc.get(id).unwrap().kind {
+        NodeKind::Frame | NodeKind::RoundedRectangle => "box",
+        NodeKind::Text => "text",
+        _ => "other",
+    }
+}
+
+/// Asserts `b` (imported) matches `a` (original): the same tree of boxes and texts, sizes
+/// and places within `tol`.
+fn same_tree(da: &Document, a: NodeId, db: &Document, b: NodeId, root_a: NodeId, root_b: NodeId, tol: f64) {
+    let (na, nb) = (da.get(a).unwrap(), db.get(b).unwrap());
+    let ctx = || format!("{} vs {}\noriginal:\n{}imported:\n{}", na.name, nb.name, dump(da, root_a), dump(db, root_b));
+    assert_eq!(shape(da, a), shape(db, b), "{}", ctx());
+    let (sa, sb) = (na.size, nb.size);
+    assert!((sa.width - sb.width).abs() <= tol && (sa.height - sb.height).abs() <= tol, "size {sa:?} vs {sb:?}: {}", ctx());
+    let (pa, pb) = (at(da, root_a, a), at(db, root_b, b));
+    assert!((pa.0 - pb.0).abs() <= tol && (pa.1 - pb.1).abs() <= tol, "place {pa:?} vs {pb:?}: {}", ctx());
+    if let (NodeProps::Text(ta), NodeProps::Text(tb)) = (&na.props, &nb.props) {
+        assert_eq!(ta.content, tb.content);
+        assert_eq!(ta.font_size, tb.font_size);
+        assert_eq!(ta.weight, tb.weight);
+    }
+    let kids = |d: &Document, id: NodeId| -> Vec<NodeId> { d.children(id).iter().copied().filter(|c| d.get(*c).is_some_and(|n| n.name != "Spacer")).collect() };
+    let (ka, kb) = (kids(da, a), kids(db, b));
+    assert_eq!(ka.len(), kb.len(), "children of {}", ctx());
+    for (x, y) in ka.into_iter().zip(kb) {
+        same_tree(da, x, db, y, root_a, root_b, tol);
+    }
+}
+
+/// A resolver over an export's files.
+fn export_files(e: &crate::CodeExport) -> impl Fn(&str) -> Option<Vec<u8>> + Sync + '_ {
+    move |url: &str| {
+        let url = url.trim_start_matches("./");
+        if url == "styles.css" {
+            return Some(e.css.clone().into_bytes());
+        }
+        e.assets.iter().find(|(p, _)| p == url).map(|(_, b)| b.clone())
+    }
+}
+
+#[test]
+fn html_export_round_trips() {
+    let (doc, card) = card();
+    let e = crate::export_code(&doc, card, crate::CssUnit::Px).unwrap();
+    let files = export_files(&e);
+    let (back, r) = import_with(&e.html, false, &files);
+    assert_eq!(back.get(r.frame).unwrap().name, "Card", "{}", dump(&back, r.frame));
+    same_tree(&doc, card, &back, r.frame, card, r.frame, 1.0);
+    let n = back.get(r.frame).unwrap();
+    assert_eq!(n.props, NodeProps::RoundedRect { radii: [16.0; 4] });
+    assert_eq!(n.effects, doc.get(card).unwrap().effects);
+    assert_eq!(n.fills, vec![solid(1.0, 1.0, 1.0)]);
+    let l = layout(&back, r.frame);
+    assert_eq!((l.direction, l.gap, l.padding), (LayoutDirection::Vertical, 12.0, [24.0; 4]));
+    let tiles = find(&back, r.frame, "tiles");
+    assert_eq!(layout(&back, tiles).columns, vec![Track::Fr(1.0), Track::Fr(1.0)]);
+    assert!(r.unsupported.is_empty(), "{:?}", r.unsupported);
+}
+
+#[test]
+fn react_export_round_trips() {
+    let (doc, card) = card();
+    let e = crate::export_react(&doc, card, crate::CssUnit::Px).unwrap();
+    let files = export_files(&e);
+    let (back, r) = import_with(&e.html, true, &files);
+    same_tree(&doc, card, &back, r.frame, card, r.frame, 1.0);
+    let n = back.get(r.frame).unwrap();
+    assert_eq!(n.props, NodeProps::RoundedRect { radii: [16.0; 4] });
+    assert_eq!(n.effects, doc.get(card).unwrap().effects);
+    assert!(r.unsupported.is_empty(), "{:?}\n{}", r.unsupported, e.html);
+}

@@ -45,6 +45,20 @@ const MAX_LAYERS: usize = 50_000;
 const PLACEHOLDER: Color = Color { r: 0.898, g: 0.906, b: 0.922, a: 1.0 };
 const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 const ACCENT: Color = Color { r: 0.0, g: 0.459, b: 1.0, a: 1.0 };
+/// Tailwind's base styles (its "preflight", in short), which React + Tailwind components are
+/// written against.
+const PREFLIGHT: &str = "
+* { box-sizing: border-box; border-width: 0; border-style: solid; border-color: #e5e7eb }
+html { line-height: 1.5; font-family: ui-sans-serif, system-ui, sans-serif }
+body { margin: 0; line-height: inherit }
+h1, h2, h3, h4, h5, h6 { font-size: inherit; font-weight: inherit }
+a { color: inherit; text-decoration: inherit }
+b, strong { font-weight: bolder }
+blockquote, dl, dd, h1, h2, h3, h4, h5, h6, hr, figure, p, pre { margin: 0 }
+ol, ul, menu { list-style: none; margin: 0; padding: 0 }
+img, svg, video, canvas, audio, iframe, embed, object { display: block; vertical-align: middle }
+img, video { max-width: 100%; height: auto }
+";
 
 /// A page to import and where its linked files come from.
 pub struct HtmlSource<'a> {
@@ -201,6 +215,7 @@ fn import(doc: &mut Document, text: &str, src: &HtmlSource<'_>) -> Result<(NodeI
                 }
             }
         }
+        css.push_str(PREFLIGHT);
         for path in react_in::css_imports(text) {
             sheet(&load, &path, vw, vh, &mut css, &mut skipped);
         }
@@ -239,6 +254,7 @@ fn import(doc: &mut Document, text: &str, src: &HtmlSource<'_>) -> Result<(NodeI
         extra_fill: HashMap::new(),
         marker: None,
         root: page,
+        title: None,
     };
     let frame = if src.jsx { b.component(page, src.name)? } else { b.page(page, src.name)? };
     let frame = b.finish(frame)?;
@@ -501,6 +517,8 @@ struct Builder<'a> {
     /// The marker the next text in a list item starts with.
     marker: Option<String>,
     root: NodeId,
+    /// The page's `<title>`.
+    title: Option<String>,
 }
 
 fn measure(p: &TextProps, wrap: Option<f64>) -> Size {
@@ -2343,6 +2361,7 @@ impl<'a> Builder<'a> {
         let bs = self.st(body);
         let hs = html.map_or(self.initial, |h| self.st(h));
         let title = dom.find("title").map(|t| dom.text_of(t).split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
+        self.title = title.clone();
         let name = title.unwrap_or_else(|| fallback.to_string());
         if self.holds(body) == Holds::Nothing {
             let scripted = dom.find("script").is_some();
@@ -2510,7 +2529,12 @@ impl<'a> Builder<'a> {
             return root;
         }
         let _ = self.doc.remove(root);
+        let title = self.title.clone();
         if let Some(n) = self.doc.get_mut(only) {
+            // The page's title names the box it is.
+            if let Some(t) = title {
+                n.name = t;
+            }
             n.transform = Affine::IDENTITY;
             if n.item.size_v == SizeMode::Fill {
                 n.item.size_v = SizeMode::Fixed;
