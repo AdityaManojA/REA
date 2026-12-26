@@ -91,12 +91,10 @@ pub(super) fn drag_source(ui: &Ui, id: NodeId, resp: &egui::Response) {
     }
 }
 
-/// While a row is dragged: shows where it would go (a line between rows, or the row it
-/// would go into, outlined); on release sends the move. Refused places show nothing.
+/// While a row is dragged: shows where it would go among the `rows` drawn at `rects` (a line
+/// between rows, or the row it would go into, outlined); on release sends the move. Refused
+/// places show nothing.
 pub(super) fn layer_drop(ui: &Ui, doc: &rf_model::Document, rows: &[Row], rects: &[Rect], out: &mut Vec<Action>) {
-    for (i, r) in rects.iter().enumerate() {
-        test_rect(ui, &format!("layer {i}"), *r);
-    }
     let Some(dragged) = ui.data(|d| d.get_temp::<NodeId>(drag_key())) else { return };
     let (pos, released) = ui.input(|i| (i.pointer.latest_pos(), !i.pointer.primary_down()));
     let place = pos.and_then(|p| {
