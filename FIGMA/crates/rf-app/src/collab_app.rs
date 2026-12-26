@@ -331,14 +331,15 @@ impl App {
         }
     }
 
-    /// Leaves the session (stops it when hosting), sending what is not sent yet.
+    /// Leaves the session (stops it when hosting), sending what is not sent yet; a join in
+    /// progress is dropped.
     pub(crate) fn collab_end(&mut self) {
         if let Some(p) = self.collab.me.as_mut() {
             p.flush(self.input.editor.doc());
             p.leave();
         }
-        let status = std::mem::take(&mut self.collab.status);
-        self.collab = Collab { status, ..Collab::default() };
+        let c = &mut self.collab;
+        (c.me, c.host, c.joining, c.touched, c.last_flush) = (None, None, None, false, None);
     }
 
     /// Sends and takes changes, presence and joins; true when something visible changed.
