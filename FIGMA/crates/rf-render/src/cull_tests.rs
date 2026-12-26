@@ -113,7 +113,10 @@ fn a_scene_for_the_screen_draws_the_same_pixels_as_the_whole_page() {
         build_visible_scene(&doc, page, &view, SCREEN, &mut part);
         let got = pixels(&part).expect("rendered above");
         assert!(part.encoding().n_paths < full.encoding().n_paths, "view {view:?}: something is left out");
-        let differ = want.chunks(4).zip(got.chunks(4)).filter(|(a, b)| a != b).count();
+        // GPUs may round a channel by a step or two when the scene's paths differ (seen on Metal);
+        // a culling mistake leaves out or adds whole shapes, far above this.
+        let close = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 3);
+        let differ = want.chunks(4).zip(got.chunks(4)).filter(|(a, b)| !close(a, b)).count();
         assert_eq!(differ, 0, "view {view:?}: {differ} pixels differ");
     }
 }
