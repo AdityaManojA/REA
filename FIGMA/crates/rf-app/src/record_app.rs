@@ -36,7 +36,7 @@ impl App {
             Ok(r) => r,
             Err(e) => return self.error_dialog(format!("Could not record the prototype:\n\n{}", e.message)),
         };
-        match std::fs::write(&path, &rec.gif) {
+        match files::write(&path, &rec.gif) {
             Ok(()) => {
                 self.input.notice = Some(format!("Recorded {} frames ({} x {} px) to {}", rec.frames, rec.width, rec.height, path.display()));
             }

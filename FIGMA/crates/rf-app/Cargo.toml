@@ -18,24 +18,41 @@ kurbo.workspace = true
 vello.workspace = true
 winit.workspace = true
 rf-io = { path = "../rf-io" }
-# Assistant access: the live MCP server (off by default; see src/mcp_server.rs).
 rf-mcp-core = { path = "../rf-mcp-core" }
-rf-mcp = { path = "../rf-mcp" }
 # The assistant panel's engine: model providers and the agent loop (src/assistant_panel.rs).
 rf-assist = { path = "../rf-assist" }
 serde_json = "1"
 # UI panels. egui-wgpu must use vello's wgpu (30) and egui-winit our winit (0.30); default
 # features off so they add no wgpu backends or link-opening support we do not use.
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
-egui-winit = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "wayland", "x11"] }
 egui-wgpu = { version = "0.37", default-features = false }
+
+# Spell check in text layers (src/spell.rs): Hunspell dictionaries, pure Rust, MPL-2.0.
+spellbook = "0.4"
+
+# Desktop only (not in the browser build, see src/web.rs).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Assistant access: the live MCP server (off by default; see src/mcp_server.rs).
+rf-mcp = { path = "../rf-mcp" }
+# Screen readers (AccessKit), the system clipboard and both Linux window systems.
+egui-winit = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "wayland", "x11"] }
 # System clipboard for copy/paste of layers between windows (already in the tree through
 # egui-winit). `image-data`: paste images and Copy as PNG (its `image` dependency is
 # already in the tree too).
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 
-# Spell check in text layers (src/spell.rs): Hunspell dictionaries, pure Rust, MPL-2.0.
-spellbook = "0.4"
+# The browser build (WebAssembly on WebGPU, see src/web.rs). All of these are already in
+# the tree through wgpu, winit and rfd.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+egui-winit = { version = "0.37", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["console", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "Window", "Blob", "BlobPropertyBag", "File", "Url", "CssStyleDeclaration"] }
+# The browser's clock (std's `Instant::now` panics in WebAssembly).
+web-time = "1"
+# The browser's file picker (`file-handle-inner`: the picked file's size before reading it).
+rfd = { version = "0.18", default-features = false, features = ["file-handle-inner"] }
 
 [dev-dependencies]
 # Decodes exported PNG/JPG files in tests.

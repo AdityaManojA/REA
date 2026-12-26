@@ -128,6 +128,10 @@ fn open_device(
     backend: BackendChoice,
     surface: Option<&wgpu::Surface<'_>>,
 ) -> Result<(wgpu::Adapter, bool, wgpu::Device, wgpu::Queue), RenderError> {
+    // The browser cannot block on the GPU: it opens the window's device with `Renderer::new_web`.
+    if cfg!(target_arch = "wasm32") {
+        return Err(RenderError::Device("the browser has no off-screen device; draw with the window's".into()));
+    }
     // First the requested backend(s) with a real GPU; if none, once more allowing a software
     // adapter (e.g. WARP on Windows) so the app still starts on machines without a usable GPU.
     let (mut adapter, fallback) = first_adapter(|force_fallback_adapter| {
@@ -170,6 +174,11 @@ impl Gpu {
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, RenderError> {
         let (adapter, fallback, device, queue) = open_device(instance, backend, surface)?;
+        Self::with_device(adapter, fallback, device, queue)
+    }
+
+    /// vello on an opened device.
+    fn with_device(adapter: wgpu::Adapter, fallback: bool, device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, RenderError> {
         let vello = vello::Renderer::new(
             &device,
             RendererOptions {
@@ -279,6 +288,28 @@ impl Renderer {
             .create_surface(window.clone())
             .map_err(|e| RenderError::Surface(e.to_string()))?;
         let gpu = Gpu::new(&instance, backend, Some(&surface))?;
+        Self::with_gpu(window, instance, surface, gpu, width, height)
+    }
+
+    /// The browser build: WebGPU only (vello needs compute shaders, which WebGL lacks),
+    /// opened without blocking. `window` is the page's canvas.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn new_web(window: Arc<dyn SurfaceWindow>, width: u32, height: u32) -> Result<Self, RenderError> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::BROWSER_WEBGPU;
+        let instance = wgpu::Instance::new(desc);
+        let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Surface(e.to_string()))?;
+        let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: Some(&surface), ..Default::default() };
+        let adapter = instance.request_adapter(&options).await.map_err(|_| RenderError::NoAdapter(BackendChoice::Auto))?;
+        let wanted = wgpu::Features::CLEAR_TEXTURE;
+        let desc = wgpu::DeviceDescriptor { label: Some("rf"), required_features: adapter.features() & wanted, required_limits: adapter.limits(), ..Default::default() };
+        let (device, queue) = adapter.request_device(&desc).await.map_err(|e| RenderError::Device(e.to_string()))?;
+        let gpu = Gpu::with_device(adapter, false, device, queue)?;
+        Self::with_gpu(window, instance, surface, gpu, width, height)
+    }
+
+    /// Configures `surface` for `gpu` (the rest of `new`).
+    fn with_gpu(window: Arc<dyn SurfaceWindow>, instance: wgpu::Instance, surface: wgpu::Surface<'static>, gpu: Gpu, width: u32, height: u32) -> Result<Self, RenderError> {
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = caps
             .formats
@@ -318,7 +349,8 @@ impl Renderer {
     /// without what `render_with`'s callback drew on top. `None` outside the surface or when
     /// it cannot be read.
     pub fn read_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
-        if x >= self.config.width || y >= self.config.height {
+        // The browser cannot wait for the GPU.
+        if cfg!(target_arch = "wasm32") || x >= self.config.width || y >= self.config.height {
             return None;
         }
         let px = read_region(&self.gpu.device, &self.gpu.queue, &self.target, (x, y), (1, 1)).ok()?;
@@ -428,6 +460,28 @@ impl Renderer {
     }
 }
 
+impl Renderer {
+    /// The browser's `render_offscreen`: renders `scene` (build it right before: its effects
+    /// are kept per thread) on the window's device and calls `done` with tightly packed
+    /// RGBA8 rows once the GPU has copied them back (a later event; the browser cannot wait).
+    #[cfg(target_arch = "wasm32")]
+    pub fn render_offscreen_then(&mut self, scene: &Scene, width: u32, height: u32, background: Color, done: impl FnOnce(Result<Vec<u8>, RenderError>) + 'static) {
+        let target = self.gpu.target(width, height, wgpu::TextureUsages::COPY_SRC);
+        if let Err(e) = self.gpu.render(scene, &target.create_view(&Default::default()), width, height, background) {
+            return done(Err(e));
+        }
+        let (buffer, padded) = copy_out(&self.gpu.device, &self.gpu.queue, &target, (0, 0), (width, height));
+        let mapped = buffer.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let rows = r.map_err(|e| RenderError::Device(e.to_string())).and_then(|()| {
+                let data = mapped.get_mapped_range(..).map_err(|e| RenderError::Device(e.to_string()))?;
+                Ok(unpad(&data, width, height, padded))
+            });
+            done(rows);
+        });
+    }
+}
+
 /// Renders `scene` without a window and returns tightly packed RGBA8 rows.
 pub fn render_offscreen(
     backend: BackendChoice,
@@ -451,6 +505,26 @@ pub(crate) fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgp
 
 /// `read_back` of the `size` block whose top-left pixel is `origin` (both inside `target`).
 pub(crate) fn read_region(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture, origin: (u32, u32), size: (u32, u32)) -> Result<Vec<u8>, RenderError> {
+    let (buffer, padded) = copy_out(device, queue, target, origin, size);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+        let _ = tx.send(r);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| RenderError::Device(e.to_string()))?;
+    rx.recv()
+        .map_err(|e| RenderError::Device(e.to_string()))?
+        .map_err(|e| RenderError::Device(e.to_string()))?;
+    let data = buffer
+        .get_mapped_range(..)
+        .map_err(|e| RenderError::Device(e.to_string()))?;
+    Ok(unpad(&data, size.0, size.1, padded))
+}
+
+/// Submits a copy of the `size` block of `target` at `origin` into a new mappable buffer;
+/// returns it and its row pitch in bytes.
+fn copy_out(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture, origin: (u32, u32), size: (u32, u32)) -> (wgpu::Buffer, u32) {
     let (width, height) = size;
     let row = width * 4;
     let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -474,25 +548,18 @@ pub(crate) fn read_region(device: &wgpu::Device, queue: &wgpu::Queue, target: &w
         wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
     queue.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-        let _ = tx.send(r);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| RenderError::Device(e.to_string()))?;
-    rx.recv()
-        .map_err(|e| RenderError::Device(e.to_string()))?
-        .map_err(|e| RenderError::Device(e.to_string()))?;
-    let data = buffer
-        .get_mapped_range(..)
-        .map_err(|e| RenderError::Device(e.to_string()))?;
-    let mut out = Vec::with_capacity((row * height) as usize);
+    (buffer, padded)
+}
+
+/// Tightly packed rows of a `width` × `height` RGBA8 copy whose rows are `padded` bytes apart.
+fn unpad(data: &[u8], width: u32, height: u32, padded: u32) -> Vec<u8> {
+    let row = width as usize * 4;
+    let mut out = Vec::with_capacity(row * height as usize);
     for y in 0..height as usize {
         let start = y * padded as usize;
-        out.extend_from_slice(&data[start..start + row as usize]);
+        out.extend_from_slice(&data[start..start + row]);
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]

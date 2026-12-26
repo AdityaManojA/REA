@@ -77,14 +77,7 @@ pub struct Chat {
 
 /// `assistant.json` in rf's per-user folder (beside the log and the MCP discovery file).
 fn settings_path() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var(k).ok();
-    rf_mcp::discovery::rf_dir(
-        cfg!(windows),
-        var("LOCALAPPDATA").as_deref(),
-        var("XDG_CACHE_HOME").as_deref(),
-        var("HOME").as_deref(),
-    )
-    .map(|d| d.join("assistant.json"))
+    crate::settings::rf_dir().map(|d| d.join("assistant.json"))
 }
 
 impl Chat {

@@ -1,10 +1,16 @@
 //! Native dialogs (rfd) and small helpers for file commands. Dialogs block the event loop.
+//! In the browser (`web.rs`) the pickers to read files start the browser's picker and return
+//! nothing (the files arrive later), and those to save return the name to download as.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 
 use kurbo::{Affine, Size};
 use rf_model::{Color, Document, NewNode, NodeKind, Paint};
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+#[cfg(not(target_arch = "wasm32"))]
+use rfd::FileDialog;
+use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use winit::window::Window;
 
 const TITLE: &str = "rf";
@@ -45,6 +51,7 @@ pub enum Unsaved {
     Cancel,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn with_default_extension(mut path: PathBuf, ext: &str) -> PathBuf {
     if path.extension().is_none() {
         path.set_extension(ext);
@@ -52,6 +59,7 @@ fn with_default_extension(mut path: PathBuf, ext: &str) -> PathBuf {
     path
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_open(parent: Option<&Window>) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title("Open").add_filter("rf document", &[rf_io::FILE_EXTENSION]);
     if let Some(w) = parent {
@@ -60,6 +68,7 @@ pub fn pick_open(parent: Option<&Window>) -> Option<PathBuf> {
     d.pick_file()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_save(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new()
         .set_title("Save As")
@@ -71,6 +80,7 @@ pub fn pick_save(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
     d.save_file().map(|p| with_default_extension(p, rf_io::FILE_EXTENSION))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_png(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title("Export PNG").set_file_name(file_name).add_filter("PNG image", &["png"]);
     if let Some(w) = parent {
@@ -80,6 +90,7 @@ pub fn pick_png(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
 }
 
 /// Images to place (several may be chosen).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_images(parent: Option<&Window>) -> Vec<PathBuf> {
     let mut d = FileDialog::new().set_title("Place image").add_filter("Images (GIF: first frame)", &rf_io::IMAGE_EXTENSIONS);
     if let Some(w) = parent {
@@ -89,6 +100,7 @@ pub fn pick_images(parent: Option<&Window>) -> Vec<PathBuf> {
 }
 
 /// SVG, image, Figma file JSON, design or drawing files to import.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_import(parent: Option<&Window>) -> Vec<PathBuf> {
     let mut exts = vec!["svg", "json"];
     exts.extend(rf_io::IMAGE_EXTENSIONS);
@@ -106,6 +118,7 @@ pub fn pick_import(parent: Option<&Window>) -> Vec<PathBuf> {
 }
 
 /// A JSON file to read (`save: false`) or write.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_json(parent: Option<&Window>, save: bool, file_name: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title(if save { "Export tokens" } else { "Import tokens" }).set_file_name(file_name).add_filter("JSON", &["json"]);
     if let Some(w) = parent {
@@ -119,6 +132,7 @@ pub fn pick_json(parent: Option<&Window>, save: bool, file_name: &str) -> Option
 }
 
 /// Where to save a Penpot file.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_penpot(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title("Export Penpot file").set_file_name(file_name).add_filter("Penpot file", &["penpot"]);
     if let Some(w) = parent {
@@ -128,6 +142,7 @@ pub fn pick_penpot(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> 
 }
 
 /// Where to save a prototype recording.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_gif(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title("Save recording").set_file_name(file_name).add_filter("Animated GIF", &["gif"]);
     if let Some(w) = parent {
@@ -137,12 +152,90 @@ pub fn pick_gif(parent: Option<&Window>, file_name: &str) -> Option<PathBuf> {
 }
 
 /// A folder to export into.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pick_folder(parent: Option<&Window>, title: &str) -> Option<PathBuf> {
     let mut d = FileDialog::new().set_title(title);
     if let Some(w) = parent {
         d = d.set_parent(w);
     }
     d.pick_folder()
+}
+
+/// The browser's pickers (see the module comment).
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use std::path::PathBuf;
+
+    use crate::web::{ask_name, pick, Pick};
+    use winit::window::Window;
+
+    pub fn pick_open(_: Option<&Window>) -> Option<PathBuf> {
+        pick(Pick::Open);
+        None
+    }
+
+    pub fn pick_save(_: Option<&Window>, file_name: &str) -> Option<PathBuf> {
+        ask_name("Save As", file_name, rf_io::FILE_EXTENSION)
+    }
+
+    pub fn pick_png(_: Option<&Window>, file_name: &str) -> Option<PathBuf> {
+        ask_name("Export PNG", file_name, "png")
+    }
+
+    pub fn pick_images(_: Option<&Window>) -> Vec<PathBuf> {
+        pick(Pick::Place);
+        Vec::new()
+    }
+
+    pub fn pick_import(_: Option<&Window>) -> Vec<PathBuf> {
+        pick(Pick::Import);
+        Vec::new()
+    }
+
+    pub fn pick_json(_: Option<&Window>, save: bool, file_name: &str) -> Option<PathBuf> {
+        if save {
+            return ask_name("Export tokens", file_name, "json");
+        }
+        pick(Pick::Tokens);
+        None
+    }
+
+    pub fn pick_penpot(_: Option<&Window>, file_name: &str) -> Option<PathBuf> {
+        ask_name("Export Penpot file", file_name, "penpot")
+    }
+
+    pub fn pick_gif(_: Option<&Window>, file_name: &str) -> Option<PathBuf> {
+        ask_name("Save recording", file_name, "gif")
+    }
+
+    /// Files "in" this folder are downloads.
+    pub fn pick_folder(_: Option<&Window>, _: &str) -> Option<PathBuf> {
+        Some(PathBuf::new())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use browser::*;
+
+/// Writes `bytes` to `path`; in the browser, downloads them under the path's file name.
+pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::download(&display_name(Some(path)), bytes);
+    #[cfg(not(target_arch = "wasm32"))]
+    std::fs::write(path, bytes)
+}
+
+/// `rf_io::save_document`; in the browser, downloads the document under the path's name.
+pub fn save_document(doc: &Document, path: &Path) -> Result<(), rf_io::IoError> {
+    #[cfg(target_arch = "wasm32")]
+    return rf_io::document_to_string(doc).and_then(|text| write(path, text.as_bytes()).map_err(rf_io::IoError::Io));
+    #[cfg(not(target_arch = "wasm32"))]
+    rf_io::save_document(doc, path)
+}
+
+/// Why a command does nothing in the browser build.
+pub fn desktop_only(what: &str) -> String {
+    format!("{what} needs the desktop app")
 }
 
 /// Import, export and clipboard-format commands (File menu, Export section, Edit menu).
@@ -196,20 +289,25 @@ pub fn open_url(url: &str) -> bool {
     if !openable_url(url) {
         return false;
     }
-    let url = url.to_string();
-    std::thread::spawn(move || {
-        let mut cmd = if cfg!(target_os = "windows") {
-            let mut c = std::process::Command::new("rundll32");
-            c.arg("url.dll,FileProtocolHandler");
-            c
-        } else if cfg!(target_os = "macos") {
-            std::process::Command::new("open")
-        } else {
-            std::process::Command::new("xdg-open")
-        };
-        let _ = cmd.arg(url).status();
-    });
-    true
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::open_url(url);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let url = url.to_string();
+        std::thread::spawn(move || {
+            let mut cmd = if cfg!(target_os = "windows") {
+                let mut c = std::process::Command::new("rundll32");
+                c.arg("url.dll,FileProtocolHandler");
+                c
+            } else if cfg!(target_os = "macos") {
+                std::process::Command::new("open")
+            } else {
+                std::process::Command::new("xdg-open")
+            };
+            let _ = cmd.arg(url).status();
+        });
+        true
+    }
 }
 
 pub fn show_error(parent: Option<&Window>, text: &str) {
@@ -222,6 +320,14 @@ pub fn show_info(parent: Option<&Window>, text: &str) {
 
 /// Stock Yes/No/Cancel (custom button text needs a Windows manifest); the text says what each does.
 pub fn confirm_unsaved(parent: Option<&Window>, name: &str) -> Unsaved {
+    // The browser's confirmation has two buttons: OK discards (Ctrl+S downloads a copy first).
+    if cfg!(target_arch = "wasm32") {
+        let text = format!("{name} has unsaved changes.\n\nOK: discard them\nCancel: go back");
+        return match message(parent, MessageLevel::Warning, &text, MessageButtons::OkCancel) {
+            MessageDialogResult::Ok => Unsaved::Discard,
+            _ => Unsaved::Cancel,
+        };
+    }
     let text = format!(
         "{name} has unsaved changes.\n\nYes: save them first\nNo: discard them\nCancel: go back"
     );

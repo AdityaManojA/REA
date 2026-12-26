@@ -34,6 +34,7 @@ mod libraries;
 mod mcp_server;
 mod palette;
 mod present;
+#[cfg(not(target_arch = "wasm32"))]
 mod print;
 mod props;
 mod recovery;
@@ -48,11 +49,22 @@ mod scripts_panel;
 mod shortcuts;
 mod text;
 mod ui;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+/// `std::time` on the desktop; the browser's clock in WebAssembly, where std's panics.
+mod time {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use std::time::*;
+    #[cfg(target_arch = "wasm32")]
+    pub use web_time::*;
+}
 
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 use canvas::{canvas_gets, Routed};
 use files::Unsaved;
@@ -65,14 +77,21 @@ use rf_scene::Viewport;
 use ui::{Action, Gui};
 use vello::Scene;
 use winit::application::ApplicationHandler;
+#[cfg(not(target_arch = "wasm32"))]
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::event_loop::EventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Icon, Window, WindowId};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::window::Icon;
+use winit::window::{Window, WindowId};
 
+#[cfg(not(target_arch = "wasm32"))]
 const USAGE: &str = "usage: rf [--backend auto|vulkan|dx12|gl] [FILE.rf]";
 /// Window and taskbar icon: 64x64 RGBA made by `assets/icon/make_icon.py`.
+#[cfg(not(target_arch = "wasm32"))]
 const ICON_RGBA: &[u8] = include_bytes!("../../../assets/icon/rf-64.rgba");
 /// Canvas area before the first UI frame has measured it (only its origin matters).
 const NO_PANELS: Rect = Rect::new(0.0, 0.0, 1200.0, 800.0);
@@ -167,6 +186,8 @@ impl App {
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, msg: String) {
         rlog!("rf: failing: {msg}");
+        #[cfg(target_arch = "wasm32")]
+        web::show_message(&format!("rf stopped: {msg}"));
         self.error = Some(msg);
         event_loop.exit();
     }
@@ -218,7 +239,7 @@ impl App {
                 }
             }
         };
-        match rf_io::save_document(self.input.editor.doc(), &path) {
+        match files::save_document(self.input.editor.doc(), &path) {
             Ok(()) => {
                 self.input.editor.mark_saved();
                 self.recovery.clear(Instant::now());
@@ -271,6 +292,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn export_png(&mut self) {
         let w = self.dialog_parent();
         let page = self.input.editor.current_page();
@@ -492,6 +514,8 @@ impl App {
         let title = doc_title;
         if title != self.title {
             window.set_title(&title);
+            #[cfg(target_arch = "wasm32")]
+            web::set_title(&title);
             self.title = title;
         }
         self.repaint_at = repaint.and_then(|d| Instant::now().checked_add(d));
@@ -509,6 +533,27 @@ impl App {
         if changed || after_dialog || focus_text {
             self.redraw();
         }
+    }
+
+    /// Puts the UI on the window's renderer and shows the window; fails without a renderer.
+    fn attach(&mut self, event_loop: &ActiveEventLoop, window: Arc<Window>, renderer: Result<Renderer, rf_render::RenderError>) {
+        match renderer {
+            Ok(r) => {
+                rlog!("rf: rendering with {}", r.adapter_info());
+                let mut gui = Gui::new(&window, r.device(), r.surface_format());
+                self.settings.publish(gui.ctx());
+                if let Some(p) = &self.proxy {
+                    gui.init_access(event_loop, &window, p.clone());
+                }
+                self.gui = Some(gui);
+                self.renderer = Some(r);
+            }
+            Err(e) => return self.fail(event_loop, e.to_string()),
+        }
+        window.set_visible(true);
+        window.request_redraw();
+        self.window = Some(window);
+        self.offer_recovery();
     }
 
     fn ui_wants(&self) -> canvas::UiWants {
@@ -569,9 +614,13 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
     /// run them here, on the UI thread.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: mcp_server::UserEvent) {
         let changed = match event {
+            #[cfg(not(target_arch = "wasm32"))]
             mcp_server::UserEvent::Assistant => self.pump_assistant(),
             mcp_server::UserEvent::Chat => self.step_chat(),
+            #[cfg(not(target_arch = "wasm32"))]
             mcp_server::UserEvent::Access(e) => self.gui.as_mut().is_some_and(|g| g.on_access(e)),
+            #[cfg(target_arch = "wasm32")]
+            mcp_server::UserEvent::Web => self.web_done(_event_loop),
         };
         if changed {
             self.redraw();
@@ -582,36 +631,33 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         if self.window.is_some() {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let attrs = Window::default_attributes()
             .with_title("rf")
             .with_window_icon(Icon::from_rgba(ICON_RGBA.to_vec(), 64, 64).ok())
             .with_inner_size(LogicalSize::new(1200.0, 800.0))
             // Shown once screen-reader support is connected (AccessKit needs that order).
             .with_visible(false);
+        #[cfg(target_arch = "wasm32")]
+        let attrs = web::window_attributes();
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("could not create a window: {e}")),
         };
         rlog!("rf: window created");
         self.scale = window.scale_factor();
-        let size = window.inner_size();
-        match Renderer::new(window.clone(), size.width, size.height, self.backend) {
-            Ok(r) => {
-                rlog!("rf: rendering with {}", r.adapter_info());
-                let mut gui = Gui::new(&window, r.device(), r.surface_format());
-                self.settings.publish(gui.ctx());
-                if let Some(p) = &self.proxy {
-                    gui.init_access(event_loop, &window, p.clone());
-                }
-                self.gui = Some(gui);
-                self.renderer = Some(r);
-            }
-            Err(e) => return self.fail(event_loop, e.to_string()),
+        // The browser opens the GPU asynchronously: `web_done` attaches the renderer.
+        #[cfg(target_arch = "wasm32")]
+        {
+            web::open_renderer(window.clone());
+            self.window = Some(window);
         }
-        window.set_visible(true);
-        window.request_redraw();
-        self.window = Some(window);
-        self.offer_recovery();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let size = window.inner_size();
+            let r = Renderer::new(window.clone(), size.width, size.height, self.backend);
+            self.attach(event_loop, window, r);
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -774,12 +820,14 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
 
 /// Command line: the backend and the file to open (the first argument that is not a flag;
 /// this is what a double-clicked `.rf` file passes).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, PartialEq)]
 struct Cli {
     backend: BackendChoice,
     open: Option<PathBuf>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     let mut cli = Cli { backend: BackendChoice::Auto, open: None };
     let mut args = args.into_iter();
@@ -804,6 +852,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     Ok(cli)
 }
 
+/// In the browser the page's script starts the app (`web::start`).
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    web::start();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> ExitCode {
     logging::init();
     logging::install_panic_hook();

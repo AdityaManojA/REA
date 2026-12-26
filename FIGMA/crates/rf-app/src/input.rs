@@ -7,7 +7,7 @@ use rf_model::{Guide, GuideAxis, NodeId};
 use rf_render::{Draft, GuideMark, Overlay};
 use rf_scene::snap::{self, Edges, Snap, SnapTargets};
 use rf_scene::{hit_test_in, is_artboard, is_container, is_page_or_root, node_bounds, select_target_in, world_bounds, Viewport};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 use crate::text;
 

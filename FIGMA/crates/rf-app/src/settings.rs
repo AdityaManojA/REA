@@ -18,11 +18,20 @@ pub struct Settings {
     path: Option<PathBuf>,
 }
 
+/// rf's per-user folder (beside the log and the MCP discovery file); none in the browser.
+pub fn rf_dir() -> Option<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let var = |k: &str| std::env::var(k).ok();
+        rf_mcp::discovery::rf_dir(cfg!(windows), var("LOCALAPPDATA").as_deref(), var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref())
+    }
+    #[cfg(target_arch = "wasm32")]
+    None
+}
+
 /// `ui.json` in rf's per-user folder.
 pub fn default_path() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var(k).ok();
-    rf_mcp::discovery::rf_dir(cfg!(windows), var("LOCALAPPDATA").as_deref(), var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref())
-        .map(|d| d.join("ui.json"))
+    rf_dir().map(|d| d.join("ui.json"))
 }
 
 fn width_id(panel: &str) -> egui::Id {

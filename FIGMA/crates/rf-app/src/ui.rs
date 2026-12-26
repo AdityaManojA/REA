@@ -2,7 +2,7 @@
 //! out one frame and returns what the user asked for as `Action`s, which the app applies
 //! after the frame; `Gui` connects egui to the window and draws it onto the surface.
 
-use std::time::Duration;
+use crate::time::Duration;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,

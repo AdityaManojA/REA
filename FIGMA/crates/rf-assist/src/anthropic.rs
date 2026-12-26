@@ -3,6 +3,7 @@
 //! Not streamed: Stop abandons the request (its answer is ignored).
 
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -10,6 +11,7 @@ use serde_json::{json, Value};
 use crate::{base64, clip, Provider, Reply, Request, Role, ToolCall};
 
 pub const URL: &str = "https://api.anthropic.com/v1/messages";
+#[cfg(not(target_arch = "wasm32"))]
 const VERSION: &str = "2023-06-01";
 const MAX_TOKENS: u32 = 4096;
 
@@ -118,6 +120,46 @@ pub fn parse_reply(v: &Value) -> Reply {
     reply
 }
 
+/// Shown in the browser build, which has no HTTP client of its own (and keeps no key).
+pub const NOT_IN_BROWSER: &str = "The assistant panel needs the desktop app: the browser build does not send requests to Claude.";
+
+/// POSTs the JSON `body` to `url` with the API key; returns the status and the answer's text.
+#[cfg(not(target_arch = "wasm32"))]
+fn post(url: &str, key: &str, body: String) -> Result<(u16, String), String> {
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(300)))
+        .build()
+        .into();
+    let resp = agent
+        .post(url)
+        .header("x-api-key", key)
+        .header("anthropic-version", VERSION)
+        .header("content-type", "application/json")
+        .send(body)
+        // ureq's errors never include request headers, so the key cannot leak here.
+        .map_err(|e| format!("the request to Claude failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .into_body()
+        .with_config()
+        .limit(32 << 20)
+        .read_to_string()
+        .map_err(|e| format!("Claude's answer could not be read: {e}"))?;
+    Ok((status, text))
+}
+
+/// The browser build sends nothing.
+#[cfg(target_arch = "wasm32")]
+fn post(_: &str, _: &str, _: String) -> Result<(u16, String), String> {
+    Err(NOT_IN_BROWSER.into())
+}
+
 impl Provider for Anthropic {
     fn chat(
         &self,
@@ -125,31 +167,7 @@ impl Provider for Anthropic {
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<Reply, String> {
-        let tls = ureq::tls::TlsConfig::builder()
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .build();
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(300)))
-            .build()
-            .into();
-        let resp = agent
-            .post(&self.url)
-            .header("x-api-key", &self.key)
-            .header("anthropic-version", VERSION)
-            .header("content-type", "application/json")
-            .send(self.body(req).to_string())
-            // ureq's errors never include request headers, so the key cannot leak here.
-            .map_err(|e| format!("the request to Claude failed: {e}"))?;
-        let status = resp.status().as_u16();
-        let text = resp
-            .into_body()
-            .with_config()
-            .limit(32 << 20)
-            .read_to_string()
-            .map_err(|e| format!("Claude's answer could not be read: {e}"))?;
+        let (status, text) = post(&self.url, &self.key, self.body(req).to_string())?;
         if cancel.load(Ordering::Relaxed) {
             return Err("stopped".into());
         }

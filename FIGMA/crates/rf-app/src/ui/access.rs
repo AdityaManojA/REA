@@ -142,6 +142,13 @@ fn first_control(ctx: &egui::Context, region: Region, canvas: Rect) -> Option<Id
     })
 }
 
+/// The browser build has no screen-reader bridge (AccessKit's winit adapter is desktop only).
+#[cfg(target_arch = "wasm32")]
+impl Gui {
+    pub fn init_access(&mut self, _: &winit::event_loop::ActiveEventLoop, _: &winit::window::Window, _: winit::event_loop::EventLoopProxy<UserEvent>) {}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Gui {
     /// Connects the window to the system's accessibility API (screen readers). Call before
     /// the window is first shown.
@@ -162,6 +169,7 @@ impl Gui {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl From<egui_winit::accesskit_winit::Event> for UserEvent {
     fn from(e: egui_winit::accesskit_winit::Event) -> Self {
         UserEvent::Access(e.window_event)

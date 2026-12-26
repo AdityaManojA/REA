@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rf</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1b1f; }
+  #rf-canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+  #rf-message {
+    position: fixed; inset: 0; margin: auto; width: min(36em, 90vw); height: fit-content;
+    padding: 1.25em 1.5em; border-radius: 8px; background: #2b2b31; color: #e8e8ea;
+    font: 15px/1.5 system-ui, sans-serif; white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+<!-- rf draws here (web.rs); the message box shows loading, a missing WebGPU or a stop. -->
+<canvas id="rf-canvas" tabindex="0" oncontextmenu="return false"></canvas>
+<div id="rf-message" role="alert">Loading rf…</div>
+<script type="module">
+  const show = (text) => {
+    const box = document.getElementById("rf-message");
+    box.textContent = text;
+    box.style.display = "block";
+  };
+  if (!("gpu" in navigator)) {
+    show("rf needs WebGPU, which this browser does not offer or has turned off. " +
+      "Use a recent Chrome, Edge or Safari, or Firefox with WebGPU on, with hardware acceleration enabled.");
+  } else {
+    // Loads rf_bg.wasm and runs rf's main (web::start).
+    import("./rf.js").then((rf) => rf.default()).catch((e) => show("rf could not start: " + e));
+  }
+</script>
+</body>
+</html>

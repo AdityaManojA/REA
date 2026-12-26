@@ -145,7 +145,7 @@ pub fn write_asset(
         }
     };
     let path = folder.join(name);
-    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::files::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(vec![path])
 }
 

@@ -1,7 +1,7 @@
 //! The app's side of the quick-actions palette, find and replace and version snapshots.
 
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use crate::time::{Instant, SystemTime};
 
 use winit::event::{MouseButton, WindowEvent};
 use winit::keyboard::{Key, NamedKey};
@@ -12,9 +12,7 @@ use crate::{files, find, palette, recovery, rename, select_menu, shortcuts, snap
 
 /// Where auto-save copies go: `recovery` in rf's per-user folder.
 pub(crate) fn recovery_dir() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var(k).ok();
-    rf_mcp::discovery::rf_dir(cfg!(windows), var("LOCALAPPDATA").as_deref(), var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref())
-        .map(|d| d.join("recovery"))
+    crate::settings::rf_dir().map(|d| d.join("recovery"))
 }
 
 impl App {
@@ -66,6 +64,7 @@ impl App {
     }
 
     /// rf is stopping on an error: keep the unsaved changes for the next start.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn keep_recovery_copy(&mut self) {
         if self.input.editor.is_dirty() {
             self.recovery.write_now(self.input.editor.doc(), self.path.as_deref());
@@ -108,6 +107,11 @@ impl App {
 
     /// Runs a palette, find or version command; true when something visible changed.
     pub(crate) fn panel(&mut self, a: PanelAction) -> bool {
+        // The browser has no folder beside the document to keep versions in.
+        if cfg!(target_arch = "wasm32") && matches!(a, PanelAction::SaveVersion | PanelAction::History) {
+            self.input.notice = Some(files::desktop_only("Version history"));
+            return true;
+        }
         let ctx = self.gui.as_ref().map(|g| g.ctx().clone());
         match a {
             PanelAction::Palette => ctx.iter().for_each(palette::toggle),
@@ -201,6 +205,9 @@ impl App {
     /// Stores an automatic snapshot when one is due (see `snapshots::auto_due`) and prunes
     /// the old ones. Documents without a file are skipped.
     pub(crate) fn auto_snapshot(&mut self) {
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
         let now = Instant::now();
         if !snapshots::auto_due(self.last_auto, now, self.input.editor.is_dirty()) {
             return;
