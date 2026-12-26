@@ -89,8 +89,16 @@ fn page_scene(doc: &Document, page: NodeId, view: &Viewport, visible: Option<kur
     if let Some(root) = doc.get(page) {
         let base = view.to_affine() * rf_scene::world_transform(doc, page).unwrap_or(Affine::IDENTITY);
         // A background blur replaces what lies behind it, so the page is drawn into a layer of
-        // its own: what it erases is the page's drawing, never the colour under it.
-        let backdrop = effects::any_background_blur(doc, &root.children);
+        // its own: what it erases is the page's drawing, never the colour under it. (Frames
+        // that clip and lie off screen are not drawn, so their blurs do not count.)
+        let shown: Vec<NodeId> = match visible {
+            Some(v) => {
+                let on = |n: &Node| !rf_scene::clips(n) || reaches(base * n.transform, drawn_box(n, None), v);
+                root.children.iter().copied().filter(|id| doc.get(*id).is_some_and(on)).collect()
+            }
+            None => root.children.clone(),
+        };
+        let backdrop = effects::any_background_blur(doc, &shown);
         if backdrop {
             out.push_layer(Fill::NonZero, vello::peniko::Mix::Normal, 1.0, Affine::IDENTITY, &LAYER_CLIP);
         }
@@ -225,11 +233,9 @@ fn off_screen(doc: &Document, t: Affine, node: &Node, visible: kurbo::Rect, text
     if !whole && node.effects.iter().any(|e| e.visible()) {
         return None;
     }
-    let b = t.transform_rect_bbox(drawn_box(node, text));
-    let finite = [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite());
-    // A pixel or two of margin for antialiasing.
-    let m = 2.0;
-    if !finite || (b.x0 - m <= visible.x1 && visible.x0 <= b.x1 + m && b.y0 - m <= visible.y1 && visible.y0 <= b.y1 + m) {
+    // A text's glyphs may overflow its box: they are laid out only when the box is off screen.
+    let glyphs = matches!(node.props, NodeProps::Text(_));
+    if reaches(t, drawn_box(node, None), visible) || (glyphs && reaches(t, drawn_box(node, Some(text)), visible)) {
         return None;
     }
     if !whole {
@@ -248,11 +254,20 @@ fn off_screen(doc: &Document, t: Affine, node: &Node, visible: kurbo::Rect, text
     Some(Off::All)
 }
 
-/// A local box holding everything `node` itself draws: its outline (a text: its glyphs, which
-/// may overflow the box), grown by its strokes' reach and by its effects'.
-fn drawn_box(node: &Node, text: &mut TextLayouter) -> kurbo::Rect {
+/// True when the local box `b` under `t` may reach `visible` (screen pixels, with a pixel or
+/// two of margin for antialiasing); also when the transform is unusable.
+fn reaches(t: Affine, b: kurbo::Rect, visible: kurbo::Rect) -> bool {
+    let b = t.transform_rect_bbox(b);
+    let m = 2.0;
+    ![b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite())
+        || (b.x0 - m <= visible.x1 && visible.x0 <= b.x1 + m && b.y0 - m <= visible.y1 && visible.y0 <= b.y1 + m)
+}
+
+/// A local box holding everything `node` itself draws: its outline (with `text`, a text's
+/// glyphs, which may overflow the box), grown by its strokes' reach and by its effects'.
+fn drawn_box(node: &Node, text: Option<&mut TextLayouter>) -> kurbo::Rect {
     let mut b = rf_scene::local_box(node).abs();
-    if let NodeProps::Text(props) = &node.props {
+    if let (NodeProps::Text(props), Some(text)) = (&node.props, text) {
         let layout = text.layout_cached(props, node.size.width);
         let top = layout.offset_in_box(props.vertical_align, node.size.height);
         let (w, lw) = (node.size.width, layout.width());
@@ -277,6 +292,9 @@ pub(crate) fn draw_fills(doc: &Document, t: Affine, node: &Node, text: &mut Text
         layout.draw_run_fills(out, t);
         return;
     }
+    if node.fills.is_empty() {
+        return;
+    }
     let path = local_path(node);
     for p in &node.fills {
         if p.image().is_some() {
@@ -289,6 +307,9 @@ pub(crate) fn draw_fills(doc: &Document, t: Affine, node: &Node, text: &mut Text
 
 /// The node's own strokes, over its fills (text: the glyph outlines).
 fn draw_strokes(t: Affine, node: &Node, text: &mut TextLayouter, out: &mut Scene) {
+    if node.strokes.is_empty() {
+        return;
+    }
     let unit = paint::unit_box(node.size);
     if let NodeProps::Text(props) = &node.props {
         let (t, bt, layout) = text_placement(t, node, props, text);
