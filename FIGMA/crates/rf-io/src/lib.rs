@@ -700,10 +700,17 @@ mod html_out;
 mod react_out;
 pub use css::{css_color, css_ident, format_color, image_file_name, node_css, ColorFormat, CssNames, CssUnit, Decl, NodeCss};
 pub use html_out::{export_code, export_react, write_code_export, CodeExport};
+mod html_dom;
+mod css_in;
+mod react_in;
+mod html_in;
+pub use html_in::{html_files_in, import_html_into, looks_like_html, HtmlImport, HtmlSource, DEFAULT_VIEWPORT, HTML_EXTENSIONS, MAX_HTML_BYTES, MAX_VIEWPORT, MIN_VIEWPORT};
 pub use pdf_out::{export_pdf, export_pdf_page, PdfExport};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod html_in_tests;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]

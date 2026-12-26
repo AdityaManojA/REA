@@ -206,3 +206,40 @@ fn the_panel_commands_set_image_mode_and_export_settings_as_one_step_each() {
     assert_eq!(app.input.editor.doc().get(id).unwrap().export_settings, s);
     assert_eq!(steps(&mut app.input), steps0 + 2);
 }
+
+#[test]
+fn a_web_page_imports_as_one_frame_with_auto_layout_and_its_linked_files() {
+    let dir = temp_dir("html");
+    let site = dir.join("site");
+    std::fs::create_dir_all(site.join("img")).unwrap();
+    std::fs::write(dir.join("shared.css"), ".card { padding: 12px; background: #fafafa }").unwrap();
+    std::fs::write(site.join("site.css"), "@import \"../shared.css\";\n.row { display: flex; gap: 10px }").unwrap();
+    std::fs::write(site.join("img").join("dot.png"), png(8, 8)).unwrap();
+    let page = site.join("index.html");
+    std::fs::write(
+        &page,
+        r#"<html><head><title>Home</title><link rel="stylesheet" href="site.css"></head>
+        <body><div class="row"><div class="card">One</div><img src="img/dot.png" width="16"><img src="/etc/passwd"></div></body></html>"#,
+    )
+    .unwrap();
+    let (mut i, board) = input();
+    let report = import_paths(&mut i, &[page], Point::new(400.0, 300.0), VIEW);
+    assert_eq!(report.placed, 1, "{report:?}");
+    assert!(report.notice().is_some_and(|n| n.contains("image not found")), "{report:?}");
+    assert_eq!(steps(&mut i), 1, "one undo step");
+    let doc = i.editor.doc();
+    let frame = i.editor.selection()[0];
+    let f = doc.get(frame).unwrap();
+    assert_eq!((f.name.as_str(), f.kind, f.parent), ("Home", NodeKind::Frame, Some(board)));
+    assert_eq!(f.size.width, rf_io::DEFAULT_VIEWPORT);
+    let row = f.children[0];
+    let l = doc.get(row).unwrap().layout.clone().expect("the flex row has auto layout");
+    assert_eq!((l.direction, l.gap), (rf_model::LayoutDirection::Horizontal, 10.0));
+    let kids = doc.children(row).to_vec();
+    assert_eq!(kids.len(), 3, "the card, the image and a placeholder for the missing one");
+    assert_eq!(doc.get(kids[0]).unwrap().layout.as_ref().map(|l| l.padding), Some([12.0; 4]), "the sheet's @import is read");
+    let img = doc.get(kids[1]).unwrap();
+    assert_eq!(img.size, Size::new(16.0, 16.0));
+    assert!(img.fills.iter().any(|p| p.image().is_some()));
+    let _ = std::fs::remove_dir_all(dir);
+}

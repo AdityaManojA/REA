@@ -856,6 +856,8 @@ mod strokes;
 mod images;
 /// Figma REST file import.
 mod figma;
+/// Web page (HTML) import.
+mod html;
 
 /// The dispatcher, the host, view and page tools.
 mod dispatch;
