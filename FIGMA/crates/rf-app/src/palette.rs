@@ -56,6 +56,8 @@ pub enum PanelAction {
     Library(crate::libraries::LibraryCmd),
     /// The Scripts window (wave 11).
     Script(crate::scripts_panel::ScriptCmd),
+    /// The Collaboration window (wave 13).
+    Collab(crate::collab_app::CollabCmd),
 }
 
 pub use crate::commands::{commands, Command};

@@ -174,6 +174,8 @@ pub fn commands() -> Vec<Command> {
         c("file.record_gif", "Record prototype as GIF…", "", Always, A::Io(IoCmd::RecordGif(None))),
         c("view.libraries", "Libraries…", "", Always, A::Panel(PanelAction::Library(crate::libraries::LibraryCmd::Toggle))),
         c("view.scripts", "Scripts…", "", Always, A::Panel(PanelAction::Script(crate::scripts_panel::ScriptCmd::Toggle))),
+        c("file.collaborate", "Collaborate on the local network…", "", Always, A::Panel(PanelAction::Collab(crate::collab_app::CollabCmd::Toggle))),
+        c("file.leave_session", "Leave the shared session", "", Always, A::Panel(PanelAction::Collab(crate::collab_app::CollabCmd::Leave))),
     ]
 }
 

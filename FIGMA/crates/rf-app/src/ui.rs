@@ -259,6 +259,7 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
     variables_panel::window(ui.ctx(), m.editor, &mut out);
     crate::libraries::show(ui.ctx(), m.editor, &mut out);
     crate::scripts_panel::show(ui.ctx(), m.editor, &mut out);
+    crate::collab_app::show(ui.ctx(), &mut out);
     if !ui.input(|i| i.pointer.any_down()) {
         out.push(Action::EndGesture);
     }
@@ -267,6 +268,7 @@ pub fn panels(ui: &mut Ui, m: &Model) -> FrameOut {
         let e = Rect::from_min_max(Pos2::new(e.x0 as f32, e.y0 as f32), Pos2::new(e.x1 as f32, e.y1 as f32));
         ui.painter_at(r).rect_stroke(e.expand(2.0), 2.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.5)), StrokeKind::Outside);
     }
+    crate::collab_app::paint(&ui.painter_at(r), m);
     crate::rulers::paint(&ui.painter_at(r), r, &m.marks);
     let page = m.editor.doc().get(m.editor.current_page()).map_or("", |p| p.name.as_str());
     access::canvas_node(ui, r, page, m.editor.selection().len());

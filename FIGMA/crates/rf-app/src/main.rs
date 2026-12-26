@@ -19,6 +19,7 @@ mod colour_space;
 mod contrast;
 mod effects;
 mod clip;
+mod collab_app;
 mod commands;
 mod export;
 mod files;
@@ -124,6 +125,8 @@ struct App {
     present: Option<present::Presenter>,
     /// Linked library files (wave 11), checked for changes now and then.
     libraries: libraries::Libraries,
+    /// The shared session on the local network, while there is one (wave 13).
+    collab: collab_app::Collab,
 }
 
 /// The editor on the demo document, measuring text with rf-render (for the settle pass).
@@ -164,6 +167,7 @@ impl App {
             proxy: None,
             present: None,
             libraries: libraries::Libraries::default(),
+            collab: collab_app::Collab::default(),
         }
     }
 
@@ -250,6 +254,8 @@ impl App {
     }
 
     fn install(&mut self, doc: rf_model::Document, path: Option<PathBuf>) {
+        // Another document is not the shared one.
+        self.collab_end();
         self.recovery.clear(Instant::now());
         self.props = Props::default();
         self.input.editor.replace_document(doc);
@@ -597,7 +603,11 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             mcp_server::UserEvent::Assistant => self.pump_assistant(),
             mcp_server::UserEvent::Chat => self.step_chat(),
             mcp_server::UserEvent::Access(e) => self.gui.as_mut().is_some_and(|g| g.on_access(e)),
+            // Handled in `about_to_wait`, which runs next.
+            mcp_server::UserEvent::Collab => false,
         };
+        // The assistant may have edited the document.
+        self.collab.touch();
         if changed {
             self.redraw();
         }
@@ -658,19 +668,27 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             self.redraw();
         }
         let autosave = self.auto_save();
+        let (shared, collab) = self.collab_tick();
+        if shared {
+            self.redraw();
+        }
         if self.repaint_at.is_some_and(|t| t <= Instant::now()) {
             self.repaint_at = None;
             self.redraw();
         }
         // An overdue copy still being written is looked at again shortly.
         let autosave = autosave.map(|t| t.max(Instant::now() + Duration::from_secs(1)));
-        match self.repaint_at.into_iter().chain(autosave).min() {
+        match self.repaint_at.into_iter().chain(autosave).chain(collab).min() {
             Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Input may have changed the document (pointer moves only during a drag).
+        if !matches!(event, WindowEvent::RedrawRequested | WindowEvent::CursorMoved { .. }) || self.input.gesture_active() {
+            self.collab.touch();
+        }
         let ui_repaint = match (&mut self.gui, &self.window) {
             // egui asks to repaint on every redraw: passing that on would never stop drawing.
             _ if matches!(event, WindowEvent::RedrawRequested) => false,

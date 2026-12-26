@@ -366,6 +366,12 @@ fn validate_appearance(n: &Node) -> Result<(), IoError> {
     Ok(())
 }
 
+/// The checks every load and save makes, for documents that arrive some other way (changes
+/// from other people in a shared session, `rf-collab`).
+pub fn validate_document(doc: &Document) -> Result<(), IoError> {
+    validate(doc)
+}
+
 /// Checks tree structure and numeric sanity using only the public `Document` API.
 fn validate(doc: &Document) -> Result<(), IoError> {
     let d = doc.data();

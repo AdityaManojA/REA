@@ -3361,6 +3361,7 @@ dependencies = [
  "image",
  "kurbo",
  "rf-assist",
+ "rf-collab",
  "rf-editor",
  "rf-io",
  "rf-mcp",
@@ -3389,6 +3390,19 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "rf-collab"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "kurbo",
+ "rf-editor",
+ "rf-io",
+ "rf-model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

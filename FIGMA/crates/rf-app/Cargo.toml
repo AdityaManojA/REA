@@ -19,6 +19,7 @@ kurbo.workspace = true
 vello.workspace = true
 winit.workspace = true
 rf-io = { path = "../rf-io" }
+rf-collab = { path = "../rf-collab" }
 # Assistant access: the live MCP server (off by default; see src/mcp_server.rs).
 rf-mcp-core = { path = "../rf-mcp-core" }
 rf-mcp = { path = "../rf-mcp" }
