@@ -300,7 +300,7 @@ impl Renderer {
         let instance = wgpu::Instance::new(desc);
         let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Surface(e.to_string()))?;
         let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: Some(&surface), ..Default::default() };
-        let adapter = instance.request_adapter(&options).await.map_err(|e| RenderError::Device(format!("the browser offered no WebGPU adapter ({e})")))?;
+        let adapter = instance.request_adapter(&options).await.map_err(|_| RenderError::Device("the browser offered no WebGPU adapter".into()))?;
         let wanted = wgpu::Features::CLEAR_TEXTURE;
         let desc = wgpu::DeviceDescriptor { label: Some("rf"), required_features: adapter.features() & wanted, required_limits: adapter.limits(), ..Default::default() };
         let (device, queue) = adapter.request_device(&desc).await.map_err(|e| RenderError::Device(e.to_string()))?;

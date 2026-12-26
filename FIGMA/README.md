@@ -110,7 +110,8 @@ the browser:
 - the system clipboard (copy and paste work inside the page), system fonts (only the
   bundled fonts), the screen-reader bridge, and settings kept between visits;
 - spell check works only with a dictionary you pick (its `.dic` and `.aff` together);
-- Print opens the page as a PDF in a new tab, to print from there.
+- Print opens the page as a PDF in a new tab, to print from there;
+- the browser keeps some shortcuts (Ctrl+N, Ctrl+T, Ctrl+W): use the buttons and menus.
 
 ## Controls
 
@@ -290,3 +291,6 @@ The app logs to `%LOCALAPPDATA%\rf\rf.log` (release builds have no console windo
 - Assistant panel: tested with a mock model and a local server that imitates Anthropic's API; never run against the real
   Claude API or the Windows / macOS credential stores.
 - Pixel tests ran on a software OpenGL adapter (Mesa llvmpipe), not a real GPU.
+- The browser build ran only in headless Chromium on a software Vulkan WebGPU adapter (start-up, drawing a rectangle,
+  Export PNG, Save, New and Open through the file picker, and the message without WebGPU); not in Firefox, Safari or
+  on a real GPU. The eyedropper, imports, the spelling dictionary and Print were not driven in a browser.
