@@ -225,6 +225,19 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
+/// `rf_io::write_code_export` into `folder`; in the browser, downloads the files as
+/// `<name>.zip` instead. What was written, for the user.
+pub fn write_code_export(e: &rf_io::CodeExport, folder: &Path, name: &str) -> Result<String, String> {
+    if cfg!(target_arch = "wasm32") {
+        let zip = format!("{}.zip", crate::export::safe_file_stem(name));
+        let bytes = e.to_zip().map_err(|e| e.to_string())?;
+        write(Path::new(&zip), &bytes).map_err(|e| e.to_string())?;
+        return Ok(format!("Downloaded {zip} with {} files", e.files().len()));
+    }
+    let written = rf_io::write_code_export(e, folder).map_err(|e| e.to_string())?;
+    Ok(format!("Exported {} files to {}", written.len(), folder.display()))
+}
+
 /// `rf_io::save_document`; in the browser, downloads the document under the path's name.
 pub fn save_document(doc: &Document, path: &Path) -> Result<(), rf_io::IoError> {
     #[cfg(target_arch = "wasm32")]

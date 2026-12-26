@@ -196,6 +196,7 @@ impl App {
             return;
         };
         let export = if react { rf_io::export_react } else { rf_io::export_code };
+        let name = ed.doc().get(id).map_or_else(String::new, |n| n.name.clone());
         let e = match export(ed.doc(), id, unit) {
             Ok(e) => e,
             Err(e) => return self.error_dialog(format!("Could not export code:\n\n{e}")),
@@ -204,13 +205,8 @@ impl App {
         let Some(folder) = files::pick_folder(w.as_deref(), "Export code to folder") else {
             return;
         };
-        match rf_io::write_code_export(&e, &folder) {
-            Ok(written) => {
-                let mut text = format!(
-                    "Exported {} files to {}",
-                    written.len(),
-                    folder.display()
-                );
+        match files::write_code_export(&e, &folder, &name) {
+            Ok(mut text) => {
                 if !e.notes.is_empty() {
                     text.push_str("\n\nNot exported as designed:\n");
                     text.push_str(&e.notes.join("\n"));
