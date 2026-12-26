@@ -127,9 +127,12 @@ fn layer_list(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         rows.push(row);
     }
     ui.add_space((n - next) as f32 * stride);
-    ui.data_mut(|d| match focus {
-        Some(id) => _ = d.insert_temp(layer_focus_key(), id),
-        None => _ = d.remove::<NodeId>(layer_focus_key()),
+    ui.data_mut(|d| {
+        if let Some(id) = focus {
+            d.insert_temp(layer_focus_key(), id);
+        } else {
+            d.remove::<NodeId>(layer_focus_key());
+        }
     });
     structure_panel::layer_drop(ui, doc, &rows, &rects, out);
 }

@@ -158,11 +158,11 @@ fn tab_walks_the_layers_list_past_the_rows_in_view() {
     }
     assert_eq!(focus(&ctx), Some(order[0]));
     // Each row takes three: the row, its eye, its lock.
-    for k in 1..=60 {
+    for (k, id) in order.iter().enumerate().take(61).skip(1) {
         for _ in 0..3 {
             frame(&ctx, &m, size, vec![tab(false)]);
         }
-        assert_eq!(focus(&ctx), Some(order[k]), "row {k}");
+        assert_eq!(focus(&ctx), Some(*id), "row {k}");
     }
     frame(&ctx, &m, size, vec![tab(true)]);
     frame(&ctx, &m, size, vec![]);
