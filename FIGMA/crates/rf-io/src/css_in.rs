@@ -1119,6 +1119,11 @@ pub(crate) struct Style {
     pub object_fit: String,
     pub aspect_ratio: Option<f64>,
     pub border_spacing: f64,
+    /// Table borders collapse (inherited).
+    pub border_collapse: bool,
+    /// `width` / `height` is `fit-content`, `max-content` or `min-content`: the box hugs.
+    pub fit_w: bool,
+    pub fit_h: bool,
     pub vertical_align: String,
     /// Declared properties the importer does not turn into anything, by name.
     pub unsupported: Vec<String>,
@@ -1132,7 +1137,8 @@ impl Style {
         let _ = (width, height);
         Style {
             color: BLACK,
-            family: String::new(),
+            // Browsers draw unstyled pages in their serif face.
+            family: "Source Serif 4".into(),
             font_size: 16.0,
             weight: 400,
             italic: false,
@@ -1195,6 +1201,9 @@ impl Style {
             object_fit: "fill".into(),
             aspect_ratio: None,
             border_spacing: 0.0,
+            border_collapse: false,
+            fit_w: false,
+            fit_h: false,
             vertical_align: "baseline".into(),
             unsupported: Vec::new(),
         }
@@ -1294,6 +1303,7 @@ pub(crate) fn compute(decl: &Declared, parent: &Style, root_font: f64, vw: f64, 
     s.text_shadow = parent.text_shadow.clone();
     s.customs = customs.clone();
     s.border_spacing = parent.border_spacing;
+    s.border_collapse = parent.border_collapse;
 
     // Font size first: `em` everywhere else is relative to it.
     let pu = Units { em: parent.font_size, rem: root_font, vw, vh };
@@ -1415,6 +1425,9 @@ pub(crate) fn compute(decl: &Declared, parent: &Style, root_font: f64, vw: f64, 
     if let Some(v) = get("text-shadow") {
         s.text_shadow = if keyword(&v) == "none" { String::new() } else { v };
     }
+    if let Some(v) = get("border-collapse") {
+        s.border_collapse = keyword(&v) == "collapse";
+    }
     if let Some(v) = get("border-spacing") {
         s.border_spacing = px(words(&v).first().copied().unwrap_or("0")).unwrap_or(0.0);
     }
@@ -1470,6 +1483,9 @@ pub(crate) fn compute(decl: &Declared, parent: &Style, root_font: f64, vw: f64, 
     let size = |name: &str| get(name).filter(|v| !matches!(keyword(v).as_str(), "auto" | "none" | "initial" | "inherit" | "unset" | "fit-content" | "max-content" | "min-content")).and_then(|v| len(&v));
     s.width = size("width");
     s.height = size("height");
+    let fit = |name: &str| get(name).is_some_and(|v| matches!(keyword(&v).as_str(), "fit-content" | "max-content" | "min-content") || keyword(&v).starts_with("fit-content("));
+    s.fit_w = fit("width");
+    s.fit_h = fit("height");
     s.min_w = size("min-width");
     s.max_w = size("max-width");
     s.min_h = size("min-height");
@@ -1600,17 +1616,17 @@ pub(crate) fn compute_all(dom: &Dom, sheets: &Sheets<'_>, width: f64, height: f6
     let initial = Style::initial(width, height);
     // The root's font size sets `rem`.
     let mut root_font = 16.0;
-    for i in 0..dom.nodes.len() {
-        if !matches!(dom.nodes[i].content, Content::Element { .. } | Content::Svg(_)) {
+    // Tree order: parents before children (a moved node may sit after its children).
+    let mut stack = vec![0];
+    while let Some(i) = stack.pop() {
+        stack.extend(dom.nodes[i].children.iter().rev());
+        if !dom.is_element(i) {
             continue;
         }
         let parent = dom.nodes[i].parent.and_then(|p| out[p].as_ref()).unwrap_or(&initial);
-        let decl = match &dom.nodes[i].content {
-            Content::Element { .. } => cascade(sheets, dom, i, dom.attr(i, "style")),
-            _ => Declared::new(),
-        };
+        let decl = cascade(sheets, dom, i, dom.attr(i, "style"));
         let mut st = compute(&decl, parent, root_font, width, height);
-        if matches!(dom.nodes[i].content, Content::Svg(_)) {
+        if matches!(dom.nodes[i].content, Content::Svg { .. }) && st.display == Display::Inline {
             st.display = Display::InlineBlock;
         }
         if dom.tag(i) == Some("html") {

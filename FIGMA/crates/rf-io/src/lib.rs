@@ -697,6 +697,8 @@ pub use html_out::{export_code, export_react, write_code_export, CodeExport};
 mod html_dom;
 mod css_in;
 mod react_in;
+mod html_in;
+pub use html_in::{html_files_in, import_html_into, looks_like_html, HtmlImport, HtmlSource, DEFAULT_VIEWPORT, HTML_EXTENSIONS, MAX_HTML_BYTES, MAX_VIEWPORT, MIN_VIEWPORT};
 pub use pdf_out::{export_pdf, export_pdf_page, PdfExport};
 
 #[cfg(test)]

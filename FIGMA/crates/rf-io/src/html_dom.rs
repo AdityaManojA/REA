@@ -18,8 +18,8 @@ pub(crate) enum Content {
     Document,
     Element { tag: String, attrs: Vec<(String, String)> },
     Text(String),
-    /// An inline `<svg>` element: its markup, as written.
-    Svg(String),
+    /// An inline `<svg>` element: the attributes of its start tag and its markup, as written.
+    Svg { attrs: Vec<(String, String)>, markup: String },
 }
 
 #[derive(Debug, Clone)]
@@ -49,34 +49,25 @@ impl Dom {
     pub fn tag(&self, i: usize) -> Option<&str> {
         match &self.nodes.get(i)?.content {
             Content::Element { tag, .. } => Some(tag),
+            Content::Svg { .. } => Some("svg"),
             _ => None,
         }
     }
 
     pub fn attr(&self, i: usize, name: &str) -> Option<&str> {
         match &self.nodes.get(i)?.content {
-            Content::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()),
+            Content::Element { attrs, .. } | Content::Svg { attrs, .. } => attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()),
             _ => None,
         }
     }
 
     pub fn is_element(&self, i: usize) -> bool {
-        matches!(self.nodes.get(i).map(|n| &n.content), Some(Content::Element { .. } | Content::Svg(_)))
-    }
-
-    /// The element children of `i`, in order.
-    pub fn element_children(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        self.nodes[i].children.iter().copied().filter(|c| self.is_element(*c))
+        matches!(self.nodes.get(i).map(|n| &n.content), Some(Content::Element { .. } | Content::Svg { .. }))
     }
 
     /// The first element named `tag` in document order.
     pub fn find(&self, tag: &str) -> Option<usize> {
         (0..self.nodes.len()).find(|i| self.tag(*i) == Some(tag))
-    }
-
-    /// The elements named `tag` in document order.
-    pub fn find_all<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = usize> + 'a {
-        (0..self.nodes.len()).filter(move |i| self.tag(*i) == Some(tag))
     }
 
     /// The text of `i` and everything inside it.
@@ -91,6 +82,25 @@ impl Dom {
         }
         out
     }
+}
+
+/// Makes sure the page has a `body`: content outside one (a fragment) moves into a new
+/// `body` element, under `html` when there is one. Head elements stay where they are.
+pub(crate) fn ensure_body(dom: &mut Dom) {
+    if dom.find("body").is_some() {
+        return;
+    }
+    let host = dom.find("html").unwrap_or(0);
+    let body = dom.nodes.len();
+    let kids = std::mem::take(&mut dom.nodes[host].children);
+    let head = ["head", "title", "meta", "link", "style", "script", "base"];
+    let (keep, moved): (Vec<usize>, Vec<usize>) = kids.into_iter().partition(|k| dom.tag(*k).is_some_and(|t| head.contains(&t)));
+    for k in &moved {
+        dom.nodes[*k].parent = Some(body);
+    }
+    dom.nodes.push(DomNode { content: Content::Element { tag: "body".into(), attrs: Vec::new() }, parent: Some(host), children: moved });
+    dom.nodes[host].children = keep;
+    dom.nodes[host].children.push(body);
 }
 
 /// Parses `src` as HTML, or as JSX when `jsx` (tag and attribute names keep their case,
@@ -332,9 +342,10 @@ impl<'a> Parser<'a> {
             i += gt;
         }
         let markup = rest[..end].to_string();
+        let (attrs, _, _) = attributes(rest.get(4..end).unwrap_or(""), self.jsx);
         self.at += end;
         if !self.full() {
-            self.add(Content::Svg(markup));
+            self.add(Content::Svg { attrs, markup });
         }
     }
 }
@@ -586,7 +597,7 @@ mod tests {
     #[test]
     fn keeps_inline_svg_as_markup_and_reads_jsx() {
         let d = parse("<div><svg viewBox=\"0 0 10 10\"><svg x=\"1\"/><rect width=\"5\" height=\"5\"/></svg><span>after</span></div>", false);
-        let svg = d.nodes.iter().find_map(|n| if let Content::Svg(s) = &n.content { Some(s.clone()) } else { None }).unwrap();
+        let svg = d.nodes.iter().find_map(|n| if let Content::Svg { markup, .. } = &n.content { Some(markup.clone()) } else { None }).unwrap();
         assert!(svg.starts_with("<svg viewBox") && svg.ends_with("</svg>") && svg.contains("<rect"), "{svg}");
         assert!(d.find("span").is_some_and(|s| d.nodes[s].parent == d.find("div")));
         let j = parse("<div className=\"flex w-[10px]\">{/* note */}<img className=\"a\" src=\"x.png\" />{\"text\"}<p>a &#123;b&#125;</p></div>", true);
