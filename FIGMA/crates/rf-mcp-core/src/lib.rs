@@ -1215,7 +1215,7 @@ impl Ctx<'_> {
             } else if w.is_some() || h.is_some() {
                 let b = world_bounds(s.doc(), id).unwrap_or_default();
                 let d = Vec2::new(w.map_or(0.0, |w| w - b.width()), h.map_or(0.0, |h| h - b.height()));
-                if d != Vec2::ZERO {
+                if !negligible(d) {
                     s.ed.begin_resize(Handle::BottomRight);
                     s.ed.update_drag(d);
                     s.ed.end_drag();
@@ -1233,7 +1233,7 @@ impl Ctx<'_> {
             if x.is_some() || y.is_some() {
                 let b = world_bounds(s.doc(), id).unwrap_or_default();
                 let d = Vec2::new(x.map_or(0.0, |x| x - b.x0), y.map_or(0.0, |y| y - b.y0));
-                if d != Vec2::ZERO {
+                if !negligible(d) {
                     s.ed.nudge(d);
                 }
             }
@@ -1779,3 +1779,9 @@ fn substitute(v: serde_json::Value, made: &[Option<String>]) -> ToolResult<serde
 
 #[cfg(test)]
 mod tests;
+
+/// True when `d` is only floating-point noise from recomputing bounds (which differs between
+/// CPUs, e.g. with fused multiply-add), so asking for the current position or size again is a no-op.
+fn negligible(d: Vec2) -> bool {
+    d.x.abs() < 1e-6 && d.y.abs() < 1e-6
+}
