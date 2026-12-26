@@ -108,3 +108,89 @@ fn a_row_is_never_dropped_into_itself_and_a_click_still_selects() {
     let acts = click(&ctx, &model(&ed), row_point(&ctx, 1, 0.5));
     assert_eq!(acts, [Action::Select { id: a, add: false }]);
 }
+
+/// A page of 400 rectangles: more rows than the list shows.
+fn long_list() -> (Editor, Vec<NodeId>) {
+    let mut d = Document::new(1);
+    let page = d.first_page();
+    for k in 0..400 {
+        d.insert(page, k, NewNode::new(NodeKind::RoundedRectangle, format!("r{k}"), kurbo::Size::new(10.0, 10.0))).unwrap();
+    }
+    let order = crate::layers::order(&d, page).into_iter().map(|(id, _)| id).collect();
+    (Editor::new(d), order)
+}
+
+#[test]
+fn a_long_layers_list_builds_only_the_rows_in_view_at_their_places() {
+    let (ed, _) = long_list();
+    let (ctx, m, size) = (ctx(), model(&ed), egui::vec2(W, H));
+    frame(&ctx, &m, size, vec![]);
+    let (page0, row0) = (rect_of(&ctx, "page 0").unwrap(), rect_of(&ctx, "layer 0").unwrap());
+    let stride = rect_of(&ctx, "layer 1").unwrap().top() - row0.top();
+    assert!(rect_of(&ctx, "layer 399").is_none(), "rows out of view are not built");
+    // Scrolled to the end, the last row is where the whole list would put it.
+    let region = rect_of(&ctx, "pages layers region").unwrap();
+    let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -5000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+    for _ in 0..5 {
+        frame(&ctx, &m, size, vec![Event::PointerMoved(region.center()), wheel.clone()]);
+    }
+    for _ in 0..100 {
+        frame(&ctx, &m, size, vec![]);
+    }
+    let shift = page0.top() - rect_of(&ctx, "page 0").unwrap().top();
+    let last = rect_of(&ctx, "layer 399").expect("built once in view");
+    assert!((last.top() - (row0.top() - shift + 399.0 * stride)).abs() < 0.5, "{last:?} {row0:?} {shift}");
+    assert!((region.bottom() - last.bottom()).abs() < stride, "the list ends at the region's bottom: {last:?} {region:?}");
+}
+
+#[test]
+fn tab_walks_the_layers_list_past_the_rows_in_view() {
+    let (ed, order) = long_list();
+    let (ctx, m, size) = (ctx(), model(&ed), egui::vec2(W, H));
+    let focus = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<NodeId>(egui::Id::unique("rf-layer-focus")));
+    let tab = |shift: bool| Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers { shift, ..Default::default() } };
+    frame(&ctx, &m, size, vec![]);
+    let mut tabs = 0;
+    while focus(&ctx).is_none() {
+        frame(&ctx, &m, size, vec![tab(false)]);
+        tabs += 1;
+        assert!(tabs < 500, "Tab never reached the layers list");
+    }
+    assert_eq!(focus(&ctx), Some(order[0]));
+    // Each row takes three: the row, its eye, its lock.
+    for (k, id) in order.iter().enumerate().take(61).skip(1) {
+        for _ in 0..3 {
+            frame(&ctx, &m, size, vec![tab(false)]);
+        }
+        assert_eq!(focus(&ctx), Some(*id), "row {k}");
+    }
+    frame(&ctx, &m, size, vec![tab(true)]);
+    frame(&ctx, &m, size, vec![]);
+    assert_eq!(focus(&ctx), Some(order[59]), "Shift+Tab goes back to the lock of the row before");
+}
+
+#[test]
+fn a_row_being_renamed_keeps_its_field_when_scrolled_out_of_view() {
+    let (ed, order) = long_list();
+    let (ctx, m, size) = (ctx(), model(&ed), egui::vec2(W, H));
+    frame(&ctx, &m, size, vec![]);
+    let at = rect_of(&ctx, "layer 0").unwrap().center();
+    let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    for e in [vec![Event::PointerMoved(at), press(true)], vec![press(false)], vec![press(true)], vec![press(false)], vec![], vec![]] {
+        frame(&ctx, &m, size, e);
+    }
+    assert!(ctx.egui_wants_keyboard_input(), "rename field focused");
+    let region = rect_of(&ctx, "pages layers region").unwrap();
+    let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -3000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+    let mut acts = frame(&ctx, &m, size, vec![Event::PointerMoved(region.center()), wheel]).0.actions;
+    for _ in 0..60 {
+        acts.extend(frame(&ctx, &m, size, vec![]).0.actions);
+    }
+    assert!(rect_of(&ctx, "layer 0").unwrap().bottom() < region.top(), "row 0 scrolled away");
+    assert!(ctx.egui_wants_keyboard_input(), "the field keeps the keyboard");
+    acts.extend(frame(&ctx, &m, size, vec![Event::Text("x".into())]).0.actions);
+    acts.extend(frame(&ctx, &m, size, vec![Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]).0.actions);
+    acts.extend(frame(&ctx, &m, size, vec![]).0.actions);
+    let renames: Vec<&Action> = acts.iter().filter(|a| matches!(a, Action::Rename { .. })).collect();
+    assert_eq!(renames, [&Action::Rename { id: order[0], name: "x".into() }]);
+}

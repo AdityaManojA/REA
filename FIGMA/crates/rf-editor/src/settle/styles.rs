@@ -32,12 +32,8 @@ fn touched(op: &Op) -> Option<NodeId> {
 }
 
 fn detach_edited(doc: &mut Document, ops: &[Op]) -> Vec<Op> {
-    let mut ids: Vec<NodeId> = Vec::new();
-    for id in ops.iter().filter_map(touched) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<NodeId> = ops.iter().filter_map(touched).filter(|id| seen.insert(*id)).collect();
     let mut out = Vec::new();
     for id in ids {
         let Some(n) = doc.get(id).filter(|n| !n.style_refs.is_empty()) else { continue };

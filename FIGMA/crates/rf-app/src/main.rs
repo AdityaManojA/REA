@@ -30,6 +30,8 @@ mod io_app;
 mod find;
 mod input;
 mod layers;
+#[cfg(test)]
+mod large_file_tests;
 mod libraries;
 mod mcp_server;
 mod palette;
@@ -60,7 +62,7 @@ use input::{AppCommand, Button, FileAction, Input, KeyIn, Mods};
 use kurbo::{Point, Rect, Vec2};
 use props::Props;
 use rf_editor::Editor;
-use rf_render::{build_overlay, build_page_scene, demo_document, page_background, BackendChoice, Renderer};
+use rf_render::{build_overlay, build_visible_scene, demo_document, page_background, BackendChoice, Renderer};
 use rf_scene::Viewport;
 use ui::{Action, Gui};
 use vello::Scene;
@@ -475,7 +477,9 @@ impl App {
         let physical = Viewport { pan: view.pan * self.scale, zoom: view.zoom * self.scale };
         self.scene.reset();
         let (doc, page) = (self.input.editor.doc(), self.input.editor.current_page());
-        build_page_scene(doc, page, &physical, &mut self.scene);
+        let size = window.inner_size();
+        let shown = Rect::new(0.0, 0.0, f64::from(size.width), f64::from(size.height));
+        build_visible_scene(doc, page, &physical, shown, &mut self.scene);
         // The eyedropper reads the frame as drawn, so selection marks stay out of it.
         let picking = ui::colour_picker::picking(gui.ctx());
         if !picking {

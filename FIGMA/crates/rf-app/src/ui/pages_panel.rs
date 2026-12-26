@@ -84,17 +84,62 @@ pub(super) fn side_panel(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
         ui.add_space(4.0);
         ui.separator();
         ui.label(egui::RichText::new("Layers").strong());
-        let selection = m.editor.selection();
-        let rows = rows(m.editor.doc(), m.editor.current_page());
-        let mut rects = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let resp = layer_row(ui, row, selection.contains(&row.id), out);
-            structure_panel::drag_source(ui, row.id, &resp);
-            rects.push(resp.rect);
-        }
-        structure_panel::layer_drop(ui, m.editor.doc(), &rows, &rects, out);
+        layer_list(ui, m, out);
     });
     test_rect(ui, "pages layers region", bottom.inner_rect);
+}
+
+/// The layers list. Only the rows in view are built, with the one being renamed and the one
+/// holding the keyboard and its neighbours (so Tab goes on through the list); the others are
+/// left as empty space of their height. A page of many thousands of layers then costs a
+/// frame about what a short one does.
+fn layer_list(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {
+    let doc = m.editor.doc();
+    let order = crate::layers::order(doc, m.editor.current_page());
+    let selection: std::collections::HashSet<NodeId> = m.editor.selection().iter().copied().collect();
+    let stride = ROW_H + ui.spacing().item_spacing.y;
+    let (top, clip, n) = (ui.cursor().top(), ui.clip_rect(), order.len());
+    let at = |y: f32| (((y - top) / stride).floor().max(0.0) as usize).min(n);
+    let mut drawn: Vec<usize> = (at(clip.top())..(at(clip.bottom()) + 1).min(n)).collect();
+    let index = |id: NodeId| order.iter().position(|(row, _)| *row == id);
+    let renaming = ui.data(|d| d.get_temp::<Renaming>(egui::Id::unique("rf-rename"))).map(|r| r.0);
+    drawn.extend(renaming.and_then(index));
+    // The keyboard reaches a neighbour of the row that had it in the next frame (Shift+Tab).
+    let focused = ui.data(|d| d.get_temp::<NodeId>(layer_focus_key())).filter(|_| ui.memory(|mem| mem.focused().is_some()));
+    if let Some(i) = focused.and_then(index) {
+        drawn.extend((i.saturating_sub(1)..=i + 1).filter(|k| *k < n));
+    }
+    drawn.sort_unstable();
+    drawn.dedup();
+    let (mut rows, mut rects) = (Vec::with_capacity(drawn.len()), Vec::with_capacity(drawn.len()));
+    let (mut next, mut focus) = (0, None);
+    for i in drawn {
+        let Some(row) = crate::layers::row(doc, order[i].0, order[i].1) else { continue };
+        ui.add_space((i - next) as f32 * stride);
+        next = i + 1;
+        let resp = layer_row(ui, &row, selection.contains(&row.id), out);
+        test_rect(ui, &format!("layer {i}"), resp.rect);
+        structure_panel::drag_source(ui, row.id, &resp);
+        if ui.memory(|mem| mem.focused()).is_some_and(|f| layer_row_ids(ui, row.id).contains(&f)) {
+            focus = Some(row.id);
+        }
+        rects.push(resp.rect);
+        rows.push(row);
+    }
+    ui.add_space((n - next) as f32 * stride);
+    ui.data_mut(|d| {
+        if let Some(id) = focus {
+            d.insert_temp(layer_focus_key(), id);
+        } else {
+            d.remove::<NodeId>(layer_focus_key());
+        }
+    });
+    structure_panel::layer_drop(ui, doc, &rows, &rects, out);
+}
+
+/// Memory key of the layer whose row (or its eye or lock) had the keyboard.
+fn layer_focus_key() -> egui::Id {
+    egui::Id::unique("rf-layer-focus")
 }
 
 fn properties_region(ui: &mut Ui, m: &Model, out: &mut Vec<Action>) {

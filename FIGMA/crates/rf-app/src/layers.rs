@@ -21,14 +21,26 @@ pub struct Row {
 /// Every node of page `page` (the page itself excluded), depth-first, top-most (front)
 /// first at every level.
 pub fn rows(doc: &Document, page: NodeId) -> Vec<Row> {
+    order(doc, page).into_iter().filter_map(|(id, depth)| row(doc, id, depth)).collect()
+}
+
+/// The id and depth of each of [`rows`], without building them (the list builds only the
+/// rows in view).
+pub fn order(doc: &Document, page: NodeId) -> Vec<(NodeId, usize)> {
     let mut out = Vec::new();
     let mut stack: Vec<(NodeId, usize)> = doc.children(page).iter().map(|id| (*id, 0)).collect();
     while let Some((id, depth)) = stack.pop() {
         let Some(n) = doc.get(id) else { continue };
-        out.push(Row { id, depth, kind: n.kind, name: n.name.clone(), visible: n.visible, locked: n.locked, mask: n.is_mask, link: n.link });
+        out.push((id, depth));
         stack.extend(n.children.iter().map(|c| (*c, depth + 1)));
     }
     out
+}
+
+/// The row of node `id` at `depth`.
+pub fn row(doc: &Document, id: NodeId, depth: usize) -> Option<Row> {
+    let n = doc.get(id)?;
+    Some(Row { id, depth, kind: n.kind, name: n.name.clone(), visible: n.visible, locked: n.locked, mask: n.is_mask, link: n.link })
 }
 
 /// Where a dragged row is released on another row: the line above it (in front of it), the

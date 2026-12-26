@@ -145,13 +145,90 @@ pub fn hit_test(doc: &Document, world_point: Point, tolerance: f64) -> Option<No
 /// [`hit_test`] among the layers of `page` only. The page and the root are never returned.
 pub fn hit_test_in(doc: &Document, page: NodeId, world_point: Point, tolerance: f64) -> Option<NodeId> {
     let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
-    draw_order_in(doc, page).into_iter().rev().find(|id| hits(doc, *id, world_point, tolerance))
+    let mut hit = None;
+    front_to_back(doc, page, world_point, tolerance, |id| {
+        hit = Some(id).filter(|id| hits(doc, *id, world_point, tolerance));
+        hit.is_some()
+    });
+    hit
 }
 
 /// Every layer of `page` that [`hit_test_in`] could return at `world_point`, front-most first.
 pub fn hit_all_in(doc: &Document, page: NodeId, world_point: Point, tolerance: f64) -> Vec<NodeId> {
     let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
-    draw_order_in(doc, page).into_iter().rev().filter(|id| hits(doc, *id, world_point, tolerance)).collect()
+    let mut all = Vec::new();
+    front_to_back(doc, page, world_point, tolerance, |id| {
+        if hits(doc, id, world_point, tolerance) {
+            all.push(id);
+        }
+        false
+    });
+    all
+}
+
+/// Visits the visible layers of `page` front-most first (the reverse of `draw_order_in`) that
+/// `world_point` may hit, until `visit` returns true. Left out: layers whose box, grown by
+/// their strokes' reach and `tolerance`, is far from the point (see `near`), and everything
+/// inside a clipping frame whose box is (`clipped_out` for all of it). So a large page is
+/// searched without building its draw order or each layer's outline.
+fn front_to_back(doc: &Document, page: NodeId, world_point: Point, tolerance: f64, mut visit: impl FnMut(NodeId) -> bool) {
+    enum Item {
+        /// A node and its parent's world transform: its children come first (they are in front).
+        Open(NodeId, Affine),
+        /// The node itself, after its children.
+        Visit(NodeId),
+    }
+    let base = world_transform(doc, page).unwrap_or(Affine::IDENTITY);
+    let mut stack: Vec<Item> = doc.children(page).iter().map(|c| Item::Open(*c, base)).collect();
+    while let Some(item) = stack.pop() {
+        match item {
+            Item::Open(id, parent) => {
+                let Some(n) = doc.get(id).filter(|n| n.visible) else { continue };
+                let t = parent * n.transform;
+                if near(n, t, world_point, tolerance, true) {
+                    stack.push(Item::Visit(id));
+                }
+                if !clips(n) || near(n, t, world_point, 0.0, false) {
+                    stack.extend(n.children.iter().map(|c| Item::Open(*c, t)));
+                }
+            }
+            Item::Visit(id) => {
+                if visit(id) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// False only when `world_point` is surely outside `node`'s box (world transform `t`), grown
+/// by `tolerance` and, with `strokes`, by its strokes' reach: then [`hits`] is false for it,
+/// and with no growth nothing inside it is drawn there. Half a unit is added for curves
+/// flattened beyond the box and for rounding (the exact tests compose transforms in another
+/// order); a transform that cannot be inverted leaves the answer to the exact tests.
+fn near(node: &Node, t: Affine, world_point: Point, tolerance: f64, strokes: bool) -> bool {
+    let det = t.determinant();
+    if !det.is_finite() || det.abs() < 1e-9 {
+        return true;
+    }
+    let reach = if strokes { stroke_reach(node) } else { 0.0 };
+    let m = reach + tolerance / det.abs().sqrt() + 0.5;
+    local_box(node).inflate(m, m).contains(t.inverse() * world_point)
+}
+
+/// A box in local coordinates that holds the node's outline (`local_path`): its size's box,
+/// or a vector's path bounds.
+pub fn local_box(node: &Node) -> Rect {
+    match &node.props {
+        NodeProps::Vector { path } => path.bounding_box(),
+        _ => Rect::from_origin_size(Point::ZERO, node.size),
+    }
+}
+
+/// How far beyond the outline a stroke of `node` may reach (arrowheads reach 3 widths + 6,
+/// miter spikes `miter_limit` widths); 0 without strokes.
+pub fn stroke_reach(node: &Node) -> f64 {
+    node.strokes.iter().map(|s| s.width.max(s.sides.map_or(0.0, |d| d.max())) * s.miter_limit.max(4.0) + 6.0).fold(0.0_f64, f64::max)
 }
 
 /// True when `world_point` is inside the outline of `id` where its fills are drawn (strokes
@@ -193,8 +270,7 @@ fn hits(doc: &Document, id: NodeId, world_point: Point, tolerance: f64) -> bool 
     // Distance is measured in local space; convert the world tolerance to it.
     let slack = tolerance / det.abs().sqrt();
     // Cheap reject before stroking: no stroke reaches further than this from the box.
-    // (Arrowheads reach 3 widths + 6, miter spikes `miter_limit` widths.)
-    let far = node.strokes.iter().map(|s| s.width.max(s.sides.map_or(0.0, |d| d.max())) * s.miter_limit.max(4.0) + 6.0).fold(0.0_f64, f64::max);
+    let far = stroke_reach(node);
     let near_box = path.bounding_box().inflate(far + slack, far + slack).contains(p);
     if near_box && node.strokes.iter().any(|s| stroke_contains(node, s, p, slack)) {
         return true;
@@ -513,6 +589,63 @@ mod tests {
         assert_eq!(draw_order(&d), vec![a, a1, b, b1]);
         d.get_mut(a).unwrap().visible = false;
         assert_eq!(draw_order(&d), vec![b, b1]);
+    }
+
+    #[test]
+    fn the_pruned_search_finds_what_a_full_scan_finds() {
+        let mut d = Document::new(1);
+        let page = d.first_page();
+        // A clipping artboard with a stroked child poking out of it, a rotated clipping frame
+        // inside holding an ellipse, a mask, a line and a vector drawn outside its box.
+        let mut a = NewNode::new(NodeKind::Frame, "A", kurbo::Size::new(120.0, 100.0));
+        a.transform = Affine::translate((10.0, 10.0));
+        a.strokes = vec![Stroke { paint: fill(), width: 3.0, ..Default::default() }];
+        let a = d.insert(page, 0, a).unwrap();
+        let mut out = rect("out", 60.0, 30.0);
+        out.transform = Affine::translate((90.0, 80.0));
+        out.strokes = vec![Stroke { paint: fill(), width: 6.0, ..Default::default() }];
+        d.insert(a, 0, out).unwrap();
+        let mut f = NewNode::new(NodeKind::Frame, "F", kurbo::Size::new(50.0, 40.0));
+        f.transform = Affine::translate((30.0, 20.0)) * Affine::rotate(0.4) * Affine::scale_non_uniform(1.5, 0.75);
+        f.fills.push(fill().with_style(0.5, true));
+        let f = d.insert(a, 1, f).unwrap();
+        let mut e = NewNode::new(NodeKind::Ellipse, "e", kurbo::Size::new(70.0, 30.0));
+        e.fills.push(fill());
+        e.transform = Affine::translate((-10.0, 5.0));
+        d.insert(f, 0, e).unwrap();
+        let g = d.insert(page, 1, NewNode::new(NodeKind::Group, "g", kurbo::Size::ZERO)).unwrap();
+        let mut m = rect("m", 40.0, 40.0);
+        m.transform = Affine::translate((140.0, 0.0));
+        let m = d.insert(g, 0, m).unwrap();
+        d.get_mut(m).unwrap().is_mask = true;
+        let mut under = rect("under", 80.0, 20.0);
+        under.transform = Affine::translate((130.0, 20.0));
+        d.insert(g, 1, under).unwrap();
+        let mut line = NewNode::new(NodeKind::Line, "l", kurbo::Size::new(90.0, 0.0));
+        line.transform = Affine::translate((0.0, 130.0)) * Affine::rotate(-0.3);
+        d.insert(page, 2, line).unwrap();
+        let mut v = NewNode::new(NodeKind::Vector, "v", kurbo::Size::new(10.0, 10.0));
+        let mut path = kurbo::BezPath::new();
+        path.move_to((40.0, 40.0));
+        path.curve_to((80.0, 10.0), (90.0, 70.0), (60.0, 60.0));
+        path.close_path();
+        v.props = NodeProps::Vector { path };
+        v.fills.push(fill());
+        v.transform = Affine::translate((100.0, 100.0));
+        d.insert(page, 3, v).unwrap();
+        let mut found = std::collections::BTreeSet::new();
+        for x in (-10..240).step_by(3) {
+            for y in (-10..240).step_by(3) {
+                let p = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.25);
+                for tol in [0.0, 4.0] {
+                    let full: Vec<NodeId> = draw_order_in(&d, page).into_iter().rev().filter(|id| hits(&d, *id, p, tol)).collect();
+                    assert_eq!(hit_all_in(&d, page, p, tol), full, "{p:?} {tol}");
+                    assert_eq!(hit_test_in(&d, page, p, tol), full.first().copied());
+                    found.extend(full);
+                }
+            }
+        }
+        assert_eq!(found.len(), d.len() - 3, "every layer but the group is hit somewhere");
     }
 
     /// Artboard A (0,0 200x200) > group G (two rects, one inside nested group N) and a loose

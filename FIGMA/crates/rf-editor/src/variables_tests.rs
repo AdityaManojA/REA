@@ -625,3 +625,21 @@ fn tokens_export_and_import_round_trip_a_collection() {
     assert_eq!(bg.aliases.values().copied().collect::<Vec<_>>(), [pr], "the alias lands on the other collection's variable");
     assert_eq!(bg.values[&got.modes[1].id], VarValue::Color(rgb(0.0, 0.0, 1.0)), "resolved through the alias");
 }
+
+/// A value written into many nodes that only repaints them (a colour) does not lay their
+/// auto-layout frames out again; one that resizes them (a width) does.
+#[test]
+fn a_bound_colour_lays_nothing_out_again_and_a_bound_width_does() {
+    let mut f = fx();
+    bind_all(&mut f);
+    // Auto layout switched on behind the editor's back: the next layout pass moves the children.
+    f.ed.doc.get_mut(f.frame).unwrap().layout = Some(rf_model::AutoLayout::default());
+    let moves = |ed: &Editor| ed.undo.last().unwrap().ops.iter().filter(|op| matches!(op, Op::SetGeometry { .. })).count();
+    let (bg, size, light) = (f.bg, f.size, f.light);
+    one_step(&mut f.ed, |ed| ed.set_variable_value(bg, light, VarValue::Color(rgb(0.2, 0.3, 0.4))).unwrap());
+    assert_eq!(node(&f, f.rect).fills, [Paint::Solid(rgb(0.2, 0.3, 0.4))]);
+    assert_eq!(moves(&f.ed), 0, "a colour lays nothing out");
+    one_step(&mut f.ed, |ed| ed.set_variable_value(size, light, VarValue::Number(30.0)).unwrap());
+    assert_eq!(node(&f, f.rect).size.width, 30.0);
+    assert!(moves(&f.ed) > 0, "a width lays the frame out again");
+}

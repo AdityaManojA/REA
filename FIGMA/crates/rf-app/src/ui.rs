@@ -16,7 +16,7 @@ use winit::window::Window;
 use crate::canvas::UiWants;
 use crate::files::IoCmd;
 use crate::input::{AppCommand, EditCmd, FileAction, Tool, ViewToggle};
-use crate::layers::{rows, Row};
+use crate::layers::Row;
 use crate::settings;
 use rf_model::NodeKind;
 use crate::props::{summarize, Field, PaintEdit, Summary, TextEdit, Value};
@@ -990,12 +990,14 @@ type Renaming = (NodeId, String, bool);
 /// One row of the layers list; its response (dragging it moves the layer).
 fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, ROW_H), Sense::click_and_drag());
+    let rect = ui.allocate_space(egui::vec2(width, ROW_H)).1;
+    let [row_id, eye_id, lock_id] = layer_row_ids(ui, row.id);
+    let resp = ui.interact(rect, row_id, Sense::click_and_drag());
     let lock = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(12.0, 12.0));
     let eye = lock.translate(egui::vec2(-18.0, 0.0));
     // Added after the row, so they take the clicks over it.
-    let eye_resp = ui.interact(eye.expand(3.0), ui.scope_id().with(("rf-eye", row.id)), Sense::click());
-    let lock_resp = ui.interact(lock.expand(3.0), ui.scope_id().with(("rf-lock", row.id)), Sense::click());
+    let eye_resp = ui.interact(eye.expand(3.0), eye_id, Sense::click());
+    let lock_resp = ui.interact(lock.expand(3.0), lock_id, Sense::click());
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 2.0, ACCENT.gamma_multiply(0.55));
@@ -1060,6 +1062,13 @@ fn layer_row(ui: &mut Ui, row: &Row, selected: bool, out: &mut Vec<Action>) -> e
         }
     });
     resp
+}
+
+/// The widget ids of layer `id`'s row and of its eye and lock buttons: the same wherever the
+/// list is scrolled (it builds only the rows in view).
+fn layer_row_ids(ui: &Ui, id: NodeId) -> [egui::Id; 3] {
+    let s = ui.scope_id();
+    [s.with(("rf-layer-row", id)), s.with(("rf-eye", id)), s.with(("rf-lock", id))]
 }
 
 fn paint_eye(p: &egui::Painter, r: Rect, visible: bool, dim: f32) {
