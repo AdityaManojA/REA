@@ -21,7 +21,8 @@ use crate::palette::PanelAction;
 use crate::ui::{record_rect, Action, Model};
 use crate::App;
 
-/// Edits go out at most this often while someone works.
+/// Edits go out at most this often while someone works; for large files, where working out
+/// what changed takes longer, at most a fifth of the time goes to it.
 const FLUSH_EVERY: Duration = Duration::from_millis(80);
 const WEAK: Color32 = Color32::from_rgb(150, 150, 156);
 
@@ -54,6 +55,8 @@ pub struct Collab {
     /// Something may have changed the document since the last flush.
     touched: bool,
     last_flush: Option<Instant>,
+    /// Time between flushes (see `FLUSH_EVERY`).
+    gap: Duration,
 }
 
 impl Collab {
@@ -349,12 +352,15 @@ impl App {
         let mut next = None;
         let busy = self.input.editor.is_dragging() || self.input.gesture_active();
         if let Some(p) = self.collab.me.as_mut() {
-            if self.collab.touched && p.closed().is_none() {
-                let due = self.collab.last_flush.map_or_else(Instant::now, |t| t + FLUSH_EVERY);
-                if Instant::now() >= due {
+            // A drag goes out when it ends (others see the pointer meanwhile).
+            if self.collab.touched && !busy && p.closed().is_none() {
+                let due = self.collab.last_flush.map_or_else(Instant::now, |t| t + self.collab.gap.max(FLUSH_EVERY));
+                let now = Instant::now();
+                if now >= due {
                     self.collab.touched = false;
-                    self.collab.last_flush = Some(Instant::now());
                     p.flush(self.input.editor.doc());
+                    self.collab.last_flush = Some(Instant::now());
+                    self.collab.gap = (Instant::now() - now) * 4;
                 } else {
                     next = Some(due);
                 }
