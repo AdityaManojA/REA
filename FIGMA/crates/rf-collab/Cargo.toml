@@ -1,0 +1,19 @@
+[package]
+name = "rf-collab"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Collaboration over a local network: one person hosts the open document, others join with its address and a join code"
+
+[dependencies]
+rf-model = { path = "../rf-model" }
+rf-editor = { path = "../rf-editor" }
+# Validates every change and snapshot (`validate_document`, `document_from_str`).
+rf-io = { path = "../rf-io" }
+serde.workspace = true
+serde_json = "1"
+# Join codes come from the OS random number generator (already used by rf-mcp).
+getrandom = "0.4"
+
+[dev-dependencies]
+kurbo.workspace = true
