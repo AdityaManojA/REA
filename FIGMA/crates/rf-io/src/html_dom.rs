@@ -233,7 +233,7 @@ impl<'a> Parser<'a> {
 
     fn start_tag(&mut self) {
         let rest = self.rest();
-        let name_len = rest[1..].find(|c: char| c.is_whitespace() || c == '>' || c == '/').map_or(rest.len() - 1, |e| e);
+        let name_len = rest[1..].find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(rest.len() - 1);
         let raw_name = &rest[1..1 + name_len];
         let tag = if self.jsx { raw_name.to_string() } else { raw_name.to_ascii_lowercase() };
         if tag.eq_ignore_ascii_case("svg") {

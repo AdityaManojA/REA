@@ -2115,7 +2115,7 @@ impl<'a> Builder<'a> {
             self.dom.attr(i, "srcset").and_then(|v| v.split(',').next()).and_then(|v| v.split_whitespace().next()).map(str::to_string)
         });
         let name = self.dom.attr(i, "alt").map(str::trim).filter(|a| !a.is_empty()).map(|a| a.chars().take(60).collect()).unwrap_or_else(|| {
-            src.as_deref().and_then(|p| local_path(p)).and_then(|p| p.rsplit('/').next().map(str::to_string)).filter(|p| !p.is_empty()).unwrap_or_else(|| "Image".into())
+            src.as_deref().and_then(local_path).and_then(|p| p.rsplit('/').next().map(str::to_string)).filter(|p| !p.is_empty()).unwrap_or_else(|| "Image".into())
         });
         let bytes = src.as_deref().and_then(|s| self.fetch(s));
         if let Some(b) = &bytes {
@@ -3342,8 +3342,8 @@ fn stops(parts: &[&str], len: f64, current: Color, u: Units) -> Option<Vec<(f64,
                 end += 1;
             }
             let (a, b) = (raw[start].0.unwrap_or(0.0), raw[end].0.unwrap_or(1.0));
-            for j in k..end {
-                raw[j].0 = Some(a + (b - a) * (j - start) as f64 / (end - start) as f64);
+            for (j, stop) in raw.iter_mut().enumerate().take(end).skip(k) {
+                stop.0 = Some(a + (b - a) * (j - start) as f64 / (end - start) as f64);
             }
             k = end;
         }

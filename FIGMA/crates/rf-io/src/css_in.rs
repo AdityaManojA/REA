@@ -205,7 +205,7 @@ fn calc(s: &str, u: Units) -> Option<Len> {
         }
         match acc {
             V::L(l) => Some(l),
-            V::N(n) if n == 0.0 => Some(Len::default()),
+            V::N(0.0) => Some(Len::default()),
             V::N(_) => None,
         }
     }
@@ -511,7 +511,7 @@ pub(crate) fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         "grid-column" | "grid-row" => {
             let mut parts = v.split('/');
             let start = parts.next().unwrap_or("auto").trim().to_string();
-            let end = parts.next().map(|e| e.trim().to_string()).unwrap_or_else(|| if start.starts_with("span") { "auto".into() } else { "auto".into() });
+            let end = parts.next().map(|e| e.trim().to_string()).unwrap_or_else(|| "auto".into());
             put(format!("{name}-start"), &start);
             put(format!("{name}-end"), &end);
         }
@@ -1739,7 +1739,7 @@ pub(crate) fn compute(decl: &Declared, parent: &Style, root_font: f64, vw: f64, 
 
 /// The first family of a `font-family` list; generic families become bundled ones.
 fn font_family(v: &str) -> String {
-    for f in split_top(v, ',') {
+    if let Some(f) = split_top(v, ',').first() {
         let name = f.trim().trim_matches(|c| c == '"' || c == '\'').trim();
         let generic = match name.to_ascii_lowercase().as_str() {
             "sans-serif" | "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" | "arial" | "helvetica" | "helvetica neue" | "segoe ui" => Some(""),
