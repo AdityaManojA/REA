@@ -218,7 +218,7 @@ fn near(node: &Node, t: Affine, world_point: Point, tolerance: f64, strokes: boo
 
 /// A box in local coordinates that holds the node's outline (`local_path`): its size's box,
 /// or a vector's path bounds.
-fn local_box(node: &Node) -> Rect {
+pub fn local_box(node: &Node) -> Rect {
     match &node.props {
         NodeProps::Vector { path } => path.bounding_box(),
         _ => Rect::from_origin_size(Point::ZERO, node.size),
@@ -227,7 +227,7 @@ fn local_box(node: &Node) -> Rect {
 
 /// How far beyond the outline a stroke of `node` may reach (arrowheads reach 3 widths + 6,
 /// miter spikes `miter_limit` widths); 0 without strokes.
-fn stroke_reach(node: &Node) -> f64 {
+pub fn stroke_reach(node: &Node) -> f64 {
     node.strokes.iter().map(|s| s.width.max(s.sides.map_or(0.0, |d| d.max())) * s.miter_limit.max(4.0) + 6.0).fold(0.0_f64, f64::max)
 }
 

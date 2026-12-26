@@ -181,15 +181,17 @@ fn ms(d: Duration) -> String {
     format!("{:.2} ms", d.as_secs_f64() * 1000.0)
 }
 
-/// Draws the current page at `view` into a fresh scene: the first frame (text laid out),
-/// the median of the next five, and how many paths the scene holds.
+/// Draws the current page at `view` into a fresh scene for the window, as the canvas does:
+/// the first frame (text laid out), the median of the next five, and how many paths the
+/// scene holds.
 fn frames(ed: &Editor, view: &Viewport) -> (Duration, Duration, u32) {
     let (doc, page) = (ed.doc(), ed.current_page());
+    let window = Rect::new(0.0, 0.0, f64::from(WINDOW.x), f64::from(WINDOW.y));
     let mut scene = Scene::new();
-    let (first, ()) = once(|| rf_render::build_page_scene(doc, page, view, &mut scene));
+    let (first, ()) = once(|| rf_render::build_visible_scene(doc, page, view, window, &mut scene));
     let next = median(5, || {
         scene.reset();
-        rf_render::build_page_scene(doc, page, view, &mut scene);
+        rf_render::build_visible_scene(doc, page, view, window, &mut scene);
     });
     (first, next, scene.encoding().n_paths)
 }

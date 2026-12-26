@@ -122,6 +122,17 @@ pub(crate) fn sweep() {
     });
 }
 
+/// Keeps the decoded image of `paint`, if one is cached, through the next sweep without
+/// drawing it (its layer is off-screen for now).
+pub(crate) fn keep(paint: &Paint) {
+    let Some(ip) = paint.image() else { return };
+    CACHE.with(|c| {
+        if let Some(e) = c.borrow_mut().get_mut(&(ip.image.clone(), ip.adjust.key())) {
+            e.used = true;
+        }
+    });
+}
+
 /// True when `paint` is a visible image paint (drawn if its image decodes).
 pub(crate) fn is_drawn(paint: &Paint) -> bool {
     paint.image().is_some() && paint.visible() && paint.opacity() > 0.0

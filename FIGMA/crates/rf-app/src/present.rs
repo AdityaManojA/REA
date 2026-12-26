@@ -445,7 +445,9 @@ impl crate::App {
         };
         self.scene.reset();
         let shown = p.display();
-        rf_render::build_page_scene(&shown.doc, shown.page, &physical, &mut self.scene);
+        let size = window.inner_size();
+        let screen = Rect::new(0.0, 0.0, f64::from(size.width), f64::from(size.height));
+        rf_render::build_visible_scene(&shown.doc, shown.page, &physical, screen, &mut self.scene);
         let bg = p.background();
         let bg = vello::peniko::Color::new([bg.r, bg.g, bg.b, bg.a]);
         let drawn = renderer.render_with(&self.scene, bg, |t| {
