@@ -295,7 +295,7 @@ impl<'a> Device<'a> for PageDevice<'_, '_> {
                 }
                 let alpha = alpha.filter(|a| a.width == width && a.height == height);
                 let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
-                for (i, p) in rgb.chunks_exact(3).enumerate() {
+                for (i, p) in rgb.as_chunks::<3>().0.iter().enumerate() {
                     rgba.extend_from_slice(p);
                     rgba.push(alpha.as_ref().and_then(|a| a.data.get(i).copied()).unwrap_or(255));
                 }

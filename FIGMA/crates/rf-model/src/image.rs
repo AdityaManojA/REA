@@ -312,7 +312,7 @@ impl ImageAdjust {
         let sat = 1.0 + self.saturation;
         let (t, tint) = (self.temperature * 0.2, self.tint * 0.2);
         let channel_gain = [1.0 + t, 1.0 - tint, 1.0 - t];
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             let mut c = [px[0], px[1], px[2]].map(|v| f64::from(v) / 255.0 * gain);
             c = c.map(|v| (v - 0.5) * contrast + 0.5);
             let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];

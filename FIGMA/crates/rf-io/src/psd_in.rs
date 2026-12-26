@@ -119,7 +119,7 @@ fn record(r: &mut Reader) -> Result<Layer, IoError> {
             b"luni" => {
                 let n = data.u32()? as usize;
                 let units = data.take(n.saturating_mul(2))?;
-                let units: Vec<u16> = units.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                let units: Vec<u16> = units.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
                 layer.name = String::from_utf16_lossy(&units).trim_end_matches('\0').to_string();
             }
             b"lsct" => layer.section = data.u32()?,
