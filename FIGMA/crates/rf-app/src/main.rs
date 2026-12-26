@@ -914,6 +914,14 @@ mod tests {
     use winit::dpi::PhysicalPosition;
 
     #[test]
+    fn control_is_rfs_ctrl_and_on_macos_command_is_too() {
+        assert!(command_key(ModifiersState::CONTROL));
+        assert!(command_key(ModifiersState::CONTROL | ModifiersState::SHIFT));
+        assert_eq!(command_key(ModifiersState::SUPER), cfg!(target_os = "macos"));
+        assert!(!command_key(ModifiersState::ALT | ModifiersState::SHIFT));
+    }
+
+    #[test]
     fn the_editor_measures_text_with_rf_render_also_after_opening_a_file() {
         let mut app = App::new(BackendChoice::Auto);
         let p = rf_model::TextProps::new("Hello", 20.0);
