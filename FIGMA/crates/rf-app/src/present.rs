@@ -334,14 +334,14 @@ impl crate::App {
         true
     }
 
-    /// Ctrl+Alt+Enter, outside the presenter.
+    /// Ctrl+Alt+Enter (macOS: Command works as Ctrl), outside the presenter.
     pub(crate) fn is_present_key(&self, e: &winit::event::KeyEvent) -> bool {
         use winit::keyboard::{Key, NamedKey};
         self.present.is_none()
             && e.state == winit::event::ElementState::Pressed
             && !e.repeat
             && e.logical_key == Key::Named(NamedKey::Enter)
-            && self.modifiers.control_key()
+            && crate::command_key(self.modifiers)
             && self.modifiers.alt_key()
     }
 

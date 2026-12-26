@@ -77,13 +77,36 @@ Crates: `rf-model` (document), `rf-scene` (transforms, hit-testing, viewport), `
 (selection, drags, commands, undo), `rf-render` (document and overlay to vello, GPU),
 `rf-io` (`.rf` files, PNG/JPG encoding, SVG import and export), `rf-app` (the `rf` window, input, UI, file dialogs).
 
-## Build and run on Windows 11
+## Build and run
+
+On Windows 11:
 
 1. `winget install Rustlang.Rustup`
 2. Install "Microsoft C++ Build Tools" (free). Needed because the GNU toolchain
    produced a crashing binary on Windows.
 3. `cargo run -p rf-app --release` (add `-- --backend dx12|vulkan|gl` if the window
    stays blank) — or just double-click `build-and-run.cmd`.
+
+On Linux (Debian and Ubuntu package names; other distributions have the same libraries):
+
+1. Install Rust from [rustup.rs](https://rustup.rs), then
+   `sudo apt install build-essential pkg-config libfontconfig1-dev`.
+2. `cargo run -p rf-app --release` (add `-- --backend gl|vulkan` if the window stays blank).
+   rf needs Vulkan or OpenGL drivers; its dialogs need `zenity` and the desktop's file chooser.
+3. Packages: `cargo build -p rf-app --release`, then `installer/package-linux.sh` writes a
+   tarball to `dist/`, plus an AppImage when [appimagetool](https://github.com/AppImage/appimagetool/releases)
+   is installed and a `.deb` when cargo-deb is (`cargo install cargo-deb`). Log: `~/.cache/rf/rf.log`.
+
+On macOS 11 or later:
+
+1. `xcode-select --install` (Apple's free command line tools), then Rust from [rustup.rs](https://rustup.rs).
+2. `cargo run -p rf-app --release`. In the shortcuts below Ctrl can be Cmd, and Alt is Option.
+3. App: `cargo build -p rf-app --release`, then `installer/package-macos.sh target/release/rf`
+   writes `rf.app` in a disk image to `dist/`, signed ad hoc (see the script for a Developer ID
+   and notarization). Log: `~/Library/Caches/rf/rf.log`.
+
+A `v*` tag builds the Windows, Linux (x86_64) and macOS (universal) packages on GitHub and
+publishes them in one release (`.github/workflows/release.yml`).
 
 ## Controls
 

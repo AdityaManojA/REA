@@ -66,7 +66,7 @@ use ui::{Action, Gui};
 use vello::Scene;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Icon, Window, WindowId};
@@ -178,7 +178,7 @@ impl App {
     }
 
     fn mods(&self) -> Mods {
-        Mods { shift: self.modifiers.shift_key(), ctrl: self.modifiers.control_key(), alt: self.modifiers.alt_key() }
+        Mods { shift: self.modifiers.shift_key(), ctrl: command_key(self.modifiers), alt: self.modifiers.alt_key() }
     }
 
     /// The window as a dialog parent. Every dialog goes through here so `after_dialogs` knows.
@@ -545,6 +545,27 @@ fn scroll_delta(delta: MouseScrollDelta, scale: f64, shift: bool) -> Vec2 {
     }
 }
 
+/// rf's Ctrl: the Control key, and on macOS Command too (where Mac shortcuts are).
+fn command_key(m: ModifiersState) -> bool {
+    m.control_key() || (cfg!(target_os = "macos") && m.super_key())
+}
+
+/// The key a shortcut reads. macOS: Option changes what a letter types (Option+A is "å"), so
+/// with Option held a letter is read as itself (winit already does so with Control or Command).
+#[cfg(target_os = "macos")]
+fn shortcut_key(event: &KeyEvent, alt: bool) -> Key {
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+    match event.key_without_modifiers() {
+        Key::Character(c) if alt && c.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => Key::Character(c),
+        _ => event.logical_key.clone(),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn shortcut_key(event: &KeyEvent, _alt: bool) -> Key {
+    event.logical_key.clone()
+}
+
 /// Maps a winit key to the input state machine's key, if it is one we use.
 fn key_in(key: &Key) -> Option<KeyIn> {
     Some(match key {
@@ -588,6 +609,10 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
             .with_inner_size(LogicalSize::new(1200.0, 800.0))
             // Shown once screen-reader support is connected (AccessKit needs that order).
             .with_visible(false);
+        // Linux: the app id that names rf.desktop, so desktops on Wayland (which ignore the
+        // window icon) show rf's icon and name for the window. X11 gets the same class.
+        #[cfg(target_os = "linux")]
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "rf", "rf");
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("could not create a window: {e}")),
@@ -612,6 +637,15 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
         window.request_redraw();
         self.window = Some(window);
         self.offer_recovery();
+    }
+
+    /// The system ends rf without a close request (macOS: Quit in the app menu, or logging
+    /// out) when rf itself did not ask to exit: unsaved work is kept as a recovery copy, which
+    /// the next start offers to restore.
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        if !event_loop.exiting() {
+            self.keep_recovery_copy();
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -703,7 +737,7 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                     }
                     false
                 } else {
-                    match key_in(&event.logical_key) {
+                    match key_in(&shortcut_key(&event, self.modifiers.alt_key())) {
                         Some(k) if pressed && !self.route(Routed::Key(k, self.mods())) => false,
                         // App commands of the registry (dialogs, panels, clipboard, zoom);
                         // one press opens one dialog. Canvas commands go to the canvas.
@@ -749,9 +783,9 @@ impl ApplicationHandler<mcp_server::UserEvent> for App {
                 self.input.pointer_move(p)
             }
             WindowEvent::MouseWheel { delta, .. } if self.route(Routed::Wheel) => {
-                let shift = self.modifiers.shift_key() && !self.modifiers.control_key();
-                let d = scroll_delta(delta, self.scale, shift);
-                self.input.wheel(d, self.modifiers.control_key())
+                let ctrl = command_key(self.modifiers);
+                let d = scroll_delta(delta, self.scale, self.modifiers.shift_key() && !ctrl);
+                self.input.wheel(d, ctrl)
             }
             WindowEvent::PinchGesture { delta, .. } if self.route(Routed::Wheel) => self.input.pinch(delta),
             WindowEvent::DroppedFile(_) if self.input.inspect => {
@@ -814,7 +848,7 @@ fn main() -> ExitCode {
                 rlog!("rf: {msg}");
             }
             rlog!("{USAGE}");
-            if logging::WINDOWED {
+            if logging::windowed() {
                 logging::show_dialog(&format!("{}{USAGE}", if msg.is_empty() { String::new() } else { format!("{msg}\n\n") }));
             }
             return if msg.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) };
@@ -843,7 +877,7 @@ fn main() -> ExitCode {
                 // Not fatal: the editor starts with its default document.
                 let text = format!("Could not open {}:\n\n{e}", path.display());
                 rlog!("rf: error: {}", text.replace('\n', " "));
-                if logging::WINDOWED {
+                if logging::windowed() {
                     logging::show_dialog(&text);
                 }
             }

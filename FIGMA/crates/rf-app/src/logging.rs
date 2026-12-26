@@ -1,10 +1,11 @@
-//! A tiny file logger. Release builds on Windows have no console, so stderr goes nowhere:
-//! everything worth knowing after a crash is also appended to `rf.log`
+//! A tiny file logger. Release builds on Windows have no console, and an app started from the
+//! macOS Finder or a Linux desktop has nowhere visible for stderr either: everything worth
+//! knowing after a crash is also appended to `rf.log`
 //! (`%LOCALAPPDATA%\rf\rf.log` on Windows, the platform cache folder elsewhere).
 //! Use `rlog!` like `eprintln!`; it prints to stderr as well.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,8 +13,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// A log larger than this is started afresh at startup.
 const MAX_LOG_BYTES: u64 = 1_000_000;
 
-/// True in release builds on Windows, which have no console: errors must be shown in a dialog.
-pub const WINDOWED: bool = cfg!(all(windows, not(debug_assertions)));
+/// True when errors must be shown in a dialog because nobody sees stderr: release builds on
+/// Windows (no console), and elsewhere release builds whose stderr is not a terminal (started
+/// from the Finder, a desktop menu or an AppImage).
+pub fn windowed() -> bool {
+    cfg!(not(debug_assertions)) && (cfg!(windows) || !std::io::stderr().is_terminal())
+}
 
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
 
@@ -102,13 +107,15 @@ pub fn show_dialog(text: &str) {
 /// Logs an error and, in a build without a console, shows it in a dialog too.
 pub fn fatal(text: &str) {
     rlog!("rf: error: {text}");
-    if WINDOWED {
+    if windowed() {
         let at = log_path().map_or_else(String::new, |p| format!("\n\nDetails: {}", p.display()));
         show_dialog(&format!("{text}{at}"));
     }
 }
 
-/// Logs panics (message and location) and, without a console, shows them in a dialog.
+/// Logs panics (message and location) and, without a console, shows the main thread's in a
+/// dialog (a worker thread's panic does not end rf, and on macOS a dialog from another thread
+/// would wait for the main thread).
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let msg = info
@@ -119,7 +126,7 @@ pub fn install_panic_hook() {
             .unwrap_or_else(|| "unknown panic".to_string());
         let at = info.location().map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
         rlog!("rf: panic: {msg}{at}");
-        if WINDOWED {
+        if windowed() && std::thread::current().name() == Some("main") {
             let log = log_path().map_or_else(String::new, |p| format!("\n\nDetails: {}", p.display()));
             show_dialog(&format!("rf crashed: {msg}{at}{log}"));
         }
