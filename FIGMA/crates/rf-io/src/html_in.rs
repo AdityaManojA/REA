@@ -1084,14 +1084,15 @@ impl<'a> Builder<'a> {
             h = Side { mode: SizeMode::Hug, len: natural.height, later: false, min: None, max: None };
         }
         // Text too long for its line wraps: it fills (or takes) the width it has.
-        if w.mode == SizeMode::Hug && natural.width > room + 0.5 && s.white_space.wraps() {
+        let too_long = natural.width > room + 0.5 && s.white_space.wraps();
+        if w.mode == SizeMode::Hug && too_long {
             w = if matches!(ctx.flow, Flow::Block | Flow::Flex { .. } | Flow::Grid) && ctx.definite_w {
                 Side { mode: SizeMode::Fill, len: room, later: false, min: w.min, max: w.max }
             } else {
                 Side { mode: SizeMode::Fixed, len: room, later: false, min: None, max: None }
             };
         }
-        let hug_w = w.mode == SizeMode::Hug || (w.later && w.mode == SizeMode::Fill);
+        let hug_w = w.mode == SizeMode::Hug || (w.later && w.mode == SizeMode::Fill && !too_long);
         props.auto_resize = if hug_w {
             TextAutoResize::WidthAndHeight
         } else if h.mode == SizeMode::Fixed && !h.later {
@@ -1735,7 +1736,8 @@ impl<'a> Builder<'a> {
         let trail = items[n - 1].margin[after];
         let space_between = justify == MainAlign::SpaceBetween;
         let fixed: Vec<f64> = dists.iter().flatten().copied().collect();
-        let (gap, spacers) = if space_between {
+        let (gap, spacers) = if space_between || dists.is_empty() {
+            // (A lone item keeps the declared gap for the ones added later.)
             (css_gap, vec![None; dists.len()])
         } else if dists.iter().all(Option::is_some) {
             spacing(&fixed)
@@ -2474,7 +2476,13 @@ impl<'a> Builder<'a> {
         let m: rf_editor::TextMeasure = Arc::new(|p: &TextProps, w: Option<f64>| measure(p, w));
         rf_editor::lay_out_tree(self.doc, Some(&m), root);
         // Second pass: sides that fill their (hugging) parent.
-        for (id, horizontal) in std::mem::take(&mut self.fill_later) {
+        let later = std::mem::take(&mut self.fill_later);
+        for &(id, horizontal) in &later {
+            // A lone one-line text in a box that hugs it (a button's label) looks the same
+            // hugging, and then grows with its words.
+            if horizontal && self.lone_text(id, &later) {
+                continue;
+            }
             if let Some(n) = self.doc.get_mut(id) {
                 if horizontal {
                     n.item.size_h = SizeMode::Fill;
@@ -2506,6 +2514,21 @@ impl<'a> Builder<'a> {
             }
         }
         Ok(self.unwrap_page(root))
+    }
+
+    /// Whether `id` is a one-line text alone in a vertical layout that hugs its width and
+    /// keeps hugging (`later`: the sides still to fill).
+    fn lone_text(&self, id: NodeId, later: &[(NodeId, bool)]) -> bool {
+        let Some(n) = self.doc.get(id) else { return false };
+        let NodeProps::Text(p) = &n.props else { return false };
+        let Some((pid, parent)) = n.parent.and_then(|p| Some((p, self.doc.get(p)?))) else { return false };
+        p.auto_resize == TextAutoResize::WidthAndHeight
+            && parent.item.size_h == SizeMode::Hug
+            && parent.item.min_w.is_none()
+            && parent.item.max_w.is_none()
+            && !later.contains(&(pid, true))
+            && parent.layout.as_ref().is_some_and(|l| l.direction == LayoutDirection::Vertical)
+            && parent.children.iter().all(|c| *c == id || self.doc.get(*c).is_some_and(|c| c.item.absolute))
     }
 
     /// A page whose body holds one fixed-width box and paints nothing of its own imports as

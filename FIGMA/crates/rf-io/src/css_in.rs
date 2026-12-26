@@ -650,6 +650,8 @@ type Customs = Rc<BTreeMap<String, String>>;
 pub(crate) struct Sheets<'a> {
     ua: StyleSheet<'static>,
     author: StyleSheet<'a>,
+    /// The author's declared values (`AuthorCss::values`).
+    values: &'a [String],
     /// Selectors `simplecss` could not read (pseudo-elements, `:nth-child` …), skipped.
     pub skipped_selectors: usize,
 }
@@ -866,19 +868,128 @@ fn count_selectors(css: &str) -> usize {
 }
 
 /// The author's CSS as `Sheets::new` takes it: `:root` written as `html` (simplecss has no
-/// `:root`).
-pub(crate) fn author_css(flat: &str) -> String {
-    protect_custom(&flat.replace(":root", "html"))
+/// `:root`), comments removed, and every declaration's value kept aside in `values` with a
+/// placeholder in the text: `simplecss` reads a value as simple terms, so it cuts `20px/1.5`,
+/// `1 / span 2` and nested functions such as `linear-gradient(red, rgba(0,0,0,0))` short,
+/// and it reads no `--name` property (custom properties get `CUSTOM` names).
+pub(crate) struct AuthorCss {
+    text: String,
+    values: Vec<String>,
+}
+
+pub(crate) fn author_css(flat: &str) -> AuthorCss {
+    let css = strip_comments(&flat.replace(":root", "html"));
+    let mut text = String::with_capacity(css.len());
+    let mut values = Vec::new();
+    let mut rest = css.as_str();
+    while let Some(open) = rest.find('{') {
+        text.push_str(&rest[..=open]);
+        rest = &rest[open + 1..];
+        let close = block_close(rest);
+        for (name, value, important) in declarations(&rest[..close]) {
+            let name = match name.strip_prefix("--") {
+                Some(custom) => format!("{CUSTOM}{custom}"),
+                None => name,
+            };
+            text.push_str(&format!("{name}:{VALUE}{}{};", values.len(), if important { " !important" } else { "" }));
+            values.push(value);
+        }
+        text.push('}');
+        rest = rest.get(close + 1..).unwrap_or("");
+    }
+    text.push_str(rest);
+    AuthorCss { text, values }
+}
+
+/// Placeholder values in `AuthorCss::text`: this prefix and an index into `values`.
+const VALUE: &str = "rfval-";
+
+/// `simplecss` reads no `--name` property: custom properties are renamed to this prefix
+/// before parsing, and back after.
+const CUSTOM: &str = "-rfvar-";
+
+/// `css` without `/* … */` comments (quoted text kept).
+fn strip_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut quote = None;
+    let mut chars = css.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '/' && css[i + 1..].starts_with('*') => {
+                let end = css[i + 2..].find("*/").map_or(css.len(), |e| i + 2 + e + 2);
+                while chars.peek().is_some_and(|(j, _)| *j < end) {
+                    chars.next();
+                }
+                out.push(' ');
+                continue;
+            }
+            None => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Where the declaration block that `s` starts inside ends: its `}` (quotes and brackets
+/// skipped), or the end.
+fn block_close(s: &str) -> usize {
+    let (mut depth, mut quote) = (0i32, None);
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth = (depth - 1).max(0),
+            (None, '}') if depth == 0 => return i,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// The declarations of a block or a `style` attribute (`name: value; …`) as (name, value,
+/// important); names in lower case except custom properties. Declarations with no name or
+/// value are dropped.
+pub(crate) fn declarations(block: &str) -> Vec<(String, String, bool)> {
+    let mut out = Vec::new();
+    for d in split_top(block, ';') {
+        let Some((name, value)) = d.split_once(':') else { continue };
+        let name = name.trim();
+        let mut value = value.trim();
+        let mut important = false;
+        if let Some(bang) = value.rfind('!') {
+            if value[bang + 1..].trim().eq_ignore_ascii_case("important") {
+                important = true;
+                value = value[..bang].trim_end();
+            }
+        }
+        let ok = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+        if !ok || value.is_empty() {
+            continue;
+        }
+        let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
+        out.push((name, value.to_string(), important));
+    }
+    out
 }
 
 impl<'a> Sheets<'a> {
     /// Parses the default sheet and the author's CSS (flattened, see `author_css`).
-    pub fn new(author_css: &'a str) -> Sheets<'a> {
-        let total = count_selectors(author_css);
-        let author = StyleSheet::parse(author_css);
+    pub fn new(author: &'a AuthorCss) -> Sheets<'a> {
+        let total = count_selectors(&author.text);
+        let parsed = StyleSheet::parse(&author.text);
         let ua = StyleSheet::parse(UA_CSS);
-        let skipped_selectors = total.saturating_sub(author.rules.len());
-        Sheets { ua, author, skipped_selectors }
+        let skipped_selectors = total.saturating_sub(parsed.rules.len());
+        Sheets { ua, author: parsed, values: &author.values, skipped_selectors }
+    }
+
+    /// A declared value as written (placeholders looked up).
+    fn value<'v>(&'v self, v: &'v str) -> &'v str {
+        v.strip_prefix(VALUE).and_then(|k| k.parse::<usize>().ok()).and_then(|k| self.values.get(k)).map_or(v, String::as_str)
     }
 }
 
@@ -940,6 +1051,7 @@ pub(crate) fn cascade(sheets: &Sheets<'_>, dom: &Dom, i: usize, inline: Option<&
     let mut set = |name: &str, value: &str| {
         let name = match name.strip_prefix(CUSTOM) {
             Some(rest) => format!("--{rest}"),
+            None if name.starts_with("--") => name.to_string(),
             None => name.to_ascii_lowercase(),
         };
         out.push((name, value.to_string()));
@@ -950,52 +1062,17 @@ pub(crate) fn cascade(sheets: &Sheets<'_>, dom: &Dom, i: usize, inline: Option<&
         }
     }
     let author: Vec<&simplecss::Rule> = sheets.author.rules.iter().filter(|r| r.selector.matches(&el)).collect();
-    let inline_css = inline.map(protect_custom);
-    let inline: Vec<simplecss::Declaration> = inline_css.as_deref().map(|s| simplecss::DeclarationTokenizer::from(s).collect()).unwrap_or_default();
+    let inline = inline.map(declarations).unwrap_or_default();
     for important in [false, true] {
         for r in &author {
             for d in r.declarations.iter().filter(|d| d.important == important) {
-                set(d.name, d.value);
+                set(d.name, sheets.value(d.value));
             }
         }
-        for d in inline.iter().filter(|d| d.important == important) {
-            set(d.name, d.value);
+        for (name, value, _) in inline.iter().filter(|d| d.2 == important) {
+            set(name, value);
         }
     }
-    out
-}
-
-/// `simplecss` reads no `--name` property: custom properties are renamed to this prefix
-/// before parsing, and back after.
-const CUSTOM: &str = "-rfvar-";
-
-/// `css` with custom property declarations (`--name:`) renamed to `CUSTOM` names.
-pub(crate) fn protect_custom(css: &str) -> String {
-    let b = css.as_bytes();
-    let mut out = String::with_capacity(css.len() + 16);
-    let mut last = 0;
-    let mut prev = b'{';
-    let mut i = 0;
-    while i + 1 < b.len() {
-        let c = b[i];
-        if c == b'-' && b[i + 1] == b'-' && matches!(prev, b'{' | b';') {
-            // A declaration name: `--name` then `:`.
-            let name_end = css[i + 2..].find(|ch: char| !(ch.is_alphanumeric() || ch == '-' || ch == '_')).map_or(css.len(), |e| i + 2 + e);
-            if css[name_end..].trim_start().starts_with(':') {
-                out.push_str(&css[last..i]);
-                out.push_str(CUSTOM);
-                last = i + 2;
-                i = name_end;
-                prev = b'a';
-                continue;
-            }
-        }
-        if !c.is_ascii_whitespace() {
-            prev = c;
-        }
-        i += 1;
-    }
-    out.push_str(&css[last..]);
     out
 }
 
@@ -1768,6 +1845,12 @@ mod tests {
         let f = m("font", "italic bold 12px/1.5 \"Open Sans\", sans-serif");
         assert_eq!((f["font-style"].as_str(), f["font-weight"].as_str(), f["font-size"].as_str(), f["line-height"].as_str()), ("italic", "bold", "12px", "1.5"));
         assert_eq!(f["font-family"], "\"Open Sans\", sans-serif");
+        let d = declarations("A: b; grid-column: 1 / span 2; background: linear-gradient(red, rgba(0,0,0,0)) ! important; --My-X: 1; bad; : x; y:");
+        let d: Vec<(&str, &str, bool)> = d.iter().map(|(n, v, i)| (n.as_str(), v.as_str(), *i)).collect();
+        assert_eq!(d, [("a", "b", false), ("grid-column", "1 / span 2", false), ("background", "linear-gradient(red, rgba(0,0,0,0))", true), ("--My-X", "1", false)]);
+        let a = author_css("a { font: 12px/1.5 x } /* } */ b{c:d(e(f));}");
+        assert_eq!(a.values, ["12px/1.5 x", "d(e(f))"]);
+        assert_eq!(a.text, "a {font:rfval-0;}   b{c:rfval-1;}");
         let fl = m("flex", "1");
         assert_eq!((fl["flex-grow"].as_str(), fl["flex-basis"].as_str()), ("1", "0%"));
         let g = m("grid-column", "1 / span 2");

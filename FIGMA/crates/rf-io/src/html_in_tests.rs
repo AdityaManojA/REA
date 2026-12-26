@@ -1,8 +1,8 @@
 use super::*;
-use kurbo::{Affine, Size};
+use kurbo::Size;
 use rf_model::{
-    AutoLayout, Color, CrossAlign, Document, Effect, LayoutDirection, MainAlign, NewNode, NodeId, NodeKind, NodeProps, Paint, SizeMode,
-    TextAutoResize, TextProps, Track,
+    AutoLayout, Color, Constraint, CrossAlign, Document, Effect, LayoutDirection, MainAlign, NewNode, NodeId, NodeKind, NodeProps, Paint,
+    SizeMode, TextAlign, TextAutoResize, TextCase, TextProps, Track,
 };
 
 fn no_files(_: &str) -> Option<Vec<u8>> {
@@ -123,10 +123,260 @@ const LANDING: &str = r##"<!DOCTYPE html>
 </body></html>"##;
 
 #[test]
-fn landing_page_debug_dump() {
+fn a_landing_page_imports_as_auto_layout() {
     let (doc, r) = import(LANDING);
-    eprintln!("{}", dump(&doc, r.frame));
-    eprintln!("{:?}", r.unsupported);
+    let root = r.frame;
+    let ctx = dump(&doc, root);
+    assert!(r.unsupported.is_empty(), "{:?}", r.unsupported);
+    let page = doc.get(root).unwrap();
+    assert_eq!((page.name.as_str(), page.size.width), ("Landing", 800.0), "{ctx}");
+    assert_eq!((page.item.size_h, page.item.size_v), (SizeMode::Fixed, SizeMode::Hug));
+    assert_eq!(layout(&doc, root).direction, LayoutDirection::Vertical);
+    assert_eq!(page.children.len(), 3, "{ctx}");
+
+    // Flexbox: a row, space between, centred, padding from a custom property.
+    let nav = find(&doc, root, "nav");
+    let l = layout(&doc, nav);
+    assert_eq!((l.direction, l.main_align, l.cross_align), (LayoutDirection::Horizontal, MainAlign::SpaceBetween, CrossAlign::Center));
+    assert_eq!(l.padding, [24.0, 16.0, 24.0, 17.0], "the bottom border is inside: {ctx}");
+    let n = doc.get(nav).unwrap();
+    assert_eq!(n.item.size_h, SizeMode::Fill);
+    let stroke = &n.strokes[0];
+    assert_eq!(stroke.width, 1.0);
+    let sides = stroke.sides.expect("only the bottom border");
+    assert_eq!((sides.top, sides.right, sides.bottom, sides.left), (0.0, 0.0, 1.0, 0.0));
+    let links = find(&doc, root, "links");
+    assert_eq!(layout(&doc, links).gap, 20.0);
+    let texts: Vec<_> = doc.children(links).iter().map(|c| text(&doc, *c).content.clone()).collect();
+    assert_eq!(texts, ["Docs", "Pricing", "Blog"]);
+    for c in doc.children(links) {
+        assert_eq!(text(&doc, *c).auto_resize, TextAutoResize::WidthAndHeight);
+        assert_eq!(text(&doc, *c).font_size, 14.0);
+        assert_eq!(text(&doc, *c).family, "Inter");
+    }
+
+    // Block flow: a centred column with margins as spacers, mixed text styles.
+    let hero = find(&doc, root, "hero");
+    let l = layout(&doc, hero);
+    assert_eq!((l.direction, l.cross_align, l.padding), (LayoutDirection::Vertical, CrossAlign::Center, [24.0, 64.0, 24.0, 64.0]));
+    assert!(matches!(doc.get(hero).unwrap().fills.as_slice(), [Paint::LinearGradient(_)]), "{:?}", doc.get(hero).unwrap().fills);
+    let h1 = find(&doc, root, "Design in code, edit in rf");
+    let t = text(&doc, h1);
+    assert_eq!((t.font_size, t.weight, t.align), (48.0, 700, TextAlign::Center));
+    assert!(t.runs.iter().any(|run| run.style.italic == Some(true) && &t.content[run.start..run.end] == "edit"), "{:?}", t.runs);
+    let lead = find(&doc, root, "Import a page and keep its auto layout.");
+    let t = text(&doc, lead);
+    assert!(t.runs.iter().any(|run| run.style.weight == Some(700) && &t.content[run.start..run.end] == "auto layout"), "{:?}", t.runs);
+    assert_eq!(doc.get(lead).unwrap().item.max_w, Some(560.0));
+    assert!(near(size(&doc, lead).0, 560.0) && near(at(&doc, root, lead).0, 120.0), "{ctx}");
+    let spacers: Vec<f64> = doc.children(hero).iter().filter(|c| doc.get(**c).unwrap().name == "Spacer").map(|c| size(&doc, *c).1).collect();
+    assert_eq!(spacers, [16.0, 24.0], "{ctx}");
+
+    // An inline block: a hugging button whose label hugs its words.
+    let btn = find(&doc, root, "btn");
+    let n = doc.get(btn).unwrap();
+    assert_eq!((n.item.size_h, n.item.size_v), (SizeMode::Hug, SizeMode::Hug));
+    assert_eq!(n.props, NodeProps::RoundedRect { radii: [8.0; 4] });
+    assert_eq!(n.fills, vec![Paint::Solid(Color { r: 0x33 as f32 / 255.0, g: 0x55 as f32 / 255.0, b: 1.0, a: 1.0 })]);
+    assert_eq!(layout(&doc, btn).padding, [20.0, 12.0, 20.0, 12.0]);
+    let label = doc.children(btn)[0];
+    assert_eq!((text(&doc, label).auto_resize, text(&doc, label).weight), (TextAutoResize::WidthAndHeight, 600), "{ctx}");
+    assert!(near(size(&doc, btn).0, size(&doc, label).0 + 40.0));
+    assert!(near(at(&doc, root, btn).0 + size(&doc, btn).0 / 2.0, 400.0), "centred: {ctx}");
+
+    // Grid: three equal columns (the narrow-screen @media rule does not apply at 800 px).
+    let cards = find(&doc, root, "cards");
+    let l = layout(&doc, cards);
+    assert_eq!((l.direction, l.gap, l.cross_gap), (LayoutDirection::Grid, 16.0, 16.0));
+    assert_eq!(l.columns, vec![Track::Fr(1.0); 3]);
+    let card = doc.children(cards)[1];
+    let n = doc.get(card).unwrap();
+    assert_eq!((n.item.size_h, n.item.size_v), (SizeMode::Fill, SizeMode::Fill));
+    assert!(near(size(&doc, card).0, 240.0) && near(at(&doc, root, card).0, 280.0), "{ctx}");
+    assert_eq!(n.props, NodeProps::RoundedRect { radii: [12.0; 4] });
+    match n.effects.as_slice() {
+        [Effect::DropShadow { offset, blur, spread, color, .. }] => {
+            assert_eq!((offset.x, offset.y, *blur, *spread), (0.0, 2.0, 8.0, 0.0));
+            assert!((color.a - 0.08).abs() < 1e-6);
+        }
+        e => panic!("one drop shadow: {e:?}"),
+    }
+    // Paragraph margins stay inside a padded card: 16 between, 16 after the last.
+    let l = layout(&doc, card);
+    assert_eq!((l.gap, l.padding), (16.0, [21.0, 21.0, 21.0, 37.0]), "{ctx}");
+}
+
+#[test]
+fn media_queries_follow_the_viewport() {
+    let mut doc = Document::new(1);
+    let src = HtmlSource { name: "Page", width: 500.0, jsx: false, files: &no_files };
+    let r = import_html_into(&mut doc, LANDING, &src).unwrap();
+    let cards = find(&doc, r.frame, "cards");
+    assert_eq!(layout(&doc, cards).columns, vec![Track::Fr(1.0)]);
+    assert_eq!(doc.get(r.frame).unwrap().size.width, 500.0);
+    for width in [50.0, 20000.0, f64::NAN] {
+        let src = HtmlSource { name: "Page", width, jsx: false, files: &no_files };
+        assert!(import_html_into(&mut doc, LANDING, &src).is_err(), "{width}");
+    }
+}
+
+#[test]
+fn flex_rows_wrap_align_and_grow() {
+    let (doc, r) = import(
+        r#"<div id="bar" style="display:flex;flex-direction:row;flex-wrap:wrap;gap:8px 12px;align-items:flex-end;justify-content:center;padding:10px">
+             <div id="a" style="width:100px;height:40px;background:red"></div>
+             <div id="b" style="flex:1;height:20px;background:blue;min-width:50px;max-width:300px"></div>
+             <div id="c" style="width:60px;height:30px;background:green;align-self:flex-start"></div>
+           </div>
+           <div id="col" style="display:flex;flex-direction:column;align-items:stretch;gap:4px;width:200px">
+             <div id="d" style="height:10px;background:#000"></div>
+             <div id="e" style="height:10px;width:50px;background:#000;align-self:center"></div>
+           </div>"#,
+    );
+    let ctx = dump(&doc, r.frame);
+    let bar = find(&doc, r.frame, "bar");
+    let l = layout(&doc, bar);
+    assert_eq!((l.direction, l.wrap, l.gap, l.cross_gap), (LayoutDirection::Horizontal, true, 12.0, 8.0), "{ctx}");
+    assert_eq!((l.main_align, l.cross_align, l.padding), (MainAlign::Center, CrossAlign::End, [10.0; 4]));
+    let b = doc.get(find(&doc, r.frame, "b")).unwrap();
+    assert_eq!((b.item.size_h, b.item.min_w, b.item.max_w), (SizeMode::Fill, Some(50.0), Some(300.0)), "{ctx}");
+    let a = find(&doc, r.frame, "a");
+    assert_eq!(size(&doc, a), (100.0, 40.0));
+    assert_eq!(doc.get(a).unwrap().fills, vec![Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })]);
+    // align-self: a wrapper (or the item's own alignment) keeps the third box at the top.
+    let c = find(&doc, r.frame, "c");
+    assert!(near(at(&doc, bar, c).1, 10.0), "{ctx}");
+    let col = find(&doc, r.frame, "col");
+    assert_eq!((layout(&doc, col).direction, size(&doc, col).0), (LayoutDirection::Vertical, 200.0));
+    let d = find(&doc, r.frame, "d");
+    assert_eq!((doc.get(d).unwrap().item.size_h, size(&doc, d).0), (SizeMode::Fill, 200.0), "{ctx}");
+    let e = find(&doc, r.frame, "e");
+    assert!(near(at(&doc, col, e).0, 75.0), "{ctx}");
+}
+
+#[test]
+fn absolute_boxes_are_placed_against_their_containing_block() {
+    let (doc, r) = import(
+        r#"<div id="card" style="position:relative;width:300px;height:200px;background:#eee;overflow:hidden">
+             <p style="margin:0">Body</p>
+             <span id="badge" style="position:absolute;top:8px;right:8px;width:40px;height:20px;background:#f00"></span>
+             <div id="cover" style="position:absolute;inset:0;background:rgba(0,0,0,.2)"></div>
+           </div>"#,
+    );
+    let ctx = dump(&doc, r.frame);
+    let card = find(&doc, r.frame, "card");
+    assert!(doc.get(card).unwrap().clips_content, "overflow hidden clips");
+    let badge = find(&doc, r.frame, "badge");
+    let n = doc.get(badge).unwrap();
+    assert!(n.item.absolute && n.parent == Some(card), "{ctx}");
+    assert_eq!(n.constraints.horizontal, Constraint::Max);
+    assert_eq!(at(&doc, card, badge), (252.0, 8.0), "{ctx}");
+    assert_eq!(size(&doc, badge), (40.0, 20.0));
+    let cover = find(&doc, r.frame, "cover");
+    let n = doc.get(cover).unwrap();
+    assert_eq!((at(&doc, card, cover), size(&doc, cover)), ((0.0, 0.0), (300.0, 200.0)), "{ctx}");
+    assert_eq!((n.constraints.horizontal, n.constraints.vertical), (Constraint::Stretch, Constraint::Stretch));
+    // The text stays in the flow.
+    let body = find(&doc, r.frame, "Body");
+    assert_eq!(at(&doc, card, body), (0.0, 0.0));
+}
+
+#[test]
+fn images_svg_and_tables_import() {
+    let png = crate::encode_png(2, 2, &[255; 16]).unwrap();
+    let uri = format!("data:image/png;base64,{}", rf_model::base64_encode(&png));
+    let files = move |url: &str| (url == "img/logo.png").then(|| png.clone());
+    let html = format!(
+        r#"<img alt="Inline" src="{uri}" style="width:40px;height:20px;object-fit:contain">
+           <img alt="Linked" src="img/logo.png" width="16" height="16">
+           <img alt="Missing" src="https://example.com/x.png" width="10" height="10">
+           <svg id="icon" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/></svg>
+           <table id="grid" style="border-collapse:collapse"><tr><th>Name</th><th>Size</th></tr><tr><td colspan="2">Both</td></tr></table>"#
+    );
+    let (doc, r) = import_with(&html, false, &files);
+    let ctx = dump(&doc, r.frame);
+    for (name, size_) in [("Inline", (40.0, 20.0)), ("Linked", (16.0, 16.0))] {
+        let id = find(&doc, r.frame, name);
+        assert_eq!(size(&doc, id), size_, "{ctx}");
+        assert!(matches!(doc.get(id).unwrap().fills.as_slice(), [Paint::Image(_)]), "{name}: {:?}", doc.get(id).unwrap().fills);
+    }
+    let missing = find(&doc, r.frame, "Missing");
+    assert!(!matches!(doc.get(missing).unwrap().fills.as_slice(), [Paint::Image(_)]));
+    assert!(r.unsupported.keys().any(|k| k.contains("image")), "{:?}", r.unsupported);
+    let icon = find(&doc, r.frame, "icon");
+    assert_eq!(size(&doc, icon), (24.0, 24.0), "{ctx}");
+    let mut stack = vec![icon];
+    let mut vectors = 0;
+    while let Some(id) = stack.pop() {
+        vectors += usize::from(matches!(doc.get(id).unwrap().kind, NodeKind::Vector | NodeKind::Ellipse));
+        stack.extend(doc.children(id));
+    }
+    assert!(vectors > 0, "the SVG's shapes: {ctx}");
+    let grid = find(&doc, r.frame, "grid");
+    let l = layout(&doc, grid);
+    assert_eq!((l.direction, l.columns.len()), (LayoutDirection::Grid, 2), "{ctx}");
+    let both = find(&doc, r.frame, "Both");
+    let cell = doc.get(both).unwrap().parent.unwrap();
+    assert_eq!(doc.get(cell).unwrap().item.cell.map(|c| c.column_span), Some(2), "{ctx}");
+}
+
+#[test]
+fn text_styles_cascade_and_inherit() {
+    let (doc, r) = import(
+        r#"<style>
+             .t { font: italic 600 20px/30px "Source Sans 3", sans-serif; letter-spacing: 0.1em; text-transform: uppercase; text-align: right; color: #123456 }
+             p.t span { color: rgb(255 0 0 / 50%); text-decoration: underline }
+             #x { font-family: monospace; font-size: 10px; white-space: pre }
+           </style>
+           <p class="t">Hello <span>red</span> world</p>
+           <pre id="x">a  b
+c</pre>"#,
+    );
+    let ctx = dump(&doc, r.frame);
+    let id = find(&doc, r.frame, "t");
+    let t = text(&doc, id);
+    assert_eq!(t.content, "Hello red world");
+    assert_eq!((t.family.as_str(), t.weight, t.italic, t.font_size), ("Source Sans 3", 600, true, 20.0), "{ctx}");
+    assert_eq!((t.case, t.align), (TextCase::Upper, TextAlign::Right));
+    assert_eq!(t.line_height, rf_model::LineHeight::Px(30.0));
+    assert!((t.letter_spacing - 2.0).abs() < 1e-9, "{}", t.letter_spacing);
+    let red = t.runs.iter().find(|run| &t.content[run.start..run.end] == "red").expect("a run");
+    assert_eq!(red.style.underline, Some(true));
+    let c = red.style.fill.expect("a colour");
+    assert!((c.r - 1.0).abs() < 1e-6 && (c.a - 0.5).abs() < 1e-6, "{c:?}");
+    assert_eq!(doc.get(id).unwrap().fills, vec![Paint::Solid(Color { r: 0x12 as f32 / 255.0, g: 0x34 as f32 / 255.0, b: 0x56 as f32 / 255.0, a: 1.0 })]);
+    let x = find(&doc, r.frame, "x");
+    let t = text(&doc, x);
+    assert_eq!((t.content.as_str(), t.family.as_str(), t.font_size), ("a  b\nc", "JetBrains Mono", 10.0), "{ctx}");
+}
+
+#[test]
+fn fragments_jsx_and_failures() {
+    // A fragment without <html> or <body> is a page too.
+    let (doc, r) = import("<h2>Title</h2><p>Text</p>");
+    assert_eq!(doc.children(r.frame).len(), 2, "{}", dump(&doc, r.frame));
+    assert!((layout(&doc, r.frame).gap - 0.83 * 24.0).abs() < 1e-9, "collapsed margins: {}", dump(&doc, r.frame));
+    // Unsupported CSS is counted, not fatal.
+    let (_, r) = import(r#"<div style="float:left;width:10px;height:10px;background:red;clip-path:circle(50%)"></div>"#);
+    assert!(!r.unsupported.is_empty());
+    // rf's React export (Tailwind classes) and a JSX root element.
+    let files = no_files;
+    let (doc, r) = import_with(
+        r#"export default function Card() { return (<div className="flex flex-col gap-2 p-4 w-[200px] bg-white rounded-lg"><p className="text-sm">Hi</p></div>); }"#,
+        true,
+        &files,
+    );
+    let l = layout(&doc, r.frame);
+    assert_eq!((l.direction, l.gap, l.padding), (LayoutDirection::Vertical, 8.0, [16.0; 4]), "{}", dump(&doc, r.frame));
+    assert_eq!(size(&doc, r.frame).0, 200.0);
+    // Pages with nothing to draw fail, and leave the document as it was.
+    let mut doc = Document::new(1);
+    let before = doc.children(doc.first_page()).len();
+    let src = HtmlSource { name: "Page", width: 800.0, jsx: false, files: &no_files };
+    for page in ["", "<script>document.write('x')</script>", "<html><head><title>x</title></head><body></body></html>"] {
+        assert!(import_html_into(&mut doc, page, &src).is_err(), "{page:?}");
+    }
+    assert_eq!(doc.children(doc.first_page()).len(), before);
 }
 
 // ---- round trips through rf's own code export ----
@@ -309,4 +559,39 @@ fn react_export_round_trips() {
     assert_eq!(n.props, NodeProps::RoundedRect { radii: [16.0; 4] });
     assert_eq!(n.effects, doc.get(card).unwrap().effects);
     assert!(r.unsupported.is_empty(), "{:?}\n{}", r.unsupported, e.html);
+}
+
+
+#[test]
+fn values_with_slashes_and_nested_functions_survive_the_cascade() {
+    let (doc, r) = import(
+        r#"<style>
+             /* a comment { with braces } */
+             .g { background: linear-gradient(90deg, rgba(255, 0, 0, 1) 0%, rgba(0, 0, 255, .5) 100%); height: 10px }
+             .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px }
+             .wide { grid-column: 1 / span 2; font: 700 12px/2 "Lato", sans-serif; aspect-ratio: 4 / 1 }
+             .x { width: calc(100% - var(--gap, 20px)); height: 4px; background: red !important }
+             .x { background: blue }
+           </style>
+           <div class="g"></div>
+           <div class="grid"><p class="wide">Wide</p><p>B</p><p>C</p></div>
+           <div class="x"></div>"#,
+    );
+    let ctx = dump(&doc, r.frame);
+    match doc.get(find(&doc, r.frame, "g")).unwrap().fills.as_slice() {
+        [Paint::LinearGradient(g)] => {
+            assert_eq!(g.stops.len(), 2, "{g:?}");
+            assert!((g.stops[1].color.a - 0.5).abs() < 1e-6 && g.stops[1].color.b == 1.0, "{g:?}");
+        }
+        f => panic!("a gradient: {f:?}"),
+    }
+    let grid = find(&doc, r.frame, "grid");
+    assert_eq!(layout(&doc, grid).columns, vec![Track::Fr(1.0); 3], "{ctx}");
+    let wide = doc.get(find(&doc, r.frame, "wide")).unwrap();
+    assert_eq!(wide.item.cell.map(|c| (c.column, c.column_span)), Some((0, 2)), "{ctx}");
+    let t = text(&doc, find(&doc, r.frame, "wide"));
+    assert_eq!((t.family.as_str(), t.weight, t.line_height), ("Lato", 700, rf_model::LineHeight::Percent(200.0)));
+    let x = find(&doc, r.frame, "x");
+    assert!(near(size(&doc, x).0, 800.0 - 16.0 - 20.0), "{ctx}");
+    assert_eq!(doc.get(x).unwrap().fills, vec![Paint::Solid(Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })], "!important wins");
 }
