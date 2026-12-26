@@ -95,13 +95,29 @@ fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| rf_io::IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// For an HTML page `Some(false)`, for a React component (`.jsx`) `Some(true)`.
+fn html_kind(path: &Path) -> Option<bool> {
+    let ext = path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+    rf_io::HTML_EXTENSIONS.contains(&ext.as_str()).then_some(ext == "jsx")
+}
+
+/// A page (or component) as one frame with auto layout; the files it links are read from its
+/// folder and the folder above.
+fn import_html(clip: &mut Document, path: &Path, name: &str, jsx: bool) -> Result<rf_io::HtmlImport, String> {
+    let text = read_limited(path, rf_io::MAX_HTML_BYTES).and_then(|b| String::from_utf8(b).map_err(|_| "not UTF-8 text".into()))?;
+    let base = path.parent().unwrap_or(Path::new("."));
+    let files = rf_io::html_files_in(base, base.parent().unwrap_or(base));
+    let src = rf_io::HtmlSource { name, width: rf_io::DEFAULT_VIEWPORT, jsx, files: &files };
+    rf_io::import_html_into(clip, &text, &src).map_err(|e| e.to_string())
+}
+
 /// The path's extension when `rf_io::import_foreign_into` reads it.
 fn foreign_ext(path: &Path) -> Option<&str> {
     path.extension().and_then(|e| e.to_str()).filter(|e| rf_io::FOREIGN_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Imports `paths` (SVG, PNG/JPEG/WebP/GIF and `rf_io::FOREIGN_EXTENSIONS` files; others
-/// are reported and skipped) centred on `at` as one undo step. Images become image-filled rectangles named after
+/// Imports `paths` (SVG, PNG/JPEG/WebP/GIF, HTML / JSX and `rf_io::FOREIGN_EXTENSIONS` files;
+/// others are reported and skipped) centred on `at` as one undo step. Images become image-filled rectangles named after
 /// their files; each SVG becomes one group named after its file; they cascade by 20 units.
 pub fn import_paths(input: &mut Input, paths: &[PathBuf], at: Point, view: Rect) -> Report {
     input.end_text_edit();
@@ -134,8 +150,15 @@ pub fn import_paths(input: &mut Input, paths: &[PathBuf], at: Point, view: Rect)
                     }
                     report.notes.extend(rf_io::unsupported_summary(&imp.unsupported).map(|s| format!("{name}: {s}")));
                 })
+        } else if let Some(jsx) = html_kind(path) {
+            import_html(&mut clip, path, &name, jsx).map(|imp| {
+                if let Some(n) = clip.get_mut(imp.frame) {
+                    n.transform = Affine::translate(offset) * n.transform;
+                }
+                report.notes.extend(rf_io::unsupported_summary(&imp.unsupported).map(|s| format!("{name}: {s}")));
+            })
         } else {
-            Err("not an SVG, image, design or drawing file rf can import".into())
+            Err("not an SVG, image, web page, design or drawing file rf can import".into())
         };
         match added {
             Ok(()) => k += 1.0,
